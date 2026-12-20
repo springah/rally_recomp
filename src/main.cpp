@@ -1,0 +1,59 @@
+// SEGA Rally Online Arcade (XBLA) - ReXGlue static recompilation
+// Title ID: 58410AC2
+//
+// The first form of the port: the game runs on the SDK's emulated GPU
+// (--gpu_plugin=xenos). That renderer is here as a reference to build and
+// check a native renderer against, the way daytona_recomp's was built; it is
+// not meant to be the product.
+
+#include "rally_init.h"
+
+#include <rex/cvar.h>
+#include <rex/filesystem.h>
+#include <rex/logging/api.h>
+#include <rex/rex_app.h>
+
+#include <filesystem>
+#include <memory>
+#include <string>
+
+#define RALLY_STR2(x) #x
+#define RALLY_STR(x) RALLY_STR2(x)
+
+class RallyApp : public rex::ReXApp {
+ public:
+  using rex::ReXApp::ReXApp;
+
+  static std::unique_ptr<rex::ui::WindowedApp> Create(rex::ui::WindowedAppContext& ctx) {
+    return std::unique_ptr<RallyApp>(new RallyApp(ctx, "rally", PPCImageConfig));
+  }
+
+ protected:
+  void OnConfigurePaths(rex::PathConfig& paths) override {
+    const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
+    paths.cache_root = exe_dir / "cache";
+    // The game data root defaults to an "assets" folder beside the executable,
+    // so a packaged copy runs on a plain double-click, as the sibling ports do.
+    // An explicit --game_data_root still wins (a build-folder run passes
+    // --game_data_root=extracted).
+    if (paths.game_data_root.empty()) {
+      paths.game_data_root = exe_dir / "assets";
+    }
+  }
+
+  void OnPreSetup(rex::RuntimeConfig& config) override {
+    // Since the SDK's GPU-plugin split an empty gpu_plugin means "no GPU":
+    // name the emulated renderer unless the command line named one.
+    if (config.gpu_plugin.empty()) {
+      config.gpu_plugin = "xenos";
+    }
+  }
+
+  void OnPreLaunchModule() override {
+    if (auto* wnd = window()) {
+      wnd->SetTitle("SEGA Rally Online Arcade v" RALLY_STR(RALLY_VERSION));
+    }
+  }
+};
+
+REX_DEFINE_APP(rally, RallyApp::Create)

@@ -1,0 +1,131 @@
+# rally - ReXGlue Recompiled Project (SEGA Rally Online Arcade, XBLA)
+#
+# SDK boilerplate (SDK discovery, generated sources, rexglue_setup_target) lives
+# in generated/rexglue.cmake, which `rexglue codegen` emits. Run scripts/regen.sh
+# to (re)generate it together with the recompiled sources under generated/.
+#
+# Same shape as daytona_recomp's CMakeLists.txt, without that port's native
+# renderer: this one draws through the SDK's emulated GPU (rexgpu-xenos) for now.
+
+cmake_minimum_required(VERSION 3.25)
+# 0.0.x: scaffold. The game on the SDK's emulated renderer, kept as a reference
+# for a native renderer. Nothing is released from this line.
+project(rally VERSION 0.0.1 LANGUAGES C CXX)
+
+set(CMAKE_CXX_STANDARD 23)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_CXX_EXTENSIONS OFF)
+
+# SDK resolution: default to the pinned submodule when REXSDK_DIR isn't set
+# (the presets pass $env{REXSDK_DIR}, which lands here as "" when unset).
+# Point REXSDK_DIR elsewhere to build against a live SDK checkout instead.
+if(NOT REXSDK_DIR AND EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk/CMakeLists.txt")
+    set(REXSDK_DIR "${CMAKE_CURRENT_SOURCE_DIR}/thirdparty/rexglue-sdk"
+        CACHE PATH "Path to rexglue-sdk source tree" FORCE)
+endif()
+
+# Keep the build machine's directory names out of the binaries. Assertions, log
+# calls and debug info record source paths; map the tree's root to "." so they
+# read "./src/main.cpp" rather than the full path of whoever built it. This has
+# to come before the SDK is added below, so that its targets get the flag too.
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    set(_path_maps "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=.")
+    cmake_path(IS_PREFIX CMAKE_SOURCE_DIR "${REXSDK_DIR}" NORMALIZE _sdk_in_tree)
+    if(REXSDK_DIR AND NOT _sdk_in_tree)
+        list(APPEND _path_maps "-ffile-prefix-map=${REXSDK_DIR}=./rexglue-sdk")
+    endif()
+    foreach(_map IN LISTS _path_maps)
+        if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+            set(_map "/clang:${_map}")  # clang-cl spelling
+        endif()
+        add_compile_options("$<$<COMPILE_LANGUAGE:C,CXX,OBJC,OBJCXX>:${_map}>")
+    endforeach()
+endif()
+
+# One exe, no DLLs (Windows): the SDK's runtime and the GPU plugin are built as
+# static libraries and linked WHOLE into rally.exe, with the static C runtime
+# (/MT) and Tracy off. All of this has to be decided before the SDK is added
+# (generated/rexglue.cmake). Turn the option off for rally.exe + rexruntime.dll
+# + rexgpu-xenos.dll with the DLL C runtime. Same switch and shape as
+# daytona_recomp's DAYTONA_STATIC_RUNTIME. Linux keeps the shared libraries.
+if(WIN32)
+    option(RALLY_STATIC_RUNTIME "Link the SDK runtime and GPU plugin statically into rally.exe (one exe, no DLLs)" ON)
+else()
+    set(RALLY_STATIC_RUNTIME OFF)
+endif()
+if(RALLY_STATIC_RUNTIME)
+    set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+    set(REXGLUE_STATIC_RUNTIME ON CACHE BOOL "Static SDK runtime (see RALLY_STATIC_RUNTIME)" FORCE)
+    set(REXGLUE_ENABLE_TRACY OFF CACHE BOOL "Tracy off: it would be a separate DLL" FORCE)
+else()
+    set(REXGLUE_STATIC_RUNTIME OFF CACHE BOOL "Static SDK runtime (see RALLY_STATIC_RUNTIME)" FORCE)
+endif()
+
+# generated/ is derived and gitignored, so a fresh clone configures against a
+# tree that does not have it yet. Name the command instead of failing on the
+# include below.
+if(NOT EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/generated/rexglue.cmake")
+    message(FATAL_ERROR
+        "generated/rexglue.cmake not found -- the recompiled sources have not "
+        "been generated yet.\n"
+        "  Run:  scripts/regen.sh\n"
+        "(it needs the rexglue CLI built from thirdparty/rexglue-sdk; see BUILDING.md)")
+endif()
+
+include(generated/rexglue.cmake)
+
+# Hand-written host sources (the SDK app main + recompiled guest code are added
+# by rexglue_setup_target below).
+set(RALLY_SOURCES
+    src/main.cpp
+)
+
+set(RALLY_MANIFEST_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.manifest")
+if(WIN32)
+    enable_language(RC)
+    configure_file(
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.rc.in"
+        "${CMAKE_CURRENT_BINARY_DIR}/rally.rc"
+        @ONLY)
+    add_executable(rally WIN32 ${RALLY_SOURCES} "${CMAKE_CURRENT_BINARY_DIR}/rally.rc"
+        "${RALLY_MANIFEST_ABS}")
+else()
+    add_executable(rally ${RALLY_SOURCES})
+endif()
+
+# The emulated renderer is the only GPU plugin for now.
+rexglue_setup_target(rally GPU_PLUGINS xenos)
+if(RALLY_STATIC_RUNTIME)
+    target_link_libraries(rally PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,rexruntime>")
+endif()
+
+if(UNIX AND NOT APPLE)
+    foreach(_lib rexruntime rexgpu-xenos)
+        if(TARGET ${_lib})
+            set_target_properties(${_lib} PROPERTIES
+                BUILD_WITH_INSTALL_RPATH ON
+                INSTALL_RPATH "$ORIGIN"
+                INSTALL_RPATH_USE_LINK_PATH OFF)
+        endif()
+    endforeach()
+endif()
+
+# Passed unquoted and stringized in the source: the clang++ (GNU) driver strips
+# the quotes of a quoted definition.
+target_compile_definitions(rally PRIVATE RALLY_VERSION=${PROJECT_VERSION})
+
+# The default.xex this build was recompiled from, for a later set-up window.
+if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex")
+    file(SHA1 "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex" RALLY_XEX_SHA1)
+    target_compile_definitions(rally PRIVATE RALLY_XEX_SHA1="${RALLY_XEX_SHA1}")
+    message(STATUS "rally: recompiled from default.xex ${RALLY_XEX_SHA1}")
+endif()
+
+target_include_directories(rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# What the recompiled PowerPC code needs to mean the same thing on the host.
+target_compile_options(rally PRIVATE
+    -fno-strict-aliasing
+    -ffp-model=strict
+    -fno-char8_t
+)

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<!-- rally.exe's application manifest (a source of the target in CMakeLists.txt;
+     the linker merges it into the manifest it embeds).
+
+     activeCodePage UTF-8 (Windows 10 version 1903 and later): the program's
+     "ANSI" text is UTF-8 whatever the system's language is, so a folder with
+     letters outside the system's code page does not end the game at start.
+     Same file as daytona_recomp's. -->
+<assembly manifestVersion="1.0" xmlns="urn:schemas-microsoft-com:asm.v1">
+  <assemblyIdentity type="win32" name="springah.rally_recomp" version="1.0.0.0"/>
+  <application xmlns="urn:schemas-microsoft-com:asm.v3">
+    <windowsSettings>
+      <activeCodePage xmlns="http://schemas.microsoft.com/SMI/2019/WindowsSettings">UTF-8</activeCodePage>
+    </windowsSettings>
+  </application>
+</assembly>

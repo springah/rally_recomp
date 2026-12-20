@@ -1,0 +1,17 @@
+# ReXGlue manifest for rally (SEGA Rally Online Arcade, XBLA, title 58410AC2).
+#
+# Single-module title: only default.xex is recompiled. Function-entry seeds and
+# analysis tuning live in rally_functions.toml (the analyzer misses some
+# tail-call targets).
+#
+# Regenerate generated/ from this manifest with scripts/regen.sh.
+
+[project]
+name = "rally"
+sdk_version = "0.9.3"
+game_root = "assets"
+
+[entrypoint]
+file_path = "assets/default.xex"
+out_directory_path = "generated/default"
+includes = ["rally_functions.toml"]

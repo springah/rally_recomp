@@ -1,0 +1,88 @@
+# Building SEGA Rally Online Arcade from source
+
+The layout and the steps are daytona_recomp's; that repository's BUILDING.md
+explains each of them at more length.
+
+## Prerequisites
+
+| Tool | Version | Notes |
+|------|---------|-------|
+| CMake | 3.25+ | |
+| Ninja | any | `winget install Ninja-build.Ninja` |
+| LLVM / clang | 20+ (validated on 22) | The build uses the **clang++** (GNU) driver targeting the MSVC ABI |
+| Git + Bash | any | `scripts/regen.sh` is a bash script |
+| Python 3 | any | `scripts/extract_game.py` |
+
+**Windows:** the clang++ build targets `x86_64-pc-windows-msvc`, so it needs the
+MSVC headers and libraries and the Windows SDK (a "x64 Native Tools" prompt sets
+them; `build.ps1` enters that environment by itself).
+
+## Game files
+
+Provide your own SEGA Rally Online Arcade XBLA package (a LIVE/STFS file with no
+extension, under `Content\0000000000000000\58410AC2\000D0000\` on the console's
+storage) and extract it from the repository root:
+
+```sh
+python3 scripts/extract_game.py <package>
+```
+
+This unpacks the package into `extracted/` (the game data root for a
+build-folder run, passed as `--game_data_root=extracted`) and copies the
+executable to `assets/default.xex` (the codegen input). `game/`, `extracted/`
+and `assets/` are gitignored.
+
+The package this tree was prepared against: title `58410AC2`, media ID
+`210F5728`, version 0.0.0.2, 1,314,652,160 bytes, sha256
+`a88feb99d93d605712a8df2fb055ff486c229bc2e06903bcee82b65bef428a19`;
+`default.xex` sha1 `548128725a5f1e89c32565a1a95ce81bd1b0bce4`.
+
+## Build
+
+### The short road (Windows): `build.ps1`
+
+```powershell
+git clone -c core.symlinks=true --recurse-submodules <repo-url> rally_recomp
+cd rally_recomp
+.\build.ps1 -GameSource "D:\path\to\your\content\package" -Run
+```
+
+`build.ps1` fetches missing submodules and repairs libmspack's symlinks,
+installs any missing tool through winget, enters the x64 developer environment,
+builds the ReXGlue CLI, extracts your package (skipped when `extracted/` and
+`assets/default.xex` already exist, so a bare `.\build.ps1` is a rebuild), runs
+`scripts/regen.sh`, and builds the `win-amd64-release` preset. The compiler
+output goes to `out/build/*.log`.
+
+### By hand
+
+```sh
+# 1. the ReXGlue CLI
+cmake --preset win-amd64 -S thirdparty/rexglue-sdk -B thirdparty/rexglue-sdk/out/build/win-amd64
+cmake --build thirdparty/rexglue-sdk/out/build/win-amd64 --config Release --target rexglue
+
+# 2. the recompiled code (generated/, gitignored)
+scripts/regen.sh
+
+# 3. the game
+cmake --preset win-amd64-release
+cmake --build out/build/win-amd64-release --target rally
+```
+
+The [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) is a submodule at
+`thirdparty/rexglue-sdk`, pinned at a recorded commit of the
+[springah/rexglue-sdk](https://github.com/springah/rexglue-sdk) fork
+(`unified/main`, the same pin as daytona_recomp v1.2.16). Set `REXSDK_DIR` at
+configure time to build against another checkout.
+
+Function-entry seeds the analyzer cannot find on its own live in
+`rally_functions.toml`.
+
+## Run
+
+```sh
+out/build/win-amd64-release/rally.exe --game_data_root=extracted
+```
+
+A copy of the executable with the game data in an `assets` folder beside it
+runs with no arguments.

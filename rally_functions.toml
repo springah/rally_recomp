@@ -1,0 +1,15 @@
+# Function-entry seeds for default.xex 0.0.0.2 (sha1 548128725a5f1e89c32565a1a95ce81bd1b0bce4).
+#
+# Open, not on the boot path as far as is known: sub_82312B18 has 15 branches
+# into its body from 0x82313754..0x82313A68 (targets 0x82313520, 0x823136B8,
+# 0x823134B0) that the analyzer leaves as dormant fatals, and two unresolved
+# conditional branches (0x821D3438 -> 0x821D3414, 0x823CD440 -> 0x823CD418).
+
+[analysis]
+max_jump_extension = 65536
+data_region_threshold = 16
+
+[functions]
+# Tail-call targets the analyzer does not reach (b from 0x8250ED00 / 0x8250EA70).
+0x82546528 = {}
+0x825432C8 = {}
