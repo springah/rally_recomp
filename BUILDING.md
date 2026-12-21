@@ -72,7 +72,8 @@ cmake --build out/build/win-amd64-release --target rally
 The [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) is a submodule at
 `thirdparty/rexglue-sdk`, pinned at a recorded commit of the
 [springah/rexglue-sdk](https://github.com/springah/rexglue-sdk) fork
-(`unified/main`, the same pin as daytona_recomp v1.2.16). Set `REXSDK_DIR` at
+(`unified/main` at `02c6106`: daytona_recomp v1.2.16's pin plus the
+`physical_alloc_slack` setting this game needs). Set `REXSDK_DIR` at
 configure time to build against another checkout.
 
 Function-entry seeds the analyzer cannot find on its own live in

@@ -7,9 +7,9 @@ No game files are included: you bring your own copy.
 
 > **Status: early.** The game builds, starts, and plays: title screen, menus,
 > saving, and a race on the Tropical stage have been driven by a scripted pad
-> and draw correctly. The attract loop crashes while loading its second demo,
-> about three minutes in (cause narrowed, not fixed). Not tried yet: a real
-> controller, sound, the other stages and modes, split screen. It draws through
+> and draw correctly, and the attract loop runs through its demos. Not tried
+> yet: a real controller, sound by ear, the other stages and modes, split
+> screen. It draws through
 > the SDK's emulated GPU, which is here as a reference for a native renderer
 > ([the plan](docs/NOTES_native_renderer_plan.md)) and is not meant to be the
 > product. Nothing is released.
