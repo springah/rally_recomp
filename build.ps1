@@ -79,8 +79,9 @@ $GameExe  = 'rally.exe'
 $DataRoot = 'extracted'            # --game_data_root, relative to the repo root
 # Files, relative to the repo root, that exist only once the submodules this
 # port builds from are checked out; $SubmoduleLabel names them in the message.
-$SubmoduleProbes = @('thirdparty\rexglue-sdk\thirdparty\fmt\CMakeLists.txt')
-$SubmoduleLabel  = 'SDK'
+$SubmoduleProbes = @('thirdparty\rexglue-sdk\thirdparty\fmt\CMakeLists.txt',
+                     'thirdparty\plume\contrib\volk\volk.h')
+$SubmoduleLabel  = 'SDK / plume'
 # Where the SDK build leaves rexglue.exe, relative to thirdparty\rexglue-sdk, first hit wins.
 $RexglueCandidates = @('out\win-amd64\Release\rexglue.exe')
 $RegenStep     = 'Generating the recompiled C++ (scripts\regen.sh)'

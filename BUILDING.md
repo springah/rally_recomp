@@ -107,6 +107,31 @@ whole game compiles again).
 - `scripts/capture_window.ps1 -ProcessId <pid> -OutFile <png>` saves a picture
   of the game's window, also when it is behind other windows.
 
+## The native renderer (being built)
+
+The game is drawn by the SDK's emulated GPU unless `--gpu_plugin=plume` is on
+the command line. With it the emulated GPU does not run and `src/rl_plume.cpp`
+draws what it can so far: the boot screens, the title, parts of the menus. See
+`docs/NOTES_native_renderer_plan.md`.
+
+It needs the game's shaders translated once, on the machine that has the game:
+
+1. Build XenosRecomp (https://github.com/hedge-dev/XenosRecomp, commit
+   `990d03b`) with `tools/xenosrecomp-rally.patch` applied (`git apply`).
+2. Run the game once with `RL_DUMP_SHADERS=1` set, up to the title screen. It
+   writes `rl_shaders/` beside the executable.
+3. Make the shader file beside the executable:
+
+```sh
+python scripts/build_shader_cache.py out/build/win-amd64-release/rl_shaders <XenosRecomp folder> \
+    out/build/win-amd64-release/rally_shaders.bin <a scratch folder>
+```
+
+`rally_shaders.bin` is made from the game's data: do not commit or share it.
+
+`RL_PLUME_BACKEND=vulkan` runs the native renderer on Vulkan instead of D3D12
+on Windows (a test switch; not tried yet).
+
 ## Run
 
 ```sh

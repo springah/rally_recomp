@@ -16,6 +16,7 @@
 // 20353, so many entries have no name yet.
 
 #include "rally_init.h"
+#include "rl_plume.h"
 #include "rl_shadow.h"
 
 #include <rex/hook.h>
@@ -93,7 +94,7 @@ std::set<uint32_t> g_decls_seen;                    // distinct vertex declarati
 // The state shadow (RL_DUMP_FRAME) needs the shader bookkeeping done here too.
 bool Enabled() {
     static const bool on = std::getenv("RL_TRACE_D3D9") != nullptr || std::getenv("RL_DUMP_SHADERS") != nullptr ||
-                           rl_shadow::Enabled();
+                           rl_shadow::Enabled() || rl_plume::Enabled();
     return on;
 }
 // The periodic profile in the log: only when it was asked for.
@@ -355,9 +356,11 @@ void After(size_t index, const PPCContext& ctx) {
     REX_HOOK_RAW(sub) {                              \
         rl_d3d9_trace::Record((idx), ctx, base);     \
         rl_shadow::Pre((idx), ctx, base);            \
+        rl_plume::Pre((idx), ctx, base);             \
         __imp__##sub(ctx, base);                     \
         rl_d3d9_trace::After((idx), ctx);            \
         rl_shadow::Post((idx), ctx, base);           \
+        rl_plume::Post((idx), ctx, base);            \
     }
 #include "rl_d3d9_table.inc"
 #undef RL_D3D9

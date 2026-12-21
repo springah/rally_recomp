@@ -1,0 +1,260 @@
+diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
+index 698a418..64f9f6b 100644
+--- a/XenosRecomp/shader_recompiler.cpp
++++ b/XenosRecomp/shader_recompiler.cpp
+@@ -94,6 +94,26 @@ static constexpr DeclUsageLocation USAGE_LOCATIONS[] =
+     { DeclUsage::TexCoord, 6, 14 },
+     { DeclUsage::TexCoord, 7, 15 },
+     { DeclUsage::Position, 1, 15 },
++
++    // daytona: Sonic Unleashed never used DeclUsage::Depth as a vertex element,
++    // so it was absent here. Daytona's vs_0f1a63ff9e54ebc8 declares Depth0 (a
++    // genuine element -- address 5, in a sequential run with Position0@3,
++    // Color0@4, TexCoord0@6, TexCoord1@7). With no entry, the loop below emits
++    // [[vk::location]] for every OTHER input and none for this one, and DXC
++    // rejects the partial assignment:
++    //   "partial explicit stage input location assignment via vk::location(X)
++    //    unsupported"
++    // main.cpp then dereferences the null SPIR-V blob (its assert is compiled
++    // out in Release), so the symptom is an access violation, not a message.
++    //
++    // 16 rather than reusing a free low slot: the host renderer defines the
++    // input layout, so the only real constraint is maxVertexInputAttributes >
++    // 16. Desktop D3D12/Vulkan give 32 and MoltenVK 31, so this is safe for the
++    // Win/Deck/Mac targets. If a strictly minimum-spec Vulkan target ever
++    // matters (guarantee is only 16 attributes, locations 0..15), remap this to
++    // a slot Daytona never uses -- its complete 9-shader set touches no Normal,
++    // Tangent, Binormal, BlendIndices or BlendWeight input.
++    { DeclUsage::Depth, 0, 16 },
+ };
+ 
+ static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
+@@ -179,6 +199,31 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
+     auto findResult = vertexElements.find(address);
+     assert(findResult != vertexElements.end());
+ 
++#ifdef DAYTONA_DUMP_VFETCH
++    // daytona: Daytona's 94.6% draw path binds NO vertex declaration, so the
++    // input-attribute model below has nothing to convert and the layout has to
++    // come from the vfetch operands instead. Dump them to confirm they carry
++    // what a raw-buffer fetch needs (and in what units) before rewriting codegen.
++    {
++        // Print the raw dwords too: if stride/offset/format read as zero, that
++        // must be distinguishable from a bitfield decode bug.
++        const uint32_t* raw = reinterpret_cast<const uint32_t*>(&instr);
++        fmt::println(stderr,
++                     "VFETCH addr={:<3} raw={:08X},{:08X},{:08X} const={:<3} sel={} src=r{}.{} "
++                     "dst=r{:<3} stride={:<4} offset={:<7} fmt={:<3} mini={} pred={} "
++                     "numFmtAll={} signedAll={} fmtCompAll={} expAdj={:<3} usage={}{}",
++                     address, raw[0], raw[1], raw[2],
++                     uint32_t(instr.constIndex), uint32_t(instr.constIndexSelect),
++                     uint32_t(instr.srcRegister), uint32_t(instr.srcSwizzle),
++                     uint32_t(instr.dstRegister),
++                     uint32_t(instr.stride), int32_t(instr.offset), uint32_t(instr.format),
++                     uint32_t(instr.isMiniFetch), uint32_t(instr.isPredicated),
++                     uint32_t(instr.numFormatAll), uint32_t(instr.signedRfModeAll),
++                     uint32_t(instr.formatCompAll), int32_t(instr.expAdjust),
++                     uint32_t(findResult->second.usage), uint32_t(findResult->second.usageIndex));
++    }
++#endif
++
+     switch (findResult->second.usage)
+     {
+     case DeclUsage::Normal:
+@@ -623,6 +668,17 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+ 
+                 break;
+ 
++            // rally: export register 63 is the point size (x) / edge flag (y) / kill vertex (z)
++            // register. It has no interpolator, and the lookup below used to run off the end of the
++            // map for it: the string_view it produced was garbage, so the shader came out as a write
++            // to a made-up "r63" or crashed the translator with a std::length_error, depending on
++            // what the heap held (vs_223bab815092809a / vs_b6ba93c45419fa8f exports only x here).
++            // Nothing in this pipeline consumes these values, so they go to a scratch variable.
++            case ExportRegister::VSPointSizeEdgeFlagKillVertex:
++                exportRegister = "oPointSizeEdgeFlagKill";
++                usesPointSizeExport = true;
++                break;
++
+             default:
+             {
+                 auto findResult = interpolators.find(instr.vectorDest);
+@@ -1263,6 +1319,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+ 
+     const auto shader = reinterpret_cast<const Shader*>(shaderData + shaderContainer->shaderOffset);
+ 
++    // daytona: flat depth. Daytona gives every polygon ONE depth value (the arcade board's
++    // polygon sort key): its vertex shader vs_0f1a63ff9e54ebc8 takes it from the Depth0 vertex
++    // element and hands it to the pixel shader in TEXCOORD9.x, and the pixel shader writes it
++    // to oDepth. Polygons with the same key are meant to tie, so that with the game's
++    // LESS_EQUAL test the one drawn later wins (the layers of a tree). But a value that is the
++    // same at all corners does not come out of the interpolator bit-exact, and two polygons
++    // with the same key then differ by a rounding step here and there: the depth test picks
++    // one or the other pixel by pixel, differently every frame (speckled, flickering trees;
++    // the console's 24-bit depth buffer rounds most of that away). So a vertex shader with a
++    // Depth element also writes TEXCOORD9 to TEXCOORD15, a pixel shader that writes depth
++    // takes TEXCOORD15 un-interpolated, and where the depth it worked out is within rounding
++    // of that flat value it writes the flat value. A depth that really varies over the polygon
++    // (the same shaders can use the view depth instead) is left as it is.
++    const bool psWritesDepth = isPixelShader &&
++        (reinterpret_cast<const PixelShader*>(shader)->outputs & PIXEL_SHADER_OUTPUT_DEPTH) != 0;
++    bool vsHasDepthElement = false;
++
+     out += "#ifndef __spirv__\n";
+ 
+     if (isPixelShader)
+@@ -1279,7 +1352,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         out += "\tin float4 iPos : SV_Position,\n";
+ 
+         for (auto& [usage, usageIndex] : INTERPOLATORS)
+-            println("\tin float4 i{0}{1} : {2}{1},", USAGE_VARIABLES[uint32_t(usage)], usageIndex, USAGE_SEMANTICS[uint32_t(usage)]);
++        {
++            // daytona: flat depth (see above).
++            const bool flat = psWritesDepth && usage == DeclUsage::TexCoord && usageIndex == 15;
++            println("\t{3}in float4 i{0}{1} : {2}{1},", USAGE_VARIABLES[uint32_t(usage)], usageIndex, USAGE_SEMANTICS[uint32_t(usage)],
++                flat ? "nointerpolation " : "");
++        }
+ 
+         out += "#ifdef __spirv__\n";
+         out += "\tin bool iFace : SV_IsFrontFace\n";
+@@ -1337,6 +1415,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 uint32_t(vertexElement.usageIndex), USAGE_SEMANTICS[uint32_t(vertexElement.usage)]);
+ 
+             vertexElements.emplace(uint32_t(vertexElement.address), vertexElement);
++
++            if (vertexElement.usage == DeclUsage::Depth)
++                vsHasDepthElement = true; // daytona: flat depth (see above).
+         }
+ 
+     #ifdef UNLEASHED_RECOMP
+@@ -1479,6 +1560,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         }
+     }
+ 
++    // rally: remember where the register declarations end (see usesPointSizeExport below).
++    const size_t registerDeclarationsEnd = out.size();
++
+     out += "\tint a0 = 0;\n";
+     out += "\tint aL = 0;\n";
+     out += "\tbool p0 = false;\n";
+@@ -1612,6 +1696,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+             uint32_t sequence = 0;
+             bool shouldReturn = false;
+             bool shouldCloseCurlyBracket = false;
++            bool closeCondExecBracket = false; // rally
+ 
+             switch (cfInstr.opcode)
+             {
+@@ -1630,7 +1715,30 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 address = cfInstr.condExec.address;
+                 count = cfInstr.condExec.count;
+                 sequence = cfInstr.condExec.sequence;
+-                shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecEnd || cfInstr.opcode == ControlFlowOpcode::CondExecEnd);
++                // rally: was "CondExecEnd || CondExecEnd"; PredCleanEnd ends the shader too.
++                shouldReturn = (cfInstr.opcode == ControlFlowOpcode::CondExecEnd || cfInstr.opcode == ControlFlowOpcode::CondExecPredCleanEnd);
++
++                // rally: these four are "cexec": run the block only when the bool constant equals
++                // `condition` (SDK ucode.h / interpreter.cpp). They used to run unconditionally. When
++                // the condition is false the whole instruction is skipped, including the shader end of
++                // the End variants, so the return below is emitted inside the braces as well.
++                {
++                    uint32_t boolIndex = cfInstr.condExec.boolAddress;
++                    if (isPixelShader && boolIndex >= 128)
++                        boolIndex -= 128;
++
++                    indent();
++                    auto findResult = boolConstants.find(boolIndex);
++                    if (findResult != boolConstants.end())
++                        println("if ((g_Booleans & {}) {}= 0)", findResult->second, cfInstr.condExec.condition ? "!" : "=");
++                    else
++                        println("if (b{} {}= 0)", uint32_t(cfInstr.condExec.boolAddress), cfInstr.condExec.condition ? "!" : "=");
++
++                    indent();
++                    out += "{\n";
++                    ++indentation;
++                    closeCondExecBracket = true;
++                }
+                 break;
+ 
+             case ControlFlowOpcode::CondExecPred:
+@@ -1694,7 +1802,16 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                     }
+                     else
+                     {
+-                        auto findResult = boolConstants.find(cfInstr.condJmp.boolAddress);
++                        // rally: the microcode's 8-bit bool address is one space shared by both
++                        // stages: vertex shader bools are b0..b127 (same number as the constant
++                        // table's registerIndex) and pixel shader bools are b128..b255, so a pixel
++                        // shader's table index N is addressed as 128 + N (ps_343e2b58219d8b93 jumps
++                        // on b128..b136 with a table of gbUber* bools 0..8).
++                        uint32_t boolIndex = cfInstr.condJmp.boolAddress;
++                        if (isPixelShader && boolIndex >= 128)
++                            boolIndex -= 128;
++
++                        auto findResult = boolConstants.find(boolIndex);
+                         if (findResult != boolConstants.end())
+                             println("if ((g_Booleans & {}) {}= 0)", findResult->second, cfInstr.condJmp.condition ^ simpleControlFlow ? "!" : "=");
+                         else
+@@ -1796,6 +1913,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+             {
+                 if (isPixelShader)
+                 {
++                    // daytona: flat depth (see above).
++                    if (psWritesDepth)
++                    {
++                        indent();
++                        out += "{ float flatDepth = saturate(iTexCoord15.x); "
++                               "if (abs(oDepth - flatDepth) <= 4e-6 * max(flatDepth, 1e-3)) oDepth = flatDepth; }\n";
++                    }
++
+                     specConstantsMask |= SPEC_CONSTANT_ALPHA_TEST;
+ 
+                     indent();
+@@ -1828,6 +1953,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 }
+                 else
+                 {
++                    // daytona: flat depth (see above).
++                    if (vsHasDepthElement)
++                        out += "\toTexCoord15 = oTexCoord9;\n";
++
+                 #ifdef UNLEASHED_RECOMP
+                     if (!hasMtxProjection)
+                 #endif
+@@ -1856,6 +1985,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+                 }
+             }
+ 
++            if (closeCondExecBracket) // rally
++            {
++                --indentation;
++                indent();
++                out += "}\n";
++            }
++
+             if (shouldCloseCurlyBracket)
+             {
+                 --indentation;
+@@ -1884,5 +2020,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+         out += "\toPos.xy += g_HalfPixelOffset * oPos.w;\n";
+ #endif
+ 
++    // rally: a vertex shader that exports to the point size / edge flag / kill vertex register gets a
++    // scratch variable for it (declared after the registers; nothing is inserted otherwise).
++    if (usesPointSizeExport)
++        out.insert(registerDeclarationsEnd, "\tfloat4 oPointSizeEdgeFlagKill = 0.0;\n");
++
+     out += "}";
+ }
+diff --git a/XenosRecomp/shader_recompiler.h b/XenosRecomp/shader_recompiler.h
+index b2e317d..a5df705 100644
+--- a/XenosRecomp/shader_recompiler.h
++++ b/XenosRecomp/shader_recompiler.h
+@@ -33,6 +33,7 @@ struct ShaderRecompiler : StringBuffer
+     std::unordered_map<uint32_t, const char*> samplers;
+     std::unordered_map<uint32_t, uint32_t> ifEndLabels;
+     uint32_t specConstantsMask = 0;
++    bool usesPointSizeExport = false; // rally
+ 
+ #ifdef UNLEASHED_RECOMP
+     bool hasMtxProjection = false;

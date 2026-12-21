@@ -13,6 +13,8 @@
 
 #include "rl_shadow.h"
 
+#include "rl_device.h"
+
 #include <fmt/format.h>
 
 #include <rex/logging.h>
@@ -89,19 +91,7 @@ uint32_t g_vb_locks = 0;
 // setter code; projects/_tools/rally_d3d9_sigscan/RALLY_DEVICE_SHADOW.md). The
 // renderer will read state from there at each draw; the frame dump checks those
 // offsets against what the hooks saw, draw by draw.
-namespace dev {
-constexpr uint32_t kTextureFetch = 48 * 24;      // + 24 * sampler: 6 dwords
-constexpr uint32_t kVsBools = 10112, kPsBools = 10128;
-constexpr uint32_t kSurfaceInfo = 10368, kColorInfo = 10372, kDepthInfo = 10376;
-constexpr uint32_t kColorMask = 10460, kStencilRefMask = 10496, kAlphaRef = 10500;
-constexpr uint32_t kViewportScaleOffset = 10504;  // x scale, x offset, y scale, y offset, z scale, z offset
-constexpr uint32_t kProgramCntl = 10528;
-constexpr uint32_t kDepthControl = 10548, kBlendControl0 = 10552, kColorControl = 10556;
-constexpr uint32_t kClipCntl = 10564, kModeCntl = 10568, kVteCntl = 10572, kRbModeControl = 10580;
-constexpr uint32_t kVtxCntl = 10688, kPolyOffset = 10832;
-constexpr uint32_t kDecl = 12120, kScissorEnable = 12160, kIndices = 12684, kTargets = 12688, kDepth = 12704;
-constexpr uint32_t kStreams = 12708, kStrideDiv4 = 12776, kPs = 12940, kVs = 12944;
-}  // namespace dev
+namespace dev = rl_device;
 
 struct Check {
     const char* what;

@@ -7,6 +7,7 @@
 // not meant to be the product.
 
 #include "rally_init.h"
+#include "rl_plume.h"
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -71,11 +72,16 @@ class RallyApp : public rex::ReXApp {
     // (about 70 warnings a second on the attract screen); the emulated GPU
     // refuses such a draw unless told otherwise. Same setting as daytona_recomp.
     rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
+    // --gpu_plugin=plume: the native renderer, being built. That plugin keeps
+    // the game running and draws nothing; src/rl_plume.cpp draws.
+    rl_plume::SetEnabled(config.gpu_plugin == "plume");
   }
 
   void OnPreLaunchModule() override {
     if (auto* wnd = window()) {
       wnd->SetTitle("SEGA Rally Online Arcade v" RALLY_STR(RALLY_VERSION));
+      // One window: the native renderer presents into this one.
+      if (rl_plume::Enabled()) rl_plume::SetHostWindow(wnd->GetNativeWindowHandle());
     }
   }
 };

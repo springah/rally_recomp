@@ -16,8 +16,12 @@ and says so.
   XDK 20500's offsets, the same as Daytona's.
 - All 1,150 distinct shaders translate and compile with a patched XenosRecomp
   (three fixes: the vertex point-size export, pixel shader bool constant
-  addresses, and exec blocks gated by a bool constant). None of the translated
-  shaders has been drawn with yet.
+  addresses, and exec blocks gated by a bool constant).
+- The native renderer has its first pictures (`--gpu_plugin=plume`,
+  `src/rl_plume.cpp`): the legal screen, the title and the menus' backgrounds
+  and panels, drawn through plume on D3D12 from the game's own D3D calls with
+  no emulated GPU running. The title matches the emulated renderer's picture.
+  Menu text and everything in a race are still missing; see "Order of work".
 
 ## What the game asks of a renderer (measured, one race on Tropical, 7,200 frames)
 
@@ -167,13 +171,30 @@ Each step is checked against the emulated renderer before the next starts.
    scissor. Sampler address modes and blend state are not set through named
    functions, so they are read from the device structure (XDK 20500 offsets,
    Daytona's table as the start). Check: a text dump of one frame's draws.
-2. **Shaders at set-up.** The shaders are game data, so they are translated on
-   the player's machine. Needs the translator and DXC built into, or shipped
-   beside, the executable, and a cache keyed by the container hash. Measured:
-   15 seconds for all of them on this PC, 10 at a time.
-3. **Front end first.** Title screen and menus through the native path: 2D
-   draws, DXT and 8888 textures, alpha blend, immediate-mode draws. A small
-   shader set and no render-to-texture.
+2. **Shaders at set-up.** *Done for development: `scripts/build_shader_cache.py`
+   translates the containers a run dumps and writes `rally_shaders.bin` beside
+   the executable (all 1,056 the game creates at start: SPIR-V, and one DXIL
+   per value of each shader's switches, 1,984 in all, 22.8 MB), keyed by the
+   container hash. The file is made from the game's data and is not in the
+   repository. Still to do for a release: the same on the player's machine.*
+   The shaders are game data, so they are translated on the player's machine.
+   Needs the translator and DXC built into, or shipped beside, the executable.
+3. **Front end first.** *Started. Working: the GPU plugin from daytona_recomp
+   (the game runs on it unchanged: vblank, register window, command ring), a
+   plume device and a swap chain on the application's window, draws made with
+   `DrawVerticesUP` inside the tiling bracket, vertex layouts from the
+   declaration the game passed to `CreateVertexDeclaration`, DXT and 8888
+   textures (tiled and linear) read through the device's fetch constants,
+   blend, depth, viewport, float constants from the device structure, the
+   half-pixel offset. Measured on a scripted run: every draw of the boot
+   screens is drawn (2 a frame); at the title 2 of 28 a frame, in the menus 11
+   to 30 of about 43 to 73, in a race 3 of about 1,975; the rest are outside
+   the tiling bracket, or come from vertex and index buffers, and are skipped. The renderer's log lists what it met
+   and cannot do yet (each once, "not done yet: ..."): vertex inputs whose
+   shader reads them in a component order of its own, texture formats 2 and
+   25, primitive type 8, a window that is not the frame's size.* Title screen
+   and menus through the native path: 2D draws, DXT and 8888 textures, alpha
+   blend, immediate-mode draws. A small shader set and no render-to-texture.
 4. **The 3D scene, plain.** Indexed draws from guest vertex and index buffers,
    locked buffers uploaded on unlock, depth, cull, alpha test, one 1280x720
    target with host MSAA in place of the three tiles (the tiling brackets are

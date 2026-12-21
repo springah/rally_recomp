@@ -84,6 +84,10 @@ set(RALLY_SOURCES
     # RL_DUMP_FRAME=<n>: the per-draw state record the native renderer will be
     # built on, written out for one frame (rl_frames/frame_<n>.txt).
     src/rl_shadow.cpp
+    # The native renderer (--gpu_plugin=plume), being built; see
+    # docs/NOTES_native_renderer_plan.md.
+    src/rl_plume.cpp
+    src/rl_guest_mem.cpp
     # RL_AUTOPILOT_SCRIPT="25:Start 30:A ...": scripted pad presses for an
     # unattended test run (off by default).
     src/rl_autopilot.cpp
@@ -102,14 +106,47 @@ else()
     add_executable(rally ${RALLY_SOURCES})
 endif()
 
-# The emulated renderer is the only GPU plugin for now.
-rexglue_setup_target(rally GPU_PLUGINS xenos)
+# plume: the graphics layer the native renderer draws through (D3D12, Vulkan,
+# Metal). A submodule with its own dependencies; the same fork and commit as
+# daytona_recomp's.
+set(PLUME_BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+add_subdirectory(thirdparty/plume EXCLUDE_FROM_ALL)
+
+# smol-v: the SPIR-V decompressor (two files, MIT / public domain). XenosRecomp
+# writes its SPIR-V smol-v encoded, so the Vulkan path needs it.
+add_library(smolv STATIC thirdparty/smol-v/source/smolv.cpp)
+target_include_directories(smolv PUBLIC thirdparty/smol-v/source)
+
+# The native renderer's GPU plugin (--gpu_plugin=plume): keeps the game running
+# with no emulated GPU (vblank, the register window, the command ring) and draws
+# nothing. A library of its own, as the emulated plugin is.
+if(RALLY_STATIC_RUNTIME)
+    add_library(rexgpu-plume STATIC src/gpu_plume/plugin.cpp)
+else()
+    add_library(rexgpu-plume SHARED src/gpu_plume/plugin.cpp)
+endif()
+set_target_properties(rexgpu-plume PROPERTIES
+    CXX_VISIBILITY_PRESET hidden
+    VISIBILITY_INLINES_HIDDEN ON
+)
+target_link_libraries(rexgpu-plume PRIVATE rexruntime)
+
+# The emulated renderer stays the default; the native one is opt-in while it is built.
+rexglue_setup_target(rally GPU_PLUGINS xenos plume)
+
+# The native renderer's own libraries.
+target_link_libraries(rally PRIVATE plume smolv)
+if(UNIX AND NOT APPLE)
+    # plume's Vulkan backend calls into X11 without declaring it.
+    find_package(X11 REQUIRED)
+    target_link_libraries(rally PRIVATE X11::X11)
+endif()
 if(RALLY_STATIC_RUNTIME)
     target_link_libraries(rally PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,rexruntime>")
 endif()
 
 if(UNIX AND NOT APPLE)
-    foreach(_lib rexruntime rexgpu-xenos)
+    foreach(_lib rexruntime rexgpu-xenos rexgpu-plume)
         if(TARGET ${_lib})
             set_target_properties(${_lib} PROPERTIES
                 BUILD_WITH_INSTALL_RPATH ON

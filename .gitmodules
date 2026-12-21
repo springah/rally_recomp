@@ -2,3 +2,7 @@
 	path = thirdparty/rexglue-sdk
 	url = https://github.com/springah/rexglue-sdk.git
 	branch = unified/main
+[submodule "thirdparty/plume"]
+	path = thirdparty/plume
+	url = https://github.com/springah/plume.git
+	branch = daytona/d3d12-fixes

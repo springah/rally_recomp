@@ -47,3 +47,8 @@ to SEGA in any way.
   the game does. Don't redistribute it.
 
 The port's own code is under the [BSD 3-Clause licence](LICENSE).
+
+Third-party code in this repository keeps its own licence: the ReXGlue SDK
+(`thirdparty/rexglue-sdk`), plume (`thirdparty/plume`, MIT), smol-v
+(`thirdparty/smol-v`, MIT or public domain), and the changes to XenosRecomp in
+`tools/xenosrecomp-rally.patch` (XenosRecomp is MIT).

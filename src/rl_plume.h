@@ -1,0 +1,30 @@
+// The native renderer (--gpu_plugin=plume).
+//
+// Driven by the game's own D3D9 calls through the hooks in rl_d3d9_trace.cpp,
+// with the state read from the D3D device structure (see rl_shadow.cpp and
+// docs/NOTES_native_renderer_plan.md). The GPU plugin (src/gpu_plume) keeps the
+// game running and draws nothing; everything on the screen comes from here.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+
+struct PPCContext;
+
+namespace rl_plume {
+
+// Whether the native renderer draws this run. Set once, before the game starts.
+void SetEnabled(bool on);
+bool Enabled();
+
+// The application's window, to present into. Windows only for now.
+void SetHostWindow(void* native_handle);
+
+// Called for every hooked D3D entry point, before and after the game's own code.
+void Pre(size_t index, const PPCContext& ctx, const uint8_t* base);
+void Post(size_t index, const PPCContext& ctx, const uint8_t* base);
+
+void Shutdown();
+
+}  // namespace rl_plume
