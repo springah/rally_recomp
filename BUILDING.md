@@ -72,8 +72,10 @@ cmake --build out/build/win-amd64-release --target rally
 The [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) is a submodule at
 `thirdparty/rexglue-sdk`, pinned at a recorded commit of the
 [springah/rexglue-sdk](https://github.com/springah/rexglue-sdk) fork
-(`unified/main` at `02c6106`: daytona_recomp v1.2.16's pin plus the
-`physical_alloc_slack` setting this game needs). Set `REXSDK_DIR` at
+(branch `fix/win-repeating-timer` at `56ae554`: daytona_recomp v1.2.16's
+pin plus two changes this game needs, the `physical_alloc_slack` setting and
+repeating timers that hold their period on Windows, without which a race
+runs at about half speed). Set `REXSDK_DIR` at
 configure time to build against another checkout.
 
 Function-entry seeds the analyzer cannot find on its own live in
@@ -145,7 +147,8 @@ Switches for looking into the native renderer (environment variables):
   sleeps and timers it asks for (works with the emulated renderer too).
 - `RL_PLUME_SYNC=1` waits for the GPU at every frame, `RL_PLUME_NO_KEPT_BUFFERS=1`
   converts vertices at every draw, `RL_PLUME_SKIP_INDEXED=1` skips the indexed
-  draws: for comparing frame times.
+  draws: for comparing frame times. `RL_PLUME_NO_CULL=1` draws both faces of
+  everything.
 - `RL_DUMP_FRAME` (above) works with either renderer.
 
 `shaders/blit.hlsl` is the renderer's one shader of its own; after editing it,

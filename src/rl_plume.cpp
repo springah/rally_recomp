@@ -20,7 +20,7 @@
 //     the 8888 view of resolved depth that its final composite reads;
 //   - the GPU runs a frame while the game makes the next one, and vertex and
 //     index buffers the game is not rewriting are converted once and kept.
-// Not here yet: multisampling, culling, scissor, mip levels, cube textures,
+// Not here yet: multisampling, scissor, mip levels, cube textures,
 // queries, depth-only passes, a frame size other than the console's.
 //
 // The way plume is driven (which objects come from the queue, the semaphores a
@@ -1913,7 +1913,7 @@ std::unordered_map<uint64_t, Pipeline> g_pipelines;
 
 struct PipelineKey {
     uint64_t vs, ps, decl;
-    uint32_t vs_spec, ps_spec, strip, blend, depth, stencil, mask, color_format, has_depth;
+    uint32_t vs_spec, ps_spec, strip, blend, depth, stencil, mask, color_format, has_depth, cull;
 };
 
 plume::RenderPipeline* GetPipeline(const PipelineKey& key, const FileEntry& vs, const FileEntry& ps,
@@ -1942,7 +1942,16 @@ plume::RenderPipeline* GetPipeline(const PipelineKey& key, const FileEntry& vs, 
     }
     desc.primitiveTopology = key.strip != 0 ? plume::RenderPrimitiveTopology::TRIANGLE_STRIP
                                             : plume::RenderPrimitiveTopology::TRIANGLE_LIST;
-    desc.cullMode = plume::RenderCullMode::NONE;   // culling is not done yet
+    // PA_SU_SC_MODE_CNTL: bit 0 culls front faces, bit 1 back faces, and bit 2
+    // says which winding is the front (set: clockwise). The guest's clip space
+    // and the host's wind the same way on the screen.
+    if ((key.cull & 3u) == 3u) {
+        SayOnce("a draw that culls both faces");
+    } else if ((key.cull & 3u) != 0) {
+        desc.cullMode = (key.cull & 1u) != 0 ? plume::RenderCullMode::FRONT : plume::RenderCullMode::BACK;
+        desc.frontFace = (key.cull & 4u) != 0 ? plume::RenderFrontFace::CLOCKWISE
+                                              : plume::RenderFrontFace::COUNTER_CLOCKWISE;
+    }
     // Vulkan takes the shaders' switches here; the DXIL has them compiled in.
     const plume::RenderSpecConstant spec(0, (key.vs_spec & vs.spec_mask) | (key.ps_spec & ps.spec_mask));
     if (g_shader_format == plume::RenderShaderFormat::SPIRV) {
@@ -2355,6 +2364,10 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     key.mask = LoadBE32(device + dev::kColorMask) & 0xF;
     key.color_format = static_cast<uint32_t>(targets.color->format);
     key.has_depth = targets.depth != nullptr ? 1u : 0u;
+    // Culling, except for the primitives rebuilt as triangles here (their
+    // winding is this code's, not the game's) and with RL_PLUME_NO_CULL=1.
+    static const bool no_cull = std::getenv("RL_PLUME_NO_CULL") != nullptr;
+    key.cull = (rebuilt || no_cull) ? 0u : (LoadBE32(device + dev::kModeCntl) & 7u);
     plume::RenderPipeline* pipeline = GetPipeline(key, *vs_it->second, *ps_it->second, layout);
     if (pipeline == nullptr) return kPipelineFailed;
 

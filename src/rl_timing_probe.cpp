@@ -128,3 +128,33 @@ REX_HOOK_RAW(sub_8279EFD8) {
     }
     __imp__sub_8279EFD8(ctx, base);
 }
+
+// Who steps the entities with the fixed 0.016 s, and how often the loops around
+// it turn: sub_826C0F00 is reached from the frame update (sub_826D5B58) with a
+// measured step, and from sub_826C22D0 (called by sub_826C7E98) and
+// sub_826D7AD0 (called by sub_826D80C8) with fixed ones. sub_826D03C8 is one
+// turn of the game thread's loop, which sleeps 20 ms a turn.
+namespace {
+Seen g_c22d0, g_d7ad0, g_c7e98, g_d80c8, g_d03c8;
+}
+
+REX_HOOK_RAW(sub_826C22D0) {
+    if (On()) NoteValue("sub_826C22D0 (a fixed-step caller), its step", g_c22d0, ctx.f1.f64);
+    __imp__sub_826C22D0(ctx, base);
+}
+REX_HOOK_RAW(sub_826D7AD0) {
+    if (On()) NoteValue("sub_826D7AD0 (a fixed-step caller), its step", g_d7ad0, ctx.f1.f64);
+    __imp__sub_826D7AD0(ctx, base);
+}
+REX_HOOK_RAW(sub_826C7E98) {
+    if (On()) NoteValue("sub_826C7E98 (calls sub_826C22D0)", g_c7e98, 1.0);
+    __imp__sub_826C7E98(ctx, base);
+}
+REX_HOOK_RAW(sub_826D80C8) {
+    if (On()) NoteValue("sub_826D80C8 (calls sub_826D7AD0)", g_d80c8, 1.0);
+    __imp__sub_826D80C8(ctx, base);
+}
+REX_HOOK_RAW(sub_826D03C8) {
+    if (On()) NoteValue("sub_826D03C8 (a turn of the game thread's loop)", g_d03c8, 1.0);
+    __imp__sub_826D03C8(ctx, base);
+}

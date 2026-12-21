@@ -27,19 +27,25 @@ and says so.
   and the native path holds both exactly. The emulated renderer manages about
   50 at the title. `RL_PACING_LOG=1` prints the game's own pacing values at
   Swap under either renderer, and the sleeps and timers it asks for.
-- **The race runs at 0.56 of its speed, on both renderers, and why.** The
-  frame update (`sub_826D5B58`) measures real time, but the race's world is
-  stepped elsewhere: a ticker thread (`sub_8279F088`) sets a 16 ms repeating
-  timer with a completion routine (`sub_8279EFD8`) and waits alertably; every
-  time the routine runs, the world moves on by a fixed 0.016 s. On a console
-  that is 62.5 times a second. Here the routine runs about 35 times a second
-  (measured in the game's routine and in the SDK's Windows timer routine
-  alike), so the race clock and the countdown advance 0.56 s per real second.
-  Sleeps are accurate (10.4 ms for 10, 20.5 for 20). Asking Windows for a
-  high-resolution timer did not change the rate. Not found yet: why the
-  routine is delivered at that rate. It is an SDK matter (guest timers with a
-  completion routine, `src/system/xtimer.cpp` and `src/core/threading_win.cpp`),
-  not a renderer one. `RL_PACING_LOG=1` prints the timer's rate and the steps.
+- **Race speed: the 16 ms timer.** In a race the world is not stepped by the
+  frame. A ticker thread (`sub_8279F088`) sets a 16 ms repeating timer with a
+  completion routine (`sub_8279EFD8`); each time the routine runs, a worker
+  (`sub_826D80C8`) is woken and the world moves on by a fixed 0.016 s, unless
+  a frame is being made at that moment, in which case the step is skipped.
+  On Windows the routine ran about 35 times a second instead of 62.5, so the
+  race ran at 0.56 of real time on both renderers. Cause, reproduced outside
+  the game: Windows' own repeating timers do not hold a period that is not a
+  whole number of its clock interrupts (16 ms: 34 a second; 10 ms: 65), even
+  with 1 ms timer resolution in effect. Fix, in the SDK
+  (`src/core/threading_win.cpp`): a repeating timer with a routine is a
+  one-shot set again at each point of its schedule. With it the routine runs
+  62.5 times a second and the race clock advances 0.93 s per real second
+  (18.67 s in 20.01 s); the remaining 7 % is the steps skipped while a frame
+  is made, which makes the renderer's time on the game's thread part of the
+  game's speed in a race. The fix is commit `56ae554` on the SDK fork's
+  branch `fix/win-repeating-timer`, which this repository pins. It is not on
+  the fork's `unified/main`, and daytona_recomp has not been run with it.
+  `RL_PACING_LOG=1` prints the timer's rate, the sleeps and the steps.
 
 ## What the game asks of a renderer (measured, one race on Tropical, 7,200 frames)
 
@@ -264,7 +270,10 @@ Each step is checked against the emulated renderer before the next starts.
      the renderer went from about 26 ms to about 9 to 13, of which vertices
      about 5 (the buffers the game rewrites every frame).
    - With the indexed draws skipped the race still holds exactly 30: the frame
-     rate there is the game's own choice, not a limit of the renderer.*
+     rate there is the game's own choice, not a limit of the renderer.
+   - **Culling** from the game's state (PA_SU_SC_MODE_CNTL), except on the
+     primitives rebuilt as triangles here. Nothing went missing at the title,
+     in the menus or in a race.*
    Indexed
    draws from guest vertex and index buffers,
    locked buffers uploaded on unlock, depth, cull, alpha test, one 1280x720
