@@ -176,6 +176,23 @@ std::chrono::steady_clock::time_point g_ticks_report = std::chrono::steady_clock
 }  // namespace
 
 REX_HOOK_RAW(sub_82681310) {
+    // The race's fixed-step worker (the call at 0x826D80F0): the game lets one
+    // step wait and throws the rest away. Its timer wakes a fraction of a
+    // millisecond early or late here, and the time it counts is in whole
+    // milliseconds, so a wake that is a hair early makes no step and the next
+    // one owes two, of which one was thrown away: 3 to 6 steps in a hundred,
+    // more at a high frame rate, and the race clock ran that much slow. Three
+    // may wait now, so a step that was only late is still made; a long stall
+    // still loses the rest, as the game intends. RL_TICK_CAP=1 is the game's own.
+    static const uint32_t tick_cap = [] {
+        const char* p = std::getenv("RL_TICK_CAP");
+        const uint32_t n = p != nullptr ? uint32_t(std::strtoul(p, nullptr, 10)) : 3u;
+        return n >= 1 && n <= 8 ? n : 3u;
+    }();
+    if (tick_cap != 1 && static_cast<uint32_t>(ctx.lr) == 0x826D80F4) {
+        uint8_t* cap = base + ctx.r3.u32 + 32;
+        if (cap[0] == 0 && cap[1] == 0 && cap[2] == 0 && cap[3] == 1) cap[3] = uint8_t(tick_cap);
+    }
     if (!On()) {
         __imp__sub_82681310(ctx, base);
         return;

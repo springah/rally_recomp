@@ -102,6 +102,13 @@ whole game compiles again).
   writes `rl_frames/frame_<n>.txt` for those frames: every draw with the state
   it ran under, the clears, resolves and target changes in between, and a table
   of the frame's passes (`src/rl_shadow.cpp`).
+- `RL_PROFILE=95,20` samples the frame thread for 20 seconds, starting 95
+  seconds after the first picture, and writes `logs/profile_<pid>.txt`
+  (`src/rl_profile.cpp`, Windows). `python scripts/profile_report.py
+  <profile> <rally.map> [rows] [part of a name]` prints where the thread was by
+  function, by source file or DLL and by caller; with the last argument, who
+  calls the functions with that in their name. The map file must be the one
+  written with the exe that made the profile.
 - `RL_AUTOPILOT_SCRIPT="26:Start 34:A 42:A 50:A 58:A 72:Drive"` presses pad
   buttons at the given seconds where the game reads its controller, so a test
   run needs no input to the window (`src/rl_autopilot.cpp`). That script goes
@@ -159,8 +166,17 @@ Switches for looking into the native renderer (environment variables):
   were converted at the draw instead of kept, and why.
 - `RL_PLUME_NO_MIPS=1` reads only the first level of every texture.
   `RL_PLUME_VSYNC=0` or `1` overrides `[Display] vsync`.
-- `RL_FORCE_INTERVAL=1` makes the game present at every vblank in a race too
-  (it asks for every second one): a first test of 60 frames a second.
+- `RL_FORCE_INTERVAL=<n>` puts that presentation interval in force whatever
+  `[Display] refresh_rate` says (1 = every vblank, 2 = every second one).
+  `RL_TICK_CAP=1` gives the race's step counter the game's own limit back, and
+  `RL_SPRITES_EVERY_PICTURE=1` steps the per-call sprite list at every picture
+  (see the notes on the frame rate).
+- `RL_PLUME_WHOLE_CONSTANTS=1` sends every draw all 256 constant registers of
+  each stage instead of the ones its shaders read, `RL_PLUME_SET_ALL=1` makes
+  every draw set all of its state again, and `RL_PLUME_TIME_ALL=1` times every
+  frame for the "ms a frame" report instead of one in eight: for comparing.
+- `RL_SETTINGS_TEXT_SIZE=large` (or `larger`) sets the settings screen's text
+  size for one run.
 - `RL_TEST_OPEN_SETTINGS=<swap>` opens the settings screen at that swap, and
   `RL_TEST_SAVE_SETTINGS=<name>=<value>` then sets that setting and saves: for
   checks that need no key press.

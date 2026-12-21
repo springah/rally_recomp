@@ -201,30 +201,73 @@ Built so far, each taken from daytona_recomp:
 
 Still to come, in Daytona's order: the settings rows and labels of its own
 (most name game hooks Rally does not have), the achievements list and
-notice, the start-up hint, internal resolution, frame rate, aspect ratio, the
-updater and the set-up window.
+notice, the start-up hint, internal resolution, aspect ratio, the updater and
+the set-up window.
 
-**Frame rate, first test.** `RL_FORCE_INTERVAL=1` writes a presentation
-interval of 1 into the device at every swap. A race then draws 59 to 60
-frames a second on the open stretches of Tropical and about 51 in the jungle
-on this PC (the renderer's time on the game's thread, 9 to 10 ms a frame, is
-the limit, not the game), the race clock still keeps real time (the world is
-stepped by its own 16 ms timer and loses 1 or 2 ticks in 313) and the picture
-is right in stills. Not judged: effects that move by a fixed amount
-a frame (one such routine, `sub_826C39A0`, was found by reading), and the
-feel. No patch of this kind exists for the game in the Xenia patch
-collection (looked 2026-12-21). So a 60 fps mode needs the renderer's frame
-lower still for the heavy stretches, then a check of the effects by eye.
+**The settings screen, tidied as Daytona's** (`src/rl_settings_rows.cpp`,
+2026-12-22): the same settings hidden or moved under "Show advanced settings",
+the same labels, and the rows of the port's own in the Display section: Window
+size, Settings text size (`[Display] settings_text_size`: normal, large,
+larger; at once) and Frame rate. "Reset all to defaults" puts those back too.
+Left out until Rally has the feature: aspect ratio, HUD position, internal
+resolution, the wheel and stick rows, and the rule that grows the text when
+the window is shown smaller than it is (Steam Deck). Checked on screen through
+the test switches; the F4 key and a pad have still not been pressed for real.
 
-**Where the renderer's time goes** (a race frame on the game's thread, about
-2,900 draws): 9 to 10 ms, of which vertices 2.5 (it was 6: the instanced grass
-is about 210,000 vertices a frame, written by the game into a 21 MB buffer it
-never locks, so they are converted every frame; a converter for their format
-and making vertices in ordinary memory before copying them to upload memory
-took 3 ms off), constants 1.5 to 1.8 (two 4 KB buffers a draw, about 23 MB
-of upload memory a frame: sizing them by what each shader reads is the next
-step), textures 1.3, recording 1.5, lookups 0.9, indices 0.7. `RL_PLUME_LOG_CONVERTED=1` lists the buffers behind the converting draws. The larger step
-would be to record on the game's thread and draw on another.
+**Frame rate: built** (`src/rl_frame_rate.cpp`, 2026-12-22). `[Display]
+refresh_rate` in `rally.ini`, Daytona's key: `game` (the default: 60 in the
+menus, 30 in a race), `60`, `display` or a number up to 480. It is also a row
+on the F4 screen and takes effect at the next picture. How it works: the
+library's Swap lets one picture through every `interval` vblanks, and the game
+asks for 1 in the menus and 2 in a race; the setting writes 1 where the game
+asked for 2 and, above 60, raises the plugin's vblank tick (`plume_vblank_hz`).
+Nothing is blended as in Daytona: the race world is stepped by its own 16 ms
+timer and the frame routine already draws each picture part of the way between
+two steps. Measured with the tick at 120 and at 100: the boot screens, the
+menus and the race clock keep the times they have at 60.
+
+Two things had to be put right for it:
+
+- *The race clock.* The step counter (`sub_82681310`) lets one step wait and
+  throws the rest away. The timer wakes a fraction of a millisecond early or
+  late and the counter works in whole milliseconds, so a wake that is a hair
+  early makes no step and the next owes two, one of which was lost: 3 steps in
+  a hundred at 60 pictures a second, 6 at 100, and the race clock ran that
+  much slow (0 to 1 in a hundred at 30). The hook now lets three wait for the
+  race worker's call (`src/rl_timing_probe.cpp`; `RL_TICK_CAP=1` is the game's
+  own). Measured after: 0 thrown away, 28 race seconds in 28 real ones.
+- *A sprite list that moves per call.* `sub_826C39A0` (a list of sprites of
+  player 0 whose size follows the car's speed; it only fills a vertex buffer)
+  moves its items by a fixed amount each time it is called. It is called at the
+  game's own rate now however many pictures are drawn
+  (`RL_SPRITES_EVERY_PICTURE=1` is the old way). Found by reading; which effect
+  it is on screen has not been identified.
+
+Not judged, and they need eyes: whether anything else moves by a fixed amount a
+picture (the object callbacks behind `sub_826BD9E8` could not be read), and the
+feel. `refresh_rate = display` on a display under 60 Hz gives 60.
+
+**Where the frame thread's time goes.** `RL_PROFILE=<start>,<length>` samples
+the frame thread a thousand times a second and `scripts/profile_report.py`
+turns the samples into names with `rally.map` (BUILDING.md). The first profile
+of a race (Tropical, the jungle, 2026-12-22) and what it led to:
+
+| What | Share of the thread | Done |
+|---|---|---|
+| The trace census (`rl_d3d9_trace::Record`: a lock, two look-ups and three set inserts at every draw) | 6.5% | only when `RL_TRACE_D3D9` asks |
+| Reading the clock for the "ms a frame" report, eight parts a draw | about 5% | one frame in eight is timed |
+| Constants: comparing and copying two 4 KB blocks a draw | 9% | each shader gets only the registers it reads (the shader file says how many: 28 of 256 on average; all 256 for the 57 shaders that pick a register by a computed index) |
+| Setting the pipeline, layout, four descriptor sets, viewport and scissor at every draw | about 3% | a draw sets only what differs |
+
+A race frame in the jungle went from 15 to 20 ms to 12 to 14 ms (70 to 80
+pictures a second with `refresh_rate = display` on a 100 Hz display); the open
+stretches are faster. After that the thread is 42% in the game's own code, 34%
+in the renderer, 6% in the graphics driver and 5% in locks and the allocator.
+The renderer's largest parts now: converting the grass (6.6%, about 210,000
+vertices a frame that the game rewrites), finding kept buffers (about 7%),
+texture look-ups and the change probe (about 6%), the renderer's lock taken at
+every call (about 3%). The larger step is still to record on the game's thread
+and draw on another.
 
 **A long run.** Seven minutes of one race to "time over" and the result
 screen with its replay: process memory flat at 1.25 GB, kept buffers 18 to

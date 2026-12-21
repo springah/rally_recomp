@@ -10,6 +10,8 @@
 #include "rl_overlay_font.h"
 #include "rl_plume.h"
 #include "rl_settings.h"
+#include "rl_frame_rate.h"
+#include "rl_settings_rows.h"
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -61,13 +63,10 @@ void AddOverlayFonts(ImFontAtlas* atlas) {
 // 25.7 px wanted at 1080 lines: the 22 px font; 34 at 1440: 33; 17 at 720: 15.
 // The largest size that does not exceed the wish, the smallest when even that
 // is too big; nullptr before the atlas is built (the SDK's own font then).
+// Then the player's "Settings text size" steps up from there (rl_settings_rows.cpp).
 ImFont* PickOverlayFont(float display_height) {
-  const float want = display_height / 42.0f;
-  ImFont* best = nullptr;
-  for (size_t i = 0; i < std::size(kOverlayFontSizes); ++i) {
-    if (g_overlay_fonts[i] != nullptr && (best == nullptr || kOverlayFontSizes[i] <= want)) best = g_overlay_fonts[i];
-  }
-  return best;
+  return rl_settings::PickFontWithSteps(g_overlay_fonts, kOverlayFontSizes, int(std::size(kOverlayFontSizes)),
+                                        display_height);
 }
 }  // namespace
 
@@ -129,7 +128,7 @@ class RallyApp : public rex::ReXApp {
 
   // The settings screen's "Save to config": back into rally.ini, each setting
   // in its own section.
-  bool OnSaveSettings() override { return rl_settings::Save(config_path_copy_); }
+  bool OnSaveSettings() override { return rl_settings::SaveWithRows(config_path_copy_); }
 
   // The overlay under the native renderer. With --gpu_plugin=plume the GPU
   // plugin declines presentation, so the SDK makes neither an ImGui drawer nor
@@ -138,10 +137,12 @@ class RallyApp : public rex::ReXApp {
   // used.)
   void OnPostSetup() override {
     rl_settings::OnPostSetup();
+    rl_settings::InstallOverlayRows();
     if (!rl_plume::Enabled() || imgui_drawer() != nullptr || window() == nullptr) return;
     overlay_immediate_ = rl_plume::CreateImmediateDrawer();
     overlay_imgui_ = std::make_unique<rex::ui::ImGuiDrawer>(window(), 64, &AddOverlayFonts);
     rex::ui::SetSettingsOverlayFontPicker(&PickOverlayFont);
+    rl_settings::SetOverlayFontsReady(true);
     overlay_imgui_->SetImmediateDrawer(overlay_immediate_.get());
     rl_plume::SetImGuiDrawer(overlay_imgui_.get());
 
@@ -175,7 +176,7 @@ class RallyApp : public rex::ReXApp {
           const size_t eq = text.find('=');
           if (eq != std::string::npos) rex::cvar::SetFlagByName(text.substr(0, eq), text.substr(eq + 1));
           std::string why;
-          const bool saved = rl_settings::Save(config_path_copy_, &why);
+          const bool saved = rl_settings::SaveWithRows(config_path_copy_, &why);
           REXLOG_WARN("rally: test save of '{}': {}", text, saved ? "saved" : "not saved: " + why);
         }
       }
@@ -188,7 +189,7 @@ class RallyApp : public rex::ReXApp {
       overlay_settings_ = std::make_unique<rex::ui::SettingsDialog>(overlay_imgui_.get(), config_path_copy_);
       overlay_settings_->SetSaveHandler([this] {
         std::string why;
-        const bool saved = rl_settings::Save(config_path_copy_, &why);
+        const bool saved = rl_settings::SaveWithRows(config_path_copy_, &why);
         if (overlay_settings_ != nullptr) {
           overlay_settings_->SetSaveNotice(saved ? "Saved" : "Not saved: " + why, !saved);
         }
@@ -219,6 +220,7 @@ class RallyApp : public rex::ReXApp {
       wnd->SetTitle("SEGA Rally Online Arcade v" RALLY_STR(RALLY_VERSION));
       // One window: the native renderer presents into this one.
       if (rl_plume::Enabled()) rl_plume::SetHostWindow(wnd->GetNativeWindowHandle());
+      rl_frame_rate::ReadDisplayRate(wnd->GetNativeWindowHandle());
     }
   }
 

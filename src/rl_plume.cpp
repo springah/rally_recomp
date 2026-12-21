@@ -33,6 +33,8 @@
 
 #include "rl_blit_blobs.h"
 #include "rl_device.h"
+#include "rl_frame_rate.h"
+#include "rl_profile.h"
 #include "rl_guest_mem.h"
 #include "rl_imgui_blobs.h"
 #include "rl_shadow.h"   // rl_d3d9_trace's lookups
@@ -138,10 +140,21 @@ enum Timed : uint32_t { kTimeDraw, kTimeLookup, kTimeTargets, kTimeIndices, kTim
 const char* const kTimedNames[kTimedCount] = {"draws", "lookups", "targets", "indices", "vertices", "constants", "textures",
                                               "recording", "submit", "waiting for the GPU", "present"};
 double g_ms[kTimedCount] = {};
+// One frame in eight is timed. A race frame has some 3,600 draws with eight
+// timed parts each: reading the clock that often was 5 percent of the frame
+// thread by itself (the profile of 2026-12-22). RL_PLUME_TIME_ALL=1 times
+// every frame.
+bool g_timing_now = true;
+uint64_t g_timed_frames = 0;
 struct ScopedTime {
-    explicit ScopedTime(Timed what) : what_(what), t0_(std::chrono::steady_clock::now()) {}
-    ~ScopedTime() { g_ms[what_] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0_).count(); }
+    explicit ScopedTime(Timed what) : what_(what), on_(g_timing_now) {
+        if (on_) t0_ = std::chrono::steady_clock::now();
+    }
+    ~ScopedTime() {
+        if (on_) g_ms[what_] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0_).count();
+    }
     Timed what_;
+    bool on_;
     std::chrono::steady_clock::time_point t0_;
 };
 
@@ -1925,6 +1938,18 @@ bool FindTargets(const uint8_t* device, const uint8_t* base, DrawTargets& out) {
     return true;
 }
 
+// What the draws have set in the frame's command list since the targets were
+// last made current: a draw sets again only what differs. Anything else that
+// records (a copy between targets, the overlay, a new frame) leaves the
+// targets marked as not current, and BindTargets forgets all of this then.
+struct Recorded {
+    const plume::RenderPipeline* pipeline = nullptr;
+    bool layout = false, viewport_valid = false, scissor_valid = false;
+    plume::RenderViewport viewport;
+    plume::RenderRect scissor;
+};
+Recorded g_rec;
+
 // Make the targets current in the frame's command list.
 void BindTargets(const DrawTargets& t) {
     Transition(*t.color, plume::RenderTextureLayout::COLOR_WRITE);
@@ -1935,6 +1960,7 @@ void BindTargets(const DrawTargets& t) {
         g_cmd->setFramebuffer(fb);
         g_bound_fb = fb;
         g_fb_dirty = false;
+        g_rec = Recorded();
     }
     // What a target holds before the game first clears or fills it is not
     // defined on the console; here it is black, and depth is far.
@@ -2419,31 +2445,44 @@ void DeviceConstantsSent(uint32_t stage, uint64_t blocks) {
 // the frame. Built in ordinary memory (upload memory is slow to read back) and
 // copied once; and when they are the same as the last draw's, that buffer is
 // used again.
+//
+// `bytes` is how far the draw's shader reads (a multiple of 64, from the shader
+// cache; 4096 when that is not known or the shader picks registers by a
+// computed index). Most shaders read fewer than thirty registers, and
+// comparing and copying all 256 for every draw was a tenth of the frame thread
+// in a race (the profile of 2026-12-22). A shader never reads past its own
+// `bytes`, so a buffer that short is enough for it: both APIs give the shader
+// the buffer's address, not a size.
 struct StageConstants {
-    alignas(16) uint8_t bytes[4096];
-    alignas(16) uint8_t raw[4096];       // the device's bytes, as last seen
-    alignas(16) uint8_t swapped[4096];   // the same in host order
-    bool swapped_valid = false;
+    alignas(16) uint8_t bytes[4096];     // what the buffer in `span` holds, up to span_bytes
+    alignas(16) uint8_t raw[4096];       // the device's bytes, as last looked at, up to valid_bytes
+    alignas(16) uint8_t swapped[4096];   // the same in host order (always the swap of `raw`)
+    uint32_t valid_bytes = 0;
+    uint32_t span_bytes = 0;
     uint64_t direct_epoch = 0;
     UploadSpan span;
     uint64_t frame = UINT64_MAX;
 };
 StageConstants g_stage_constants[2];
 
-UploadSpan StageConstantBuffer(const uint8_t* device_constants, uint32_t stage) {
+UploadSpan StageConstantBuffer(const uint8_t* device_constants, uint32_t stage, uint32_t bytes) {
+    static const bool whole = std::getenv("RL_PLUME_WHOLE_CONSTANTS") != nullptr ||
+                              std::getenv("RL_PLUME_TRACE_VS") != nullptr;
+    if (whole || bytes == 0 || bytes > 4096) bytes = 4096;
     // Most draws change neither the device's constants of a stage nor the
     // directly written ones: the same buffer, with no byte swapped.
     StageConstants& kept = g_stage_constants[stage];
-    const bool raw_same = kept.swapped_valid && std::memcmp(kept.raw, device_constants, 4096) == 0;
-    if (raw_same && kept.frame == g_swaps && kept.span && kept.direct_epoch == g_direct_epoch[stage]) {
+    const bool raw_same = kept.valid_bytes >= bytes && std::memcmp(kept.raw, device_constants, bytes) == 0;
+    if (raw_same && kept.frame == g_swaps && kept.span && kept.span_bytes >= bytes &&
+        kept.direct_epoch == g_direct_epoch[stage]) {
         return kept.span;
     }
     // The device's constants in host order, kept from draw to draw: a draw
     // usually changes a few registers (a matrix), so only the blocks of four
     // registers that differ are swapped again.
     if (!raw_same) {
-        for (uint32_t block = 0; block < 4096; block += 64) {
-            if (kept.swapped_valid && std::memcmp(kept.raw + block, device_constants + block, 64) == 0) continue;
+        for (uint32_t block = 0; block < bytes; block += 64) {
+            if (block < kept.valid_bytes && std::memcmp(kept.raw + block, device_constants + block, 64) == 0) continue;
             for (uint32_t i = block; i < block + 64; i += 4) {
                 uint32_t v;
                 std::memcpy(&v, device_constants + i, 4);
@@ -2452,22 +2491,27 @@ UploadSpan StageConstantBuffer(const uint8_t* device_constants, uint32_t stage) 
             }
             std::memcpy(kept.raw + block, device_constants + block, 64);
         }
-        kept.swapped_valid = true;
+        kept.valid_bytes = std::max(kept.valid_bytes, bytes);
     }
     alignas(16) uint8_t local[4096];
-    std::memcpy(local, kept.swapped, 4096);
+    std::memcpy(local, kept.swapped, bytes);
     if (g_direct_live[stage] != 0) {
-        for (uint32_t r = 0; r < 256; ++r) {
+        for (uint32_t r = 0; r < bytes / 16; ++r) {
             if (g_direct_valid[stage][r]) std::memcpy(local + 16 * r, g_direct[stage][r], 16);
         }
     }
     kept.direct_epoch = g_direct_epoch[stage];
-    if (kept.frame == g_swaps && kept.span && std::memcmp(kept.bytes, local, 4096) == 0) return kept.span;
-    const UploadSpan span = ArenaTake(4096, 256);
+    if (kept.frame == g_swaps && kept.span && kept.span_bytes >= bytes && std::memcmp(kept.bytes, local, bytes) == 0) {
+        // Only these bytes were looked at: the buffer is vouched for that far.
+        kept.span_bytes = bytes;
+        return kept.span;
+    }
+    const UploadSpan span = ArenaTake(bytes, 256);
     if (!span) return span;
-    std::memcpy(span.cpu, local, 4096);
-    std::memcpy(kept.bytes, local, 4096);
+    std::memcpy(span.cpu, local, bytes);
+    std::memcpy(kept.bytes, local, bytes);
     kept.span = span;
+    kept.span_bytes = bytes;
     kept.frame = g_swaps;
     return span;
 }
@@ -3130,8 +3174,10 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
             }
             views[slot] = plume::RenderVertexBufferView(vb.buffer->at(vb.offset), host_count * host_stride);
         }
-        g_stat_convert_ms +=
-            std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - convert_start).count();
+        if (g_timing_now) {
+            g_stat_convert_ms +=
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - convert_start).count();
+        }
     }
 
     // The constants: 256 float4 for each stage, and the shared block.
@@ -3140,8 +3186,15 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // This draw sends the blocks marked in the device structure before it draws.
     DeviceConstantsSent(0, LoadBE64(device + 0));
     DeviceConstantsSent(1, LoadBE64(device + 8));
-    const UploadSpan cb_vs = StageConstantBuffer(device + dev::kVsFloatConstants, 0);
-    const UploadSpan cb_ps = StageConstantBuffer(device + dev::kPsFloatConstants, 1);
+    // How far each shader reads, from the shader file (flags bit 2: bits 24-30
+    // are the blocks of four registers; 0 there means none at all).
+    auto constant_bytes = [](uint32_t flags) {
+        return (flags & 4) != 0 ? std::max(1u, (flags >> 24) & 0x7Fu) * 64u : 4096u;
+    };
+    const UploadSpan cb_vs =
+        StageConstantBuffer(device + dev::kVsFloatConstants, 0, constant_bytes(vs_it->second->flags));
+    const UploadSpan cb_ps =
+        StageConstantBuffer(device + dev::kPsFloatConstants, 1, constant_bytes(ps_it->second->flags));
     const UploadSpan cb_shared = ArenaTake(1024, 256);
     if (!cb_vs || !cb_ps || !cb_shared) return kNoMemory;
 
@@ -3257,8 +3310,14 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // the targets are set again after one.
     part.emplace(kTimeRecord);
     BindTargets(targets);
-    g_cmd->setPipeline(pipeline);
-    g_cmd->setGraphicsPipelineLayout(g_pipeline_layout.get());
+    static const bool set_all = std::getenv("RL_PLUME_SET_ALL") != nullptr;   // every draw sets everything, as before
+    if (set_all) g_rec = Recorded();
+    if (g_rec.pipeline != pipeline) {
+        g_cmd->setPipeline(pipeline);
+        g_rec.pipeline = pipeline;
+    }
+    const bool set_layout = !g_rec.layout;
+    if (set_layout) g_cmd->setGraphicsPipelineLayout(g_pipeline_layout.get());
     if (g_shader_format == plume::RenderShaderFormat::SPIRV) {
         const uint64_t addresses[3] = {
             cb_vs.buffer->getDeviceAddress() + cb_vs.offset,
@@ -3271,10 +3330,15 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         g_cmd->setGraphicsRootDescriptor(cb_ps.buffer->at(cb_ps.offset), 1);
         g_cmd->setGraphicsRootDescriptor(cb_shared.buffer->at(cb_shared.offset), 2);
     }
-    g_cmd->setGraphicsDescriptorSet(g_texture_set.get(), 0);
-    g_cmd->setGraphicsDescriptorSet(g_texture3d_set.get(), 1);
-    g_cmd->setGraphicsDescriptorSet(g_cube_set.get(), 2);
-    g_cmd->setGraphicsDescriptorSet(g_sampler_set.get(), 3);
+    if (set_layout) {
+        // The four heaps: the same sets for every draw; what a draw reads from
+        // them is in its shared block.
+        g_cmd->setGraphicsDescriptorSet(g_texture_set.get(), 0);
+        g_cmd->setGraphicsDescriptorSet(g_texture3d_set.get(), 1);
+        g_cmd->setGraphicsDescriptorSet(g_cube_set.get(), 2);
+        g_cmd->setGraphicsDescriptorSet(g_sampler_set.get(), 3);
+        g_rec.layout = true;
+    }
     // The scissor: the game's rectangle when it has one on (left, top, right,
     // bottom at device +12924), kept inside the target.
     plume::RenderRect scissor(0, 0, int32_t(targets.color->width), int32_t(targets.color->height));
@@ -3285,8 +3349,19 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         scissor.right = std::clamp(int32_t(LoadBE32(r + 8)), scissor.left, scissor.right);
         scissor.bottom = std::clamp(int32_t(LoadBE32(r + 12)), scissor.top, scissor.bottom);
     }
-    g_cmd->setViewports(&viewport, 1);
-    g_cmd->setScissors(&scissor, 1);
+    if (!g_rec.viewport_valid || g_rec.viewport.x != viewport.x || g_rec.viewport.y != viewport.y ||
+        g_rec.viewport.width != viewport.width || g_rec.viewport.height != viewport.height ||
+        g_rec.viewport.minDepth != viewport.minDepth || g_rec.viewport.maxDepth != viewport.maxDepth) {
+        g_cmd->setViewports(&viewport, 1);
+        g_rec.viewport = viewport;
+        g_rec.viewport_valid = true;
+    }
+    if (!g_rec.scissor_valid || g_rec.scissor.left != scissor.left || g_rec.scissor.top != scissor.top ||
+        g_rec.scissor.right != scissor.right || g_rec.scissor.bottom != scissor.bottom) {
+        g_cmd->setScissors(&scissor, 1);
+        g_rec.scissor = scissor;
+        g_rec.scissor_valid = true;
+    }
     g_cmd->setVertexBuffers(0, views, uint32_t(layout.streams.size()), layout.slots.data());
     if (call.indexed) {
         g_cmd->setIndexBuffer(&index_view);
@@ -4118,14 +4193,16 @@ void Report() {
     const double frames = double(std::max<uint64_t>(g_swaps - last_swaps, 1));
     last_swaps = g_swaps;
     std::string times;
-    for (uint32_t i = 0; i < kTimedCount; ++i) times += fmt::format("{}{} {:.2f}", i == 0 ? "" : ", ", kTimedNames[i], g_ms[i] / frames);
+    const double timed = double(std::max<uint64_t>(g_timed_frames, 1));
+    g_timed_frames = 0;
+    for (uint32_t i = 0; i < kTimedCount; ++i) times += fmt::format("{}{} {:.2f}", i == 0 ? "" : ", ", kTimedNames[i], g_ms[i] / timed);
     REXLOG_WARN("rl_plume: ms a frame: {} (\"draws\" is the whole of the seven after it); kept buffers: {} streams, "
                 "{} index buffers, {} MB; textures from guest memory: {} MB; heap slots in use: {}",
                 times, g_kept_streams.size(), g_kept_indices.size(), g_kept_bytes >> 20, g_texture_bytes >> 20,
                 g_next_texture_slot - 1 - g_free_texture_slots.size());
     REXLOG_WARN("rl_plume: a frame's draws: {:.0f} from kept buffers, {:.0f} converting {:.0f} vertices in {:.2f} ms",
                 double(g_stat_kept_draws) / frames, double(g_stat_converted_draws) / frames,
-                double(g_stat_converted_vertices) / frames, g_stat_convert_ms / frames);
+                double(g_stat_converted_vertices) / frames, g_stat_convert_ms / timed);
     if (!g_stat_converted_from.empty()) {
         std::vector<std::pair<uint32_t, ConvertedFrom>> rows(g_stat_converted_from.begin(), g_stat_converted_from.end());
         std::sort(rows.begin(), rows.end(), [](const auto& a, const auto& b) { return a.second.vertices > b.second.vertices; });
@@ -4209,6 +4286,10 @@ void PacingLog(size_t index, const PPCContext& ctx, const uint8_t* base) {
 
 void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
     PacingLog(index, ctx, base);
+    static const int interval_setter = rl_d3d9_trace::IndexOfName("D3DDevice_SetRenderState_PresentInterval");
+    if (static_cast<int>(index) == interval_setter) {
+        rl_frame_rate::GameSetsInterval(ctx.r4.u32, static_cast<uint32_t>(ctx.lr));
+    }
     if (!Enabled()) return;
     const Indices& x = Idx();
     const int i = static_cast<int>(index);
@@ -4263,22 +4344,16 @@ void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
     } else if (i == x.end_tiling) {
         g_in_tiling = false;
     } else if (i == x.swap) {
-        // RL_FORCE_INTERVAL=<n>: a test of the game at another frame rate. The
-        // library's Swap, which runs after this, waits for the presentation
-        // interval the device holds (1 at the title and in menus, 2 in a race).
-        static const uint32_t forced = [] {
-            const char* p = std::getenv("RL_FORCE_INTERVAL");
-            return p != nullptr ? uint32_t(std::strtoul(p, nullptr, 10)) : 0u;
-        }();
-        if (forced >= 1 && forced <= 4) {
-            if (const uint8_t* device = rl_guest_mem::Resolve(base, ctx.r3.u32, 13880)) {
-                uint8_t* word = const_cast<uint8_t*>(device) + 13872;
-                word[0] = word[1] = word[2] = 0;
-                word[3] = uint8_t(forced);
-            }
-        }
+        // The frame rate setting: the library's Swap, which runs after this,
+        // waits for the presentation interval the device holds.
+        rl_profile::OnFrameThread();
+        rl_frame_rate::BeforeSwap(
+            const_cast<uint8_t*>(rl_guest_mem::Resolve(base, ctx.r3.u32, 13880)));
         SwapLocked(ctx, base);
+        if (g_timing_now) ++g_timed_frames;
         if (g_swaps == 1 || g_swaps % 300 == 0) Report();
+        static const bool time_all = std::getenv("RL_PLUME_TIME_ALL") != nullptr;
+        g_timing_now = time_all || (g_swaps % 8) == 0;
     }
 }
 

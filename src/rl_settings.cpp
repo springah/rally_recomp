@@ -16,6 +16,8 @@
 
 #include "rl_settings.h"
 #include "rl_plume.h"
+#include "rl_frame_rate.h"
+#include "rl_settings_rows.h"
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -152,6 +154,13 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# true shows the picture without tearing; it does not slow the game.\n"
        << "# Read when the game starts.\n"
        << "vsync = true\n"
+       << "# Pictures per second. game = what the game itself does (60 in the menus,\n"
+       << "# 30 in a race), 60 = 60 in a race too, display = as many as the display\n"
+       << "# shows, or a number from 61 to 480. The race keeps its speed.\n"
+       << "refresh_rate = game\n"
+       << "# The size of the text in the F4 settings: normal, large or larger. Can also be\n"
+       << "# changed in the F4 settings, at once.\n"
+       << "settings_text_size = normal\n"
        << "# true shows the keys worth knowing (settings, fullscreen) for ten seconds\n"
        << "# when the game starts.\n"
        << "startup_hint = true\n"
@@ -261,6 +270,11 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
     rl_plume::SetVsync(*v);
     g_ini_vsync = *v;
   }
+  SetTextSizeFromIni(ini_value("display.settings_text_size"));   // also reads its test switch
+  if (const std::string* text = ini_value("display.refresh_rate")) {
+    if (!rl_frame_rate::Set(*text))
+      NoteBadIniValue("display.refresh_rate", *text, "game, 60, display or a number from 61 to 480");
+  }
 
   // [Storage]
   if (const std::string* text = ini_value("storage.cache_path")) {
@@ -363,6 +377,7 @@ constexpr IniBinding kIniBindings[] = {
     {"display", "startup_hint", "show_startup_hints", nullptr},
     {"display", "monitor", "monitor", nullptr},
     {"display", "vsync", "vsync", nullptr},
+    {"display", "refresh_rate", "refresh_rate", nullptr},
     {"diagnostics", "log_level", "log_level", nullptr},
     {"diagnostics", "log_max_files", "log_max_files", nullptr},
     {"diagnostics", "log_max_file_size_mb", "log_max_file_size_mb", nullptr},
@@ -430,6 +445,21 @@ void OnPostSetup() {
     entry.getter = [] { return std::string(g_native_vsync ? "true" : "false"); };
     entry.lifecycle = rex::cvar::Lifecycle::kRequiresRestart;
     entry.default_value = "true";
+    rex::cvar::RegisterFlag(std::move(entry));
+  }
+  // The frame rate: a setting of this port, shown on the F4 screen and kept in
+  // [Display] refresh_rate. It takes effect at the next picture.
+  if (rex::cvar::GetFlagInfo("refresh_rate") == nullptr) {
+    rex::cvar::FlagEntry entry;
+    entry.name = "refresh_rate";
+    entry.type = rex::cvar::FlagType::String;
+    entry.category = "GPU";
+    entry.description = "Pictures per second: game (60 in the menus, 30 in a race), 60, display, or a "
+                        "number from 61 to 480. The race keeps its speed.";
+    entry.setter = [](std::string_view text) { return rl_frame_rate::Set(text); };
+    entry.getter = [] { return rl_frame_rate::Setting(); };
+    entry.lifecycle = rex::cvar::Lifecycle::kHotReload;
+    entry.default_value = "game";
     rex::cvar::RegisterFlag(std::move(entry));
   }
   g_cvar_baseline.clear();

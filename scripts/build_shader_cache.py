@@ -29,7 +29,8 @@ game needs (see docs/NOTES_native_renderer_plan.md).
 File layout (little-endian):
   header    "RLSC", version (1), entry count, variant count, element count, 3 spare words
   entries   hash u64, flags u32 (bit 0: vertex shader; bit 1: bits 8-23 say
-            which of the 16 samplers the shader reads), spec mask u32,
+            which of the 16 samplers the shader reads; bit 2: bits 24-30 say
+            how many blocks of four float constants it reads), spec mask u32,
             spirv offset u32, spirv size u32, first variant u32, variant count u32,
             first element u32, element count u32                          (40 bytes)
   variants  spec value u32, dxil offset u32, dxil size u32                (12 bytes)
@@ -156,6 +157,19 @@ def one(fn):
         samplers = 0
         for name in used:
             samplers |= 1 << sampler_of[name]
+    # How far the shader reads its float constants, in blocks of four
+    # registers: the end of the last constant its table declares
+    # ("float4 name[N] : packoffset(cR)"). Not known (None) when the body picks
+    # a register by a computed index (a0), which can reach any of the 256.
+    const_blocks = None
+    if not re.search(r"\([^()]*\ba0\b[^()]*\)", body):
+        block = re.search(r"cbuffer (?:Vertex|Pixel)ShaderConstants[^{]*\{(.*?)\}", source, re.S)
+        end = 0
+        if block:
+            for m in re.finditer(r"\b\w+\s+\w+(?:\[(\d+)\])?\s*:\s*packoffset\(c(\d+)", block.group(1)):
+                end = max(end, int(m.group(2)) + int(m.group(1) or 1))
+        if end <= 256:
+            const_blocks = (end + 3) // 4
     variants = []
     for value in submasks(mask):
         vsrc = os.path.join(work, "spec%d.hlsl" % value)
@@ -176,7 +190,7 @@ def one(fn):
         for usage, index, address in vertex_elements(container):
             elems.append((usage, index, address, fetch_swizzle.get(address, 0xFFFF)))
     return dict(name=name, hash=fnv1a(container), vs=is_vs, mask=mask, spirv=spirv, variants=variants, elems=elems,
-                samplers=samplers)
+                samplers=samplers, const_blocks=const_blocks)
 
 
 names = sorted(f for f in os.listdir(SHADERS) if f.endswith(".bin"))
@@ -224,6 +238,8 @@ for g in sorted(good, key=lambda g: g["hash"]):
     for usage, index, address, swizzle in g["elems"]:
         elements.append(struct.pack("<BBHHH", usage, index, address, swizzle, 0))
     flags = (1 if g["vs"] else 0) | (0 if g["samplers"] is None else 2 | (g["samplers"] << 8))
+    if g["const_blocks"] is not None:
+        flags |= 4 | (g["const_blocks"] << 24)
     entries.append(struct.pack("<QIIIIIIII", g["hash"], flags, g["mask"], spirv_off, len(g["spirv"]),
                                first_var, len(g["variants"]), first_el, len(g["elems"])))
 
@@ -239,4 +255,7 @@ print("%d shaders (%d vertex, %d pixel), %d DXIL variants, %d failed -> %s (%.1f
 print("samplers read: known for %d of %d; most in one shader: %d" % (
     sum(1 for g in good if g["samplers"] is not None), len(good),
     max([bin(g["samplers"] or 0).count("1") for g in good] or [0])))
+known = [g["const_blocks"] for g in good if g["const_blocks"] is not None]
+print("float constants read: known for %d of %d; on average %.0f registers of 256" % (
+    len(known), len(good), 4.0 * sum(known) / max(1, len(known))))
 sys.exit(1 if bad else 0)

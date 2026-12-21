@@ -89,6 +89,9 @@ set(RALLY_SOURCES
     src/rl_imgui_blobs.cpp
     src/rl_plume.cpp
     src/rl_settings.cpp
+    src/rl_settings_rows.cpp
+    src/rl_frame_rate.cpp
+    src/rl_profile.cpp
     src/rl_guest_mem.cpp
     # RL_PACING_LOG=1: the sleeps and timers the game asks for, and what it gets.
     src/rl_timing_probe.cpp

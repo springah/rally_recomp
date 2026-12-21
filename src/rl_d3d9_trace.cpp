@@ -259,7 +259,6 @@ void Record(size_t index, const PPCContext& ctx, const uint8_t* base) {
     static const int kSwap = IndexOf("D3DDevice_Swap");
     static const int kCreatePs = IndexOf("D3DDevice_CreatePixelShader");
     static const int kCreateVsCandidate = IndexOfSym("sub_8216EE90");
-    g_calls[index].fetch_add(1, std::memory_order_relaxed);
     const int i = static_cast<int>(index);
     static const int kSetVs = IndexOf("D3DDevice_SetVertexShader");
     static const int kSetPs = IndexOf("D3DDevice_SetPixelShader");
@@ -274,7 +273,14 @@ void Record(size_t index, const PPCContext& ctx, const uint8_t* base) {
     if (i == kCreatePs || i == kCreateVsCandidate) {
         t_pending_hash = 0;
         MaybeShader(ctx.r3.u32, base, kEntries[index].sym);
-    } else if (i == kSetVs || i == kSetPs) {
+        return;
+    }
+    // The rest is the census the trace prints. The native renderer needs only
+    // the shaders above; counting every call and every draw's shader pair was
+    // 6 percent of the frame thread in a race (the profile of 2026-12-22).
+    if (!ProfileWanted()) return;
+    g_calls[index].fetch_add(1, std::memory_order_relaxed);
+    if (i == kSetVs || i == kSetPs) {
         // D3DDevice_SetVertexShader(device, shader) / _SetPixelShader(device, shader): r4.
         std::lock_guard<std::mutex> lock(g_shader_mutex);
         (i == kSetVs ? g_cur_vs : g_cur_ps) = ctx.r4.u32;
