@@ -78,6 +78,9 @@ include(generated/rexglue.cmake)
 # by rexglue_setup_target below).
 set(RALLY_SOURCES
     src/main.cpp
+    # RL_TRACE_D3D9=1 / RL_DUMP_SHADERS=1: counts the game's D3D9 calls and
+    # collects the shaders it creates (pass-through hooks, off by default).
+    src/rl_d3d9_trace.cpp
 )
 
 set(RALLY_MANIFEST_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.manifest")
@@ -122,6 +125,12 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex")
 endif()
 
 target_include_directories(rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+
+# A link map beside the executable (rally.map): with no debug information in a
+# release build, it is how a crash address is turned into a function name.
+if(WIN32)
+    target_link_options(rally PRIVATE "LINKER:/MAP")
+endif()
 
 # What the recompiled PowerPC code needs to mean the same thing on the host.
 target_compile_options(rally PRIVATE

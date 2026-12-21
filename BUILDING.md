@@ -78,6 +78,23 @@ configure time to build against another checkout.
 Function-entry seeds the analyzer cannot find on its own live in
 `rally_functions.toml`.
 
+After a change to the hand-written sources, `scripts\incbuild.ps1` rebuilds only
+what changed (no code generation; `build.ps1` regenerates everything and the
+whole game compiles again).
+
+## Tools for looking into a run
+
+- `rally.map` is written beside `rally.exe`. `python scripts/resolve_map.py
+  <rally.map> <offset>` turns a crash's fault offset into a function name
+  (`sub_XXXXXXXX` is the guest function at that address).
+- `REX_HARVEST_INVALID=1` in the environment makes the SDK log calls to guest
+  addresses that are not registered functions and carry on, instead of stopping
+  at the first. Each one logged needs a seed in `rally_functions.toml`.
+- `RL_TRACE_D3D9=1` logs, every 600 frames, how often each of the game's D3D9
+  entry points was called and how many shaders were created and drawn with
+  (`src/rl_d3d9_trace.cpp`). `RL_DUMP_SHADERS=1` also writes the shader
+  containers the game creates to `rl_shaders/` in the working directory.
+
 ## Run
 
 ```sh

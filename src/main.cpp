@@ -32,6 +32,14 @@ class RallyApp : public rex::ReXApp {
   void OnConfigurePaths(rex::PathConfig& paths) override {
     const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
     paths.cache_root = exe_dir / "cache";
+    // A 1280x720 window with the whole picture shown, not the SDK's fullscreen
+    // with a cropped safe area. Defaults only: the command line and a config
+    // file still win.
+    rex::cvar::SetDefault("fullscreen", "false");
+    rex::cvar::SetDefault("window_width", "1280");
+    rex::cvar::SetDefault("window_height", "720");
+    rex::cvar::SetDefault("present_safe_area_x", "100");
+    rex::cvar::SetDefault("present_safe_area_y", "100");
     // The game data root defaults to an "assets" folder beside the executable,
     // so a packaged copy runs on a plain double-click, as the sibling ports do.
     // An explicit --game_data_root still wins (a build-folder run passes
@@ -47,6 +55,10 @@ class RallyApp : public rex::ReXApp {
     if (config.gpu_plugin.empty()) {
       config.gpu_plugin = "xenos";
     }
+    // The game leaves texture fetch constants of the "invalid" type bound
+    // (about 70 warnings a second on the attract screen); the emulated GPU
+    // refuses such a draw unless told otherwise. Same setting as daytona_recomp.
+    rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
   }
 
   void OnPreLaunchModule() override {
