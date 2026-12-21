@@ -144,7 +144,7 @@ enum Timed : uint32_t { kTimeDraw, kTimeLookup, kTimeTargets, kTimeIndices, kTim
 const char* const kTimedNames[kTimedCount] = {"draws", "lookups", "targets", "indices", "vertices", "constants", "textures",
                                               "recording", "submit", "waiting for the GPU", "present"};
 double g_ms[kTimedCount] = {};
-// One frame in eight is timed. A race frame has some 3,600 draws with eight
+// One frame in 32 is timed. A race frame has some 3,600 draws with eight
 // timed parts each: reading the clock that often was 5 percent of the frame
 // thread by itself (the profile of 2026-12-22). RL_PLUME_TIME_ALL=1 times
 // every frame.
@@ -163,7 +163,24 @@ struct ScopedTime {
 };
 
 std::atomic<bool> g_enabled{false};
-std::mutex g_mutex;
+// The renderer's lock, taken at every call the game makes that the renderer
+// handles (some 30,000 a frame) and almost never contended. std::mutex cost 3
+// percent of the frame thread there (the profile of 2026-12-22); on Windows
+// this is the system's slim lock used directly.
+#ifdef _WIN32
+class RendererMutex {
+public:
+    void lock() { AcquireSRWLockExclusive(&lock_); }
+    void unlock() { ReleaseSRWLockExclusive(&lock_); }
+    bool try_lock() { return TryAcquireSRWLockExclusive(&lock_) != 0; }
+
+private:
+    SRWLOCK lock_ = SRWLOCK_INIT;
+};
+#else
+using RendererMutex = std::mutex;
+#endif
+RendererMutex g_mutex;
 
 bool g_init_attempted = false;
 bool g_init_ok = false;
@@ -635,6 +652,16 @@ const ShaderRecord* FindShaderRecord(uint64_t hash) {
     it = g_entry_by_hash.find(hash);
     return it != g_entry_by_hash.end() && HasFormFor(*it->second, spirv) ? it->second : nullptr;
 }
+
+// What a sampler's fetch constant came to the last time a draw used it (see the
+// draw's texture loop).
+struct FetchMemo {
+    uint8_t raw[24] = {};
+    uint64_t frame = UINT64_MAX, epoch = 0;
+    uint32_t row = 0, slot = 0, sampler = 0;
+};
+FetchMemo g_fetch_memo[16];
+uint64_t g_fetch_epoch = 0;   // moves on at every resolve
 
 struct HostShader {
     std::unique_ptr<plume::RenderShader> shader;
@@ -1725,11 +1752,18 @@ void ReadTexture(const DecodedTexture& t, const TextureSource& s, const uint8_t*
 // (a movie frame) without reading all of it.
 uint64_t Probe(const uint8_t* src, uint32_t bytes) {
     constexpr uint32_t kWindows = 48, kWindowBytes = 16;
-    const uint32_t window = std::min(kWindowBytes, bytes);
-    const uint32_t span = bytes - window;
+    if (bytes < kWindowBytes) return Fnv(src, bytes);
+    const uint32_t span = bytes - kWindowBytes;
     uint64_t h = 1469598103934665603ull;
     for (uint32_t w = 0; w < kWindows; ++w) {
-        h = Fnv(src + uint64_t(span) * w / (kWindows - 1), window, h);
+        // Sixteen bytes as two words: a byte at a time this was 3 percent of
+        // the frame thread (every texture and kept buffer, once a frame).
+        uint64_t a, b;
+        const uint8_t* p = src + uint64_t(span) * w / (kWindows - 1);
+        std::memcpy(&a, p, 8);
+        std::memcpy(&b, p + 8, 8);
+        h = (h ^ a) * 1099511628211ull;
+        h = (h ^ b ^ (h >> 31)) * 0x9E3779B97F4A7C15ull;
         if (span == 0) break;
     }
     return h;
@@ -2971,6 +3005,138 @@ UploadSpan StageConstantBuffer(const uint8_t* device_constants, uint32_t stage, 
     return span;
 }
 
+// ---------------------------------------------------------------- conversion on helper threads
+//
+// The largest conversions of a frame (the instanced grass: some 210,000
+// vertices the game writes again every frame) are done on helper threads while
+// the game's thread goes on with the frame; the frame waits for them before it
+// is handed to the GPU. Only for vertices in a buffer the game is not locking
+// and does not pass with the draw: those it writes once a frame, before the
+// draws that read them. RL_PLUME_ASYNC_CONVERT=0 converts everything at the
+// draw, as before; RL_PLUME_CHECK_ASYNC=1 converts both ways and compares.
+void ConvertVertices(const uint8_t* stream, uint32_t stream_stride, uint32_t first, uint32_t count,
+                     const VertexLayout& layout, uint32_t slot, uint8_t* out);
+
+struct ConvertJob {
+    const uint8_t* stream;
+    uint32_t stride, first, count;
+    const VertexLayout* layout;
+    uint32_t slot;
+    uint8_t* out;
+};
+std::mutex g_convert_mutex;
+std::condition_variable g_convert_cv, g_convert_idle_cv;
+std::deque<ConvertJob> g_convert_jobs;
+uint32_t g_convert_running = 0;
+bool g_convert_stop = false;
+std::vector<std::thread> g_convert_threads;
+struct ConvertCheck {
+    std::vector<uint8_t> expected;
+    const uint8_t* out;
+};
+std::vector<ConvertCheck> g_convert_checks;
+uint64_t g_convert_checked = 0, g_convert_mismatches = 0;
+
+void ConvertWorker() {
+    std::unique_lock<std::mutex> lock(g_convert_mutex);
+    for (;;) {
+        g_convert_cv.wait(lock, [] { return g_convert_stop || !g_convert_jobs.empty(); });
+        if (g_convert_stop) return;
+        const ConvertJob job = g_convert_jobs.front();
+        g_convert_jobs.pop_front();
+        ++g_convert_running;
+        lock.unlock();
+        ConvertVertices(job.stream, job.stride, job.first, job.count, *job.layout, job.slot, job.out);
+        lock.lock();
+        if (--g_convert_running == 0 && g_convert_jobs.empty()) g_convert_idle_cv.notify_all();
+    }
+}
+
+bool AsyncConvertOn() {
+    static const bool on = [] {
+        const char* p = std::getenv("RL_PLUME_ASYNC_CONVERT");
+        return p == nullptr || std::atoi(p) != 0;
+    }();
+    return on;
+}
+
+std::vector<ConvertJob> g_convert_collected;   // the game's thread: not handed over yet
+uint32_t g_convert_collected_vertices = 0;
+
+void HandOverConversions() {
+    if (g_convert_collected.empty()) return;
+    std::lock_guard<std::mutex> lock(g_convert_mutex);
+    if (g_convert_threads.empty()) {
+        const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 3u, 5u) - 2u;
+        for (uint32_t i = 0; i < threads; ++i) g_convert_threads.emplace_back(ConvertWorker);
+    }
+    g_convert_jobs.insert(g_convert_jobs.end(), g_convert_collected.begin(), g_convert_collected.end());
+    g_convert_collected.clear();
+    g_convert_collected_vertices = 0;
+    g_convert_cv.notify_all();
+}
+
+// Hands a conversion to the helpers, in pieces small enough to share out.
+void ConvertLater(const uint8_t* stream, uint32_t stride, uint32_t first, uint32_t count, const VertexLayout& layout,
+                  uint32_t slot, uint8_t* out) {
+    static const bool check = std::getenv("RL_PLUME_CHECK_ASYNC") != nullptr;
+    const uint32_t host_stride = layout.host_strides[slot];
+    if (check) {
+        ConvertCheck c;
+        c.expected.resize(size_t(count) * host_stride);
+        ConvertVertices(stream, stride, first, count, layout, slot, c.expected.data());
+        c.out = out;
+        g_convert_checks.push_back(std::move(c));
+    }
+    // Most of these are a few hundred vertices each, hundreds a frame: they
+    // are collected here and handed over some thousands of vertices at a time,
+    // so the helpers are not woken for every one.
+    constexpr uint32_t kPiece = 8192;
+    for (uint32_t done = 0; done < count; done += kPiece) {
+        g_convert_collected.push_back(ConvertJob{stream, stride, first + done, std::min(kPiece, count - done), &layout,
+                                                 slot, out + size_t(done) * host_stride});
+    }
+    g_convert_collected_vertices += count;
+    if (g_convert_collected_vertices >= 12288) HandOverConversions();
+}
+
+// The game's thread, before the frame goes to the GPU: takes what is still
+// waiting itself, then waits for the helpers to finish theirs.
+void WaitForConversions() {
+    HandOverConversions();
+    std::unique_lock<std::mutex> lock(g_convert_mutex);
+    while (!g_convert_jobs.empty()) {
+        const ConvertJob job = g_convert_jobs.front();
+        g_convert_jobs.pop_front();
+        lock.unlock();
+        ConvertVertices(job.stream, job.stride, job.first, job.count, *job.layout, job.slot, job.out);
+        lock.lock();
+    }
+    g_convert_idle_cv.wait(lock, [] { return g_convert_running == 0 && g_convert_jobs.empty(); });
+    lock.unlock();
+    for (const ConvertCheck& c : g_convert_checks) {
+        ++g_convert_checked;
+        if (std::memcmp(c.expected.data(), c.out, c.expected.size()) != 0) ++g_convert_mismatches;
+    }
+    if (!g_convert_checks.empty() && (g_swaps % 300) == 0) {
+        REXLOG_WARN("rl_plume: conversions on helper threads checked: {} so far, {} differ from the same done at the draw",
+                    g_convert_checked, g_convert_mismatches);
+    }
+    g_convert_checks.clear();
+}
+
+void StopConversions() {
+    {
+        std::lock_guard<std::mutex> lock(g_convert_mutex);
+        g_convert_stop = true;
+        g_convert_cv.notify_all();
+    }
+    for (std::thread& t : g_convert_threads) {
+        if (t.joinable()) t.join();
+    }
+    g_convert_threads.clear();
+}
+
 // ---------------------------------------------------------------- draws
 
 // A rectangle list gives three corners of each rectangle; neither host API has
@@ -3132,6 +3298,7 @@ struct LockedBuffer {
 };
 std::map<uint32_t, LockedBuffer> g_locked_buffers;
 constexpr uint64_t kRewrittenFrames = 90;   // how long after a lock a buffer counts as being rewritten
+uint64_t g_lock_count = 0;                  // the vertex buffer locks seen so far
 
 // D3DVertexBuffer_Lock(buffer, ...). The buffer object: the common resource
 // header, then its vertex fetch constant (address, size in dwords).
@@ -3141,7 +3308,11 @@ void NoteVertexBufferLock(uint32_t buffer_ea, const uint8_t* base) {
     const uint32_t va = LoadBE32(object + 0x18) & ~3u;
     const uint32_t phys = va >= 0xE0000000u ? (va & 0x1FFFFFFFu) + 0x1000u : (va & 0x1FFFFFFFu);
     LockedBuffer& locked = g_locked_buffers[phys];
-    locked.size = ((LoadBE32(object + 0x1C) >> 2) & 0xFFFFFFu) * 4;
+    // A buffer that was locked lately already counts as being rewritten: only a
+    // lock that changes that makes the remembered answers stale.
+    const uint32_t size = ((LoadBE32(object + 0x1C) >> 2) & 0xFFFFFFu) * 4;
+    if (locked.frame == 0 || g_swaps - locked.frame >= kRewrittenFrames || locked.size != size) ++g_lock_count;
+    locked.size = size;
     locked.frame = g_swaps;
 }
 
@@ -3185,13 +3356,43 @@ std::map<uint32_t, ConvertedFrom> g_stat_converted_from;
 // rewritten (then the draw converts what it names itself). A kept stream is
 // checked once a frame by a sample of its bytes, for a game that writes a
 // buffer without locking it.
+// What GetCachedStream answered for a stream earlier in this frame: most draws
+// of a frame name a stream another draw has named already, and the answer
+// stands until the frame ends or the game locks a vertex buffer.
+struct StreamMemo {
+    uint64_t words[3] = {};
+    uint64_t frame = UINT64_MAX, lock_count = 0;
+    plume::RenderBuffer* buffer = nullptr;
+};
+StreamMemo g_stream_memo[2048];
+
+plume::RenderBuffer* GetCachedStreamSlow(const uint8_t* data, uint32_t address, uint32_t size, uint32_t stride,
+                                         uint32_t phase, const VertexLayout& layout, uint32_t slot, const uint64_t words[3]);
+
 plume::RenderBuffer* GetCachedStream(const uint8_t* data, uint32_t address, uint32_t size, uint32_t stride,
                                      uint32_t phase, const VertexLayout& layout, uint32_t slot) {
-    static const bool off = std::getenv("RL_PLUME_NO_KEPT_BUFFERS") != nullptr;   // a test switch
-    if (off || size > (64u << 20) || RewrittenLately(address, size)) return nullptr;
     // `phase`: a stream that starts part of a vertex into the buffer.
     const uint64_t words[3] = {(uint64_t(address) << 32) | size, (uint64_t(stride) << 32) | (phase << 8) | slot, layout.id};
-    KeptBuffer& kept = g_kept_streams[Fnv(words, sizeof(words))];
+    StreamMemo& memo = g_stream_memo[(words[0] ^ (words[0] >> 29) ^ (words[1] * 0x9E3779B97F4A7C15ull >> 40) ^ words[2]) & 2047];
+    if (memo.frame == g_swaps && memo.lock_count == g_lock_count && memo.words[0] == words[0] &&
+        memo.words[1] == words[1] && memo.words[2] == words[2]) {
+        return memo.buffer;
+    }
+    plume::RenderBuffer* buffer = GetCachedStreamSlow(data, address, size, stride, phase, layout, slot, words);
+    memo.words[0] = words[0];
+    memo.words[1] = words[1];
+    memo.words[2] = words[2];
+    memo.frame = g_swaps;
+    memo.lock_count = g_lock_count;
+    memo.buffer = buffer;
+    return buffer;
+}
+
+plume::RenderBuffer* GetCachedStreamSlow(const uint8_t* data, uint32_t address, uint32_t size, uint32_t stride,
+                                         uint32_t phase, const VertexLayout& layout, uint32_t slot, const uint64_t words[3]) {
+    static const bool off = std::getenv("RL_PLUME_NO_KEPT_BUFFERS") != nullptr;   // a test switch
+    if (off || size > (64u << 20) || RewrittenLately(address, size)) return nullptr;
+    KeptBuffer& kept = g_kept_streams[Fnv(words, 3 * sizeof(uint64_t))];
     if (size <= phase) return nullptr;
     const uint32_t vertices = (size - phase) / stride;
     if (kept.changes && g_swaps - kept.changed_frame < 4 * kRewrittenFrames) return nullptr;
@@ -3349,8 +3550,23 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     if (device == nullptr) return kNoMemory;
 
     const uint32_t vs_object = LoadBE32(device + dev::kVs), ps_object = LoadBE32(device + dev::kPs);
-    const uint64_t vs_hash = rl_d3d9_trace::ShaderHashOfObject(vs_object);
-    const uint64_t ps_hash = rl_d3d9_trace::ShaderHashOfObject(ps_object);
+    // The hash of each shader object, asked for once a frame (the look-up takes a lock).
+    auto hash_of = [](uint32_t object) {
+        struct Memo {
+            uint32_t object = 0;
+            uint64_t frame = UINT64_MAX, hash = 0;
+        };
+        static Memo memos[128];
+        Memo& memo = memos[(object >> 4) & 127u];
+        if (memo.frame != g_swaps || memo.object != object) {
+            memo.object = object;
+            memo.frame = g_swaps;
+            memo.hash = rl_d3d9_trace::ShaderHashOfObject(object);
+        }
+        return memo.hash;
+    };
+    const uint64_t vs_hash = hash_of(vs_object);
+    const uint64_t ps_hash = hash_of(ps_object);
     if (vs_hash == 0 || ps_hash == 0) return kNoShaderObject;
     const ShaderRecord* vs_rec = FindShaderRecord(vs_hash);
     const ShaderRecord* ps_rec = FindShaderRecord(ps_hash);
@@ -3590,7 +3806,8 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
                        : RewrittenLately(src.buffer_address, src.buffer_size) ? "locked lately"
                                                                               : "changed without a lock, or another stream";
         }
-        const auto convert_start = std::chrono::steady_clock::now();
+        const auto convert_start =
+            g_timing_now ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
         static std::vector<uint8_t> scratch;
         for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
             const StreamSource& src = sources[slot];
@@ -3602,7 +3819,10 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
             }
             const UploadSpan vb = ArenaTake(uint64_t(host_count) * host_stride, 16);
             if (!vb) return kNoMemory;
-            if (!rebuilt) {
+            if (!rebuilt && vertex_count >= 64 && call.up_data == 0 && src.buffer_data != nullptr && AsyncConvertOn() &&
+                !RewrittenLately(src.buffer_address, src.buffer_size)) {
+                ConvertLater(src.data, src.stride, first_vertex, vertex_count, layout, slot, vb.cpu);
+            } else if (!rebuilt) {
                 ConvertVertices(src.data, src.stride, first_vertex, vertex_count, layout, slot, vb.cpu);
             } else {
                 scratch.resize(size_t(vertex_count) * host_stride);
@@ -3732,6 +3952,18 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     }
     for (uint32_t s = 0; s < 16; ++s) {
         if ((sampled & (1u << s)) == 0 && !trace) continue;
+        // The same fetch constant as the last draw that used this sampler, in
+        // the same frame, names the same texture and sampler: nothing to look
+        // up. Not for a picture the game resolved into, which may have to be
+        // made readable again, and not across a resolve.
+        const uint8_t* raw_fetch = device + dev::kTextureFetch + 24 * s;
+        FetchMemo& memo = g_fetch_memo[s];
+        if (!trace && memo.frame == g_swaps && memo.epoch == g_fetch_epoch && std::memcmp(memo.raw, raw_fetch, 24) == 0) {
+            shared[memo.row + s / 4][s % 4] = memo.slot;
+            shared[12 + s / 4][s % 4] = memo.sampler;
+            continue;
+        }
+        memo.frame = UINT64_MAX;
         const DecodedTexture t = DecodeTextureFetch(device + dev::kTextureFetch + 24 * s);
         if (trace && (LoadBE32(device + dev::kTextureFetch + 24 * s) & 3) == 2) {
             auto r = g_resolved.find(t.base_address);
@@ -3741,14 +3973,33 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
                                               : std::string("from guest memory"));
         }
         if (!t.valid) continue;
+        uint32_t row = 0, slot = 0;
+        bool remember = false;
         if (t.dimension == 1) {
-            shared[s / 4][s % 4] = EnsureTexture2D(t, base);
+            slot = EnsureTexture2D(t, base);
+            remember = g_resolved.find(t.base_address) == g_resolved.end();
         } else if (t.dimension == 2) {
-            shared[4 + s / 4][s % 4] = EnsureTexture3D(t, base);
+            row = 4;
+            slot = EnsureTexture3D(t, base);
+            remember = true;   // read again at most once a frame, at its first use
         } else if (t.dimension == 3) {
-            shared[8 + s / 4][s % 4] = EnsureTextureCube(t, base);
+            row = 8;
+            slot = EnsureTextureCube(t, base);
+            remember = true;
+        } else {
+            continue;
         }
-        shared[12 + s / 4][s % 4] = EnsureSampler(t);
+        shared[row + s / 4][s % 4] = slot;
+        const uint32_t sampler = EnsureSampler(t);
+        shared[12 + s / 4][s % 4] = sampler;
+        if (remember && !trace) {
+            std::memcpy(memo.raw, raw_fetch, 24);
+            memo.row = row;
+            memo.slot = slot;
+            memo.sampler = sampler;
+            memo.epoch = g_fetch_epoch;
+            memo.frame = g_swaps;
+        }
     }
     shared[16][0] = (LoadBE32(device + dev::kVsBools) & 0xFFFFu) | (LoadBE32(device + dev::kPsBools) << 16);
     // Direct3D 9 puts pixel centres on whole numbers and the host puts them on
@@ -3966,6 +4217,7 @@ void WritePassDumps() {
 // afterwards. The copy goes into the host image kept for the destination's
 // address, which is what a later draw gets when a sampler names that address.
 void Resolve(const PPCContext& ctx, const uint8_t* base) {
+    ++g_fetch_epoch;
     const uint32_t flags = ctx.r4.u32;
     const uint8_t* device = rl_guest_mem::Resolve(base, ctx.r3.u32, 13000);
     DrawTargets targets;
@@ -4576,6 +4828,7 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     g_frame_open = false;
 
     // The frame's texture uploads first, then the frame.
+    WaitForConversions();   // the vertices the helper threads are still converting belong to this frame
     const plume::RenderCommandList* lists[2] = {g_cmd, nullptr};
     uint32_t list_count = 1;
     if (g_upload_open[g_slot]) {
@@ -4717,7 +4970,7 @@ void SetEnabled(bool on) {
 bool Enabled() { return g_enabled.load(std::memory_order_acquire); }
 
 void SetImGuiDrawer(rex::ui::ImGuiDrawer* drawer) {
-    std::lock_guard<std::mutex> lock(g_mutex);   // not while a swap is drawing with it
+    std::lock_guard<RendererMutex> lock(g_mutex);   // not while a swap is drawing with it
     g_imgui_drawer = drawer;
     REXLOG_WARN("rl_plume: the SDK's overlay is {}", drawer != nullptr ? "attached" : "detached");
 }
@@ -4725,7 +4978,7 @@ void SetImGuiDrawer(rex::ui::ImGuiDrawer* drawer) {
 std::unique_ptr<rex::ui::ImmediateDrawer> CreateImmediateDrawer() { return std::make_unique<PlumeImmediateDrawer>(); }
 
 void SetOverlayPreDraw(std::function<void()> fn) {
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<RendererMutex> lock(g_mutex);
     g_imgui_predraw = std::move(fn);
 }
 
@@ -4744,7 +4997,7 @@ int InternalResolutionScale() { return int(g_scale); }
 
 void SetHostWindow(void* native_handle) {
 #ifdef _WIN32
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<RendererMutex> lock(g_mutex);
     // Never swap a handle out from under a live swap chain.
     if (native_handle == nullptr || g_window != nullptr) return;
     g_window = static_cast<HWND>(native_handle);
@@ -4807,7 +5060,7 @@ void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
         i != x.begin_tiling && i != x.end_tiling && i != x.vs_float && i != x.ps_float && i != x.vb_lock) {
         return;
     }
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<RendererMutex> lock(g_mutex);
     if (i == x.vb_lock) {
         NoteVertexBufferLock(ctx.r3.u32, base);
     } else if (i == x.vs_float || i == x.ps_float) {
@@ -4867,7 +5120,8 @@ void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
         if (g_timing_now) ++g_timed_frames;
         if (g_swaps == 1 || g_swaps % 300 == 0) Report();
         static const bool time_all = std::getenv("RL_PLUME_TIME_ALL") != nullptr;
-        g_timing_now = time_all || (g_swaps % 8) == 0;
+        g_timing_now = time_all || (g_swaps % 32) == 0;
+        rl_guest_mem::NewFrame();
     }
 }
 
@@ -4876,7 +5130,7 @@ void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
 // outside the draws seen here.
 void ConstantsSent(const PPCContext& ctx, const uint8_t* base) {
     if (!Enabled()) return;
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<RendererMutex> lock(g_mutex);
     TakeDirectRuns(base);
     DeviceConstantsSent(ctx.r5.u32 == 0x4400 ? 1u : 0u, ctx.r4.u64);
 }
@@ -4885,7 +5139,7 @@ void Post(size_t index, const PPCContext& ctx, const uint8_t* /*base*/) {
     if (!Enabled()) return;
     if (static_cast<int>(index) == Idx().direct_f4) {
         if (!GuestPtr(ctx.r3.u32)) return;
-        std::lock_guard<std::mutex> lock(g_mutex);
+        std::lock_guard<RendererMutex> lock(g_mutex);
         t_direct.address = ctx.r3.u32;
         if (g_direct_pending.size() < 8192) g_direct_pending.push_back(t_direct);
         return;
@@ -4894,7 +5148,7 @@ void Post(size_t index, const PPCContext& ctx, const uint8_t* /*base*/) {
     if (!t_pending_decl_valid) return;
     t_pending_decl_valid = false;
     if (ctx.r3.u32 == 0) return;
-    std::lock_guard<std::mutex> lock(g_mutex);
+    std::lock_guard<RendererMutex> lock(g_mutex);
     if (g_decls.size() < 12) {
         std::string text;
         for (const DeclElement& e : t_pending_decl.elements) {
@@ -4908,7 +5162,8 @@ void Post(size_t index, const PPCContext& ctx, const uint8_t* /*base*/) {
 
 void Shutdown() {
     StopShaderBuilders();   // before the lock: a draw may be waiting for one of them while holding it
-    std::lock_guard<std::mutex> lock(g_mutex);
+    StopConversions();
+    std::lock_guard<RendererMutex> lock(g_mutex);
     for (uint32_t i = 0; i < 2; ++i) {
         if (g_queue != nullptr && g_fence_pending[i]) g_queue->waitForCommandFence(g_fences[i].get());
         g_fence_pending[i] = false;

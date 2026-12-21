@@ -8,6 +8,10 @@
 namespace rl_guest_mem {
 
 // Whether [ea, ea + size) is committed and readable in the guest's address space.
+// The renderer calls this once a frame: what Readable has found readable is
+// forgotten.
+void NewFrame();
+
 bool Readable(uint32_t ea, uint32_t size);
 
 // The host address of guest address `ea`, or nullptr when the range is not readable.

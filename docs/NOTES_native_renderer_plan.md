@@ -291,6 +291,26 @@ texture look-ups and the change probe (about 6%), the renderer's lock taken at
 every call (about 3%). The larger step is still to record on the game's thread
 and draw on another.
 
+A second pass with the profiler the same day took the renderer's part of a
+race frame on the game's thread from 8.1 ms to 5.0 ms (the picture is the same
+to the pixel in a still scene):
+
+| What | Was | Done |
+|---|---|---|
+| Converting the vertices the game writes every frame (the grass) | 6.5% | on up to three helper threads while the frame goes on; the frame waits for them before it is submitted. Only for vertices in a buffer the game is not locking and does not pass with the draw. `RL_PLUME_CHECK_ASYNC=1` converts both ways and compares: 0 of 240,000 batches differ in Tropical and Canyon. On the game's thread: 1.0 ms to 0.13 ms |
+| Finding a draw's kept vertex buffers | about 7% | the answer for a stream is remembered for the frame |
+| Texture look-ups and decoding the fetch constants | about 6% | a sampler whose fetch constant is the same as at its last draw keeps its texture and sampler (not for pictures the game resolves into, and not across a resolve) |
+| The change probe hashing a byte at a time | 3% | two words at a time |
+| `rl_guest_mem::Readable` taking the SDK's lock at every call | 3% | a range found readable counts as readable for the rest of the frame |
+| The renderer's `std::mutex` | 3% | the system's slim lock |
+| Reading the clock for the report, and a lock for each draw's shader hashes | about 2% | one frame in 32 is timed; the hashes are asked for once a frame |
+
+After it the frame thread is 52% in the game's own code, 24% in the renderer,
+7% in the graphics driver. A race frame in Tropical's jungle averages about
+12.7 ms on this PC (it was 15 to 17 before this pass). What a second thread for
+the drawing could still take off is the driver's and the recording's share,
+about 3 ms; whether that is worth its size is better judged on the Steam Deck.
+
 **A long run.** Seven minutes of one race to "time over" and the result
 screen with its replay: process memory flat at 1.25 GB, kept buffers 18 to
 33 MB, guest textures about 92 MB, 580 to 615 heap slots in use (textures

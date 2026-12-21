@@ -194,6 +194,9 @@ Switches for looking into the native renderer (environment variables):
   game's, 0 none, 2 to 16), `RL_PLUME_LOG_SAMPLERS=1` lists each sampler's
   settings as it is first made, and `RL_PLUME_TEST_BIAS=<levels>` adds to every
   sampler's level-of-detail bias.
+- `RL_PLUME_ASYNC_CONVERT=0` converts every draw's vertices at the draw instead
+  of on helper threads, and `RL_PLUME_CHECK_ASYNC=1` converts both ways and
+  logs how many batches differ (slow: it reads the converted vertices back).
 - `RL_PLUME_REREAD=256x256` reads textures of that size from guest memory again
   every frame, whatever the change probe says, and `RL_PLUME_HALF_SHADOW=1`
   gives the 16_16 shadow target its old half-float form: for comparing.
