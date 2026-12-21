@@ -96,6 +96,10 @@ whole game compiles again).
   (`src/rl_d3d9_trace.cpp`), with a census of primitive types, texture formats,
   render targets and resolves. `RL_DUMP_SHADERS=1` also writes the shader
   containers the game creates to `rl_shaders/` in the working directory.
+- `RL_DUMP_FRAME=3000` (or `400,3000`, or `1200:600:4` for start:step:count)
+  writes `rl_frames/frame_<n>.txt` for those frames: every draw with the state
+  it ran under, the clears, resolves and target changes in between, and a table
+  of the frame's passes (`src/rl_shadow.cpp`).
 - `RL_AUTOPILOT_SCRIPT="26:Start 34:A 42:A 50:A 58:A 72:Drive"` presses pad
   buttons at the given seconds where the game reads its controller, so a test
   run needs no input to the window (`src/rl_autopilot.cpp`). That script goes

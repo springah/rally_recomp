@@ -81,6 +81,9 @@ set(RALLY_SOURCES
     # RL_TRACE_D3D9=1 / RL_DUMP_SHADERS=1: counts the game's D3D9 calls and
     # collects the shaders it creates (pass-through hooks, off by default).
     src/rl_d3d9_trace.cpp
+    # RL_DUMP_FRAME=<n>: the per-draw state record the native renderer will be
+    # built on, written out for one frame (rl_frames/frame_<n>.txt).
+    src/rl_shadow.cpp
     # RL_AUTOPILOT_SCRIPT="25:Start 30:A ...": scripted pad presses for an
     # unattended test run (off by default).
     src/rl_autopilot.cpp

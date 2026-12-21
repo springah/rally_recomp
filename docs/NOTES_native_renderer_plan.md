@@ -69,6 +69,65 @@ microcode itself; 11 small pixel shaders exist only at run time).
 Not used: memexport, command-buffer recording, Z-pass, tessellation,
 `DrawIndexedVerticesUP`, plain `Clear` (only `ClearF`), `Present` (only `Swap`).
 
+## How the game builds a frame (measured: `RL_DUMP_FRAME`, a race on Tropical)
+
+One frame is about 21 passes and 1,980 draws. In order:
+
+| Pass | Target | Draws | Ends in |
+|---|---|---|---|
+| Environment map | 512x512 8888 + depth | about 400 | resolve to a 512x512 texture, then two 1-draw blur passes |
+| Shadow map | 912x928 16_16 + depth | about 100 | resolve to a 912x912 16_16 texture, then two 1-draw filter passes |
+| Second 512x512 pass | 512x512 8888 + depth | about 36 | resolve to a 512x512 texture |
+| Main scene | 1280x256 8888, 4x MSAA, + depth | about 1,400 | see below |
+| Post-processing | 1280x736, 640x360, 320x192, 160x96, no depth | 1 or 2 each, about 13 passes | a resolve each; the last one is the 1280x720 front buffer given to `Swap` |
+
+The main scene is one `BeginTiling` bracket with three tiles (rows 0-240,
+240-480, 480-720). The game issues each draw once; the library replays them per
+tile. At the end it resolves each tile twice, under `SetPredication`: depth to a
+1280x720 24_8 texture (flags 0x14) and colour to a 1280x720 8888 texture. For a
+native renderer that is one 1280x720 multisampled pass and two resolves; the
+tiling and predication calls only need the right answers.
+
+A typical scene draw: a triangle strip of a few dozen indices, one vertex stream
+(36-byte vertices) from a buffer in physical memory, 16-bit indices, ten
+textures bound (DXT1 and DXT5 maps, the shadow map, an 8-bit texture), cull,
+depth test and write on, no blending.
+
+The menus (frame 1500 of the same run) use the same structure with almost no
+geometry: 50 draws in 26 passes, nearly all full-screen passes.
+
+Vertex shader constants also arrive through `GpuBeginShaderConstantF4`, about
+630 times a frame: the game gets a pointer into the command stream and writes
+the values itself, so a hook sees the register range but not the data.
+
+Shader variants: the translator marks all 666 pixel shaders as needing an
+alpha-test variant and 262 of the 390 vertex shaders as needing a packed-normal
+variant, so up to two compiled forms of each. One form of everything is about
+6 MB of DXIL or 3 MB of SPIR-V.
+
+## Read state from the device structure, not from setter hooks
+
+The device structure is the library's shadow of the GPU registers, and the map
+of it for this game is complete (`projects/_tools/rally_d3d9_sigscan/
+RALLY_DEVICE_SHADOW.md`: every render-state register, the texture and vertex
+fetch constants, the float, bool and loop constants, the current objects; XDK
+20500's offsets, read out of this game's own flush code). Three findings from
+checking it against the running game:
+
+- **Setter hooks are incomplete.** The XDK header inlines some render-state
+  setters, so the game writes those device words with no call. Measured: the
+  alpha function a hook last saw was "always" while the device held "greater or
+  equal" with reference 0.5 on every draw of the frame. The device is what gets
+  flushed, so it is the truth.
+- **Addresses in the device's fetch constants are physical.** A texture object
+  holds the address as the game mapped it; the device holds the physical page,
+  which for memory in the 0xE0000000 view is one page higher.
+- **The direct constant path bypasses the shadow.** `GpuBeginShaderConstantF4`
+  writes a constant packet straight into the command stream and returns the
+  address of its payload; the device structure is not updated. The renderer
+  records (pixel or vertex, start, count, address) at the call and reads the
+  bytes at the next draw, in call order with the ordinary constant setters.
+
 ## What can be reused from daytona_recomp
 
 - **The GPU plugin** (`src/gpu_plume/plugin.cpp` there): vblank tick, interrupt
@@ -95,7 +154,14 @@ with this game's needs in view, not Daytona's alone.
 
 Each step is checked against the emulated renderer before the next starts.
 
-1. **State shadow.** Turn the trace hooks into a per-draw state record: shaders,
+1. **State shadow.** *Done as a record and a dump (`src/rl_shadow.cpp`,
+   `RL_DUMP_FRAME`): the objects from the hooks, the registers, sampler modes
+   and bool constants from the device structure. Checked on 1,980 draws of a
+   race frame: shaders, declaration, index buffer, targets, stream and stride,
+   depth state, colour mask and blend agree between hooks and device on every
+   draw. Still to add: reading the float constants (device structure for the
+   ones set through functions, the command stream for the direct ones).* Turn
+   the trace hooks into a per-draw state record: shaders,
    declaration, streams, indices, textures and samplers, constants (float and
    bool, including the direct ring writes), render states, targets, viewport,
    scissor. Sampler address modes and blend state are not set through named

@@ -16,6 +16,7 @@
 // 20353, so many entries have no name yet.
 
 #include "rally_init.h"
+#include "rl_shadow.h"
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -89,7 +90,14 @@ std::map<std::string, uint64_t> g_depth_targets;
 std::map<std::string, uint64_t> g_resolves;         // "flags X -> dim D fmt F WxH" -> Resolve calls
 std::set<uint32_t> g_decls_seen;                    // distinct vertex declarations set
 
+// The state shadow (RL_DUMP_FRAME) needs the shader bookkeeping done here too.
 bool Enabled() {
+    static const bool on = std::getenv("RL_TRACE_D3D9") != nullptr || std::getenv("RL_DUMP_SHADERS") != nullptr ||
+                           rl_shadow::Enabled();
+    return on;
+}
+// The periodic profile in the log: only when it was asked for.
+bool ProfileWanted() {
     static const bool on = std::getenv("RL_TRACE_D3D9") != nullptr || std::getenv("RL_DUMP_SHADERS") != nullptr;
     return on;
 }
@@ -316,8 +324,17 @@ void Record(size_t index, const PPCContext& ctx, const uint8_t* base) {
         }
     } else if (i == kSwap) {
         const uint64_t frame = g_frames.fetch_add(1, std::memory_order_relaxed) + 1;
-        if (frame == 60 || frame % 600 == 0) Dump("periodic");
+        if (ProfileWanted() && (frame == 60 || frame % 600 == 0)) Dump("periodic");
     }
+}
+
+int IndexOfName(const char* name) { return IndexOf(name); }
+const char* NameOf(size_t index) { return index < kEntryCount ? kEntries[index].name : ""; }
+size_t EntryCount() { return kEntryCount; }
+uint64_t ShaderHashOfObject(uint32_t shader_object) {
+    std::lock_guard<std::mutex> lock(g_shader_mutex);
+    const auto it = g_object_hash.find(shader_object);
+    return it == g_object_hash.end() ? 0 : it->second;
 }
 
 // After the call: a create call's return value (r3) is the shader object.
@@ -337,8 +354,10 @@ void After(size_t index, const PPCContext& ctx) {
 #define RL_D3D9(sub, idx, name, ninsn, callers)      \
     REX_HOOK_RAW(sub) {                              \
         rl_d3d9_trace::Record((idx), ctx, base);     \
+        rl_shadow::Pre((idx), ctx, base);            \
         __imp__##sub(ctx, base);                     \
         rl_d3d9_trace::After((idx), ctx);            \
+        rl_shadow::Post((idx), ctx, base);           \
     }
 #include "rl_d3d9_table.inc"
 #undef RL_D3D9
