@@ -16,8 +16,12 @@
 //     later draws sample;
 //   - the picture the game resolves into its front buffer, drawn into the
 //     window at every Swap.
-// Not here yet: multisampling, culling, scissor, stencil, mip levels, cube
-// textures, queries, depth-only passes.
+//   - stencil: the game's stencil state on its draws, and the stencil values in
+//     the 8888 view of resolved depth that its final composite reads;
+//   - the GPU runs a frame while the game makes the next one, and vertex and
+//     index buffers the game is not rewriting are converted once and kept.
+// Not here yet: multisampling, culling, scissor, mip levels, cube textures,
+// queries, depth-only passes, a frame size other than the console's.
 //
 // The way plume is driven (which objects come from the queue, the semaphores a
 // Vulkan acquire and present need, a swap chain that is born empty, the binding
@@ -52,6 +56,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <tuple>
 #include <unordered_map>
 #include <vector>
 
@@ -82,7 +87,7 @@ namespace {
 namespace dev = rl_device;
 
 constexpr plume::RenderFormat kColorFormat = plume::RenderFormat::B8G8R8A8_UNORM;
-constexpr plume::RenderFormat kDepthFormat = plume::RenderFormat::D32_FLOAT;
+constexpr plume::RenderFormat kDepthFormat = plume::RenderFormat::D32_FLOAT_S8_UINT;
 // Sizes of the descriptor arrays the translated shaders declare.
 constexpr uint32_t kTextureHeapSize = 4096;
 constexpr uint32_t kSamplerHeapSize = 64;
@@ -143,9 +148,14 @@ plume::RenderShaderFormat g_shader_format = plume::RenderShaderFormat::UNKNOWN;
 std::unique_ptr<plume::RenderInterface> g_interface;
 std::unique_ptr<plume::RenderDevice> g_device;
 std::unique_ptr<plume::RenderCommandQueue> g_queue;
-std::unique_ptr<plume::RenderCommandList> g_cmd;          // the frame
+// Two frames' worth of everything a frame owns: the one being recorded, and the
+// one before it, which the GPU may still be running (see SwapLocked).
+uint32_t g_slot = 0;
+std::unique_ptr<plume::RenderCommandList> g_cmds[2];
+plume::RenderCommandList* g_cmd = nullptr;                // the frame being recorded
+std::unique_ptr<plume::RenderCommandFence> g_fences[2];
+bool g_fence_pending[2] = {false, false};                 // submitted and not yet waited for
 std::unique_ptr<plume::RenderCommandList> g_upload_cmd;   // texture uploads, run at once
-std::unique_ptr<plume::RenderCommandFence> g_fence;
 std::unique_ptr<plume::RenderCommandFence> g_upload_fence;
 std::unique_ptr<plume::RenderCommandSemaphore> g_acquire_sem;
 std::unique_ptr<plume::RenderCommandSemaphore> g_render_sem;
@@ -161,8 +171,9 @@ bool g_frame_open = false;   // g_cmd is between begin() and end()
 bool g_in_tiling = false;    // between the game's BeginTiling and EndTiling
 uint32_t g_tiling_w = 0, g_tiling_h = 0;   // the frame the bracket's tiles cover
 // Textures replaced while a frame that may still use them is being recorded.
-std::vector<std::unique_ptr<plume::RenderTexture>> g_retired;
-std::vector<std::unique_ptr<plume::RenderDescriptorSet>> g_retired_sets;
+std::vector<std::unique_ptr<plume::RenderTexture>> g_retired[2];
+std::vector<std::unique_ptr<plume::RenderDescriptorSet>> g_retired_sets[2];
+std::vector<std::unique_ptr<plume::RenderFramebuffer>> g_retired_fbs[2];
 
 std::unique_ptr<plume::RenderPipelineLayout> g_pipeline_layout;
 std::unique_ptr<plume::RenderDescriptorSet> g_texture_set;     // 2D textures
@@ -204,7 +215,7 @@ uint64_t g_outcomes[kOutcomeCount] = {};
 struct Indices {
     int swap = -1, draw_up = -1, draw = -1, draw_indexed = -1, clear_f = -1;
     int begin_tiling = -1, end_tiling = -1, create_decl = -1, resolve = -1;
-    int vs_float = -1, ps_float = -1, direct_f4 = -1;
+    int vs_float = -1, ps_float = -1, direct_f4 = -1, vb_lock = -1;
 };
 const Indices& Idx() {
     static const Indices x = [] {
@@ -222,6 +233,7 @@ const Indices& Idx() {
         i.vs_float = IndexOfName("D3DDevice_SetVertexShaderConstantFN");
         i.ps_float = IndexOfName("D3DDevice_SetPixelShaderConstantFN");
         i.direct_f4 = IndexOfName("D3DDevice_GpuBeginShaderConstantF4");
+        i.vb_lock = IndexOfName("D3DVertexBuffer_Lock");
         return i;
     }();
     return x;
@@ -640,14 +652,71 @@ plume::RenderComparisonFunction ToComparisonFunc(uint32_t f) {
     }
 }
 
-// RB_DEPTHCONTROL: z enable in bit 1, z write in bit 2, the comparison in bits 4-6.
-void ApplyDepthControl(plume::RenderGraphicsPipelineDesc& desc, uint32_t depth_control) {
+plume::RenderStencilOp ToStencilOp(uint32_t op) {
+    using O = plume::RenderStencilOp;
+    switch (op & 7u) {
+        case 1: return O::ZERO;
+        case 2: return O::REPLACE;
+        case 3: return O::INCREMENT_AND_CLAMP;
+        case 4: return O::DECREMENT_AND_CLAMP;
+        case 5: return O::INVERT;
+        case 6: return O::INCREMENT_AND_WRAP;
+        case 7: return O::DECREMENT_AND_WRAP;
+        default: return O::KEEP;
+    }
+}
+
+// RB_DEPTHCONTROL: stencil enable in bit 0, z enable in bit 1, z write in bit
+// 2, the depth comparison in bits 4-6, two-sided stencil in bit 7, then the
+// stencil comparison and its fail, pass and depth-fail operations in three
+// bits each from bit 8 (front faces) and from bit 20 (back faces).
+// RB_STENCILREFMASK: reference, read mask and write mask, a byte each.
+void ApplyDepthControl(plume::RenderGraphicsPipelineDesc& desc, uint32_t depth_control, uint32_t stencil_ref_mask) {
     const bool z_enable = ((depth_control >> 1) & 1) != 0;
     const bool z_write = z_enable && ((depth_control >> 2) & 1) != 0;
     const uint32_t zfunc = z_enable ? ((depth_control >> 4) & 7) : 7u;
     desc.depthFunction = ToComparisonFunc(zfunc);
     desc.depthWriteEnabled = z_write;
     desc.depthEnabled = (zfunc != 7u) || z_write;
+    if ((depth_control & 1u) == 0) return;
+    desc.stencilEnabled = true;
+    desc.stencilReference = stencil_ref_mask & 0xFF;
+    desc.stencilReadMask = (stencil_ref_mask >> 8) & 0xFF;
+    desc.stencilWriteMask = (stencil_ref_mask >> 16) & 0xFF;
+    desc.stencilFrontFace.compareFunction = ToComparisonFunc(depth_control >> 8);
+    desc.stencilFrontFace.failOp = ToStencilOp(depth_control >> 11);
+    desc.stencilFrontFace.passOp = ToStencilOp(depth_control >> 14);
+    desc.stencilFrontFace.depthFailOp = ToStencilOp(depth_control >> 17);
+    if ((depth_control & 0x80u) != 0) {
+        desc.stencilBackFace.compareFunction = ToComparisonFunc(depth_control >> 20);
+        desc.stencilBackFace.failOp = ToStencilOp(depth_control >> 23);
+        desc.stencilBackFace.passOp = ToStencilOp(depth_control >> 26);
+        desc.stencilBackFace.depthFailOp = ToStencilOp(depth_control >> 29);
+    } else {
+        desc.stencilBackFace = desc.stencilFrontFace;
+    }
+}
+
+// The stencil values a draw with this state can leave behind, added to `values`.
+void NoteStencilWrites(std::vector<uint8_t>& values, uint32_t depth_control, uint32_t stencil_ref_mask) {
+    if ((depth_control & 1u) == 0 || ((stencil_ref_mask >> 16) & 0xFF) == 0) return;
+    auto add = [&](uint8_t v) {
+        if (std::find(values.begin(), values.end(), v) == values.end() && values.size() < 16) values.push_back(v);
+    };
+    const uint32_t faces = (depth_control & 0x80u) != 0 ? 2u : 1u;
+    for (uint32_t face = 0; face < faces; ++face) {
+        const uint32_t ops = depth_control >> (face == 0 ? 11 : 23);
+        for (uint32_t k = 0; k < 3; ++k) {
+            const uint32_t op = (ops >> (3 * k)) & 7u;
+            if (op == 2) {
+                add(uint8_t(stencil_ref_mask & 0xFF));
+            } else if (op == 1) {
+                add(0);
+            } else if (op != 0) {
+                SayOnce(fmt::format("stencil operation {} (the 8888 view of depth will miss its values)", op));
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------- bring-up
@@ -690,11 +759,15 @@ bool InitLocked() {
 
     g_queue = g_device->createCommandQueue(plume::RenderCommandListType::DIRECT);
     // Command lists come from the queue they will run on, not the device.
-    g_cmd = g_queue != nullptr ? g_queue->createCommandList() : nullptr;
+    for (uint32_t i = 0; i < 2; ++i) {
+        g_cmds[i] = g_queue != nullptr ? g_queue->createCommandList() : nullptr;
+        g_fences[i] = g_device->createCommandFence();
+    }
+    g_cmd = g_cmds[g_slot].get();
     g_upload_cmd = g_queue != nullptr ? g_queue->createCommandList() : nullptr;
-    g_fence = g_device->createCommandFence();
     g_upload_fence = g_device->createCommandFence();
-    if (g_queue == nullptr || g_cmd == nullptr || g_upload_cmd == nullptr || g_fence == nullptr ||
+    if (g_queue == nullptr || g_cmds[0] == nullptr || g_cmds[1] == nullptr || g_upload_cmd == nullptr ||
+        g_fences[0] == nullptr || g_fences[1] == nullptr ||
         g_upload_fence == nullptr) {
         REXLOG_WARN("rl_plume: frame set-up failed");
         return false;
@@ -774,11 +847,12 @@ struct UploadSpan {
     uint8_t* cpu = nullptr;
     explicit operator bool() const { return cpu != nullptr; }
 };
-std::vector<ArenaChunk> g_arena_chunks;
+std::vector<ArenaChunk> g_arena_slots[2];   // one arena for each of the two frames
 size_t g_arena_chunk = 0;
 uint64_t g_arena_used = 0;
 
 UploadSpan ArenaTake(uint64_t bytes, uint64_t align) {
+    std::vector<ArenaChunk>& g_arena_chunks = g_arena_slots[g_slot];
     UploadSpan out;
     if (bytes == 0) return out;
     for (;;) {
@@ -831,8 +905,13 @@ struct HostImage {
     bool is_depth = false;
     bool renderable = false;   // a resolved texture made so that it can be drawn into
     uint64_t generation = 0;   // counts the resolves into it
-    uint32_t stencil = 0;      // a depth image: the value its stencil was last cleared to
+    // A depth target: the stencil values that may be in it (the last clear's
+    // and what draws have written since). A resolved depth image: those of
+    // the target it was resolved from, and that target.
+    std::vector<uint8_t> stencil_values;
+    HostImage* stencil_source = nullptr;
     std::unique_ptr<plume::RenderDescriptorSet> blit_set;   // itself, as the copy shader's source
+    std::unique_ptr<plume::RenderTextureView> blit_view;    // a depth target's depth, as a texture
 };
 
 const plume::RenderFramebuffer* g_bound_fb = nullptr;
@@ -1077,6 +1156,7 @@ std::unordered_map<uint32_t, HostImage> g_resolved;               // by physical
 struct DepthView {
     HostImage image;
     uint64_t built = UINT64_MAX;   // the generation of the depth image it was made from
+    uint32_t order = 0;            // the viewing texture's component order
 };
 std::map<std::pair<uint32_t, uint32_t>, DepthView> g_depth_views;
 uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t);
@@ -1400,10 +1480,16 @@ const plume::RenderFramebuffer* FramebufferFor(const plume::RenderTexture* color
 
 // A texture that is being replaced: the frame being recorded may still use it.
 void Retire(HostImage& image) {
-    g_framebuffers.erase(std::make_pair(static_cast<const plume::RenderTexture*>(image.texture.get()),
-                                        static_cast<const plume::RenderTexture*>(nullptr)));
-    g_retired.push_back(std::move(image.texture));
-    g_retired_sets.push_back(std::move(image.blit_set));
+    for (auto it = g_framebuffers.begin(); it != g_framebuffers.end();) {
+        if (it->first.first == image.texture.get()) {
+            g_retired_fbs[g_slot].push_back(std::move(it->second));
+            it = g_framebuffers.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    g_retired[g_slot].push_back(std::move(image.texture));
+    g_retired_sets[g_slot].push_back(std::move(image.blit_set));
 }
 
 // The host format for a colour surface format (RB_COLOR_INFO bits 16-19).
@@ -1505,7 +1591,8 @@ void BindTargets(const DrawTargets& t) {
     }
     if (t.depth != nullptr && t.depth->fresh) {
         t.depth->fresh = false;
-        g_cmd->clearDepthStencil(true, false, 1.0f, 0);
+        g_cmd->clearDepthStencil(true, true, 1.0f, 0);
+        t.depth->stencil_values.assign(1, 0);
     }
 }
 
@@ -1528,7 +1615,7 @@ std::unique_ptr<plume::RenderShader> g_blit_vs, g_blit_ps, g_blit_ps_depth_bytes
 std::unique_ptr<plume::RenderPipelineLayout> g_blit_layout;
 std::unique_ptr<plume::RenderSampler> g_blit_point, g_blit_linear;
 std::unique_ptr<plume::RenderDescriptorSet> g_blit_point_set, g_blit_linear_set;
-std::map<std::pair<plume::RenderFormat, bool>, std::unique_ptr<plume::RenderPipeline>> g_blit_pipelines;
+std::map<std::tuple<plume::RenderFormat, bool, int32_t>, std::unique_ptr<plume::RenderPipeline>> g_blit_pipelines;
 bool g_blit_tried = false, g_blit_ok = false;
 
 plume::RenderDescriptorSetBuilder BlitTextureSet() {
@@ -1590,11 +1677,13 @@ bool EnsureBlit() {
 // multiplied by `scale`; or, with `depth_bytes`, depth turned into the bytes of
 // a depth and stencil word (blit.hlsl). The framebuffer's texture is already
 // writable.
+// With `stencil_test` not negative the framebuffer has a depth and stencil
+// target too, and only pixels whose stencil is that value are drawn.
 bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFormat fb_format,
           const plume::RenderViewport& viewport, const float uv_rect[4], float scale, bool linear,
-          bool depth_bytes = false, float stencil = 0.0f, uint32_t order = 0) {
+          bool depth_bytes = false, float stencil = 0.0f, uint32_t order = 0, int32_t stencil_test = -1) {
     if (!EnsureBlit() || fb == nullptr) return false;
-    auto& pipeline = g_blit_pipelines[std::make_pair(fb_format, depth_bytes)];
+    auto& pipeline = g_blit_pipelines[std::make_tuple(fb_format, depth_bytes, stencil_test)];
     if (pipeline == nullptr) {
         plume::RenderGraphicsPipelineDesc desc;
         desc.pipelineLayout = g_blit_layout.get();
@@ -1604,6 +1693,15 @@ bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFo
         desc.renderTargetBlend[0] = plume::RenderBlendDesc::Copy();
         desc.renderTargetCount = 1;
         desc.primitiveTopology = plume::RenderPrimitiveTopology::TRIANGLE_LIST;
+        if (stencil_test >= 0) {
+            desc.depthTargetFormat = kDepthFormat;
+            desc.stencilEnabled = true;
+            desc.stencilReference = uint32_t(stencil_test);
+            desc.stencilReadMask = 0xFF;
+            desc.stencilWriteMask = 0;
+            desc.stencilFrontFace.compareFunction = plume::RenderComparisonFunction::EQUAL;
+            desc.stencilBackFace = desc.stencilFrontFace;
+        }
         pipeline = g_device->createGraphicsPipeline(desc);
         if (pipeline == nullptr) {
             REXLOG_WARN("rl_plume: the copy pipeline for format {} could not be made", static_cast<uint32_t>(fb_format));
@@ -1613,9 +1711,22 @@ bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFo
     if (source.blit_set == nullptr) {
         source.blit_set = BlitTextureSet().create(g_device.get());
         if (source.blit_set == nullptr) return false;
-        source.blit_set->setTexture(0, source.texture.get(), plume::RenderTextureLayout::SHADER_READ);
+        if (source.is_depth) {
+            // A depth and stencil texture has no default view as a texture:
+            // name its depth plane. (Without this D3D12 drops the device.)
+            source.blit_view = source.texture->createTextureView(plume::RenderTextureViewDesc::Texture2D(source.format));
+            if (source.blit_view == nullptr) {
+                source.blit_set.reset();
+                return false;
+            }
+            source.blit_set->setTexture(0, source.texture.get(), plume::RenderTextureLayout::DEPTH_READ,
+                                        source.blit_view.get());
+        } else {
+            source.blit_set->setTexture(0, source.texture.get(), plume::RenderTextureLayout::SHADER_READ);
+        }
     }
-    Transition(source, plume::RenderTextureLayout::SHADER_READ);
+    // A depth target is read as a texture in its read-only depth layout.
+    Transition(source, source.is_depth ? plume::RenderTextureLayout::DEPTH_READ : plume::RenderTextureLayout::SHADER_READ);
     g_cmd->setFramebuffer(fb);
     g_bound_fb = nullptr;
     g_fb_dirty = true;
@@ -1639,6 +1750,34 @@ bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFo
 // the stencil value on in the picture's alpha). The host image of the resolve
 // is one float; this makes, and keeps up to date, the 8888 the console would
 // see there, and gives its heap slot.
+void BuildDepthView(DepthView& view, HostImage& depth) {
+    HostImage& image = view.image;
+    Transition(image, plume::RenderTextureLayout::COLOR_WRITE);
+    const plume::RenderViewport viewport(0.0f, 0.0f, float(image.width), float(image.height));
+    const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+    HostImage* ds = depth.stencil_source;
+    bool ok = false;
+    if (ds != nullptr && ds->width == image.width && ds->height == image.height && !depth.stencil_values.empty()) {
+        // Once for every stencil value that may be there, where it is there:
+        // the view with the depth and stencil target behind it, tested and not
+        // written. (The target stays in its writable layout: plume's read-only
+        // depth view leaves stencil writable, which the read-only layout does
+        // not allow.)
+        Transition(*ds, plume::RenderTextureLayout::DEPTH_WRITE);
+        const plume::RenderFramebuffer* fb = FramebufferFor(image.texture.get(), ds->texture.get());
+        ok = fb != nullptr;
+        for (uint8_t value : depth.stencil_values) {
+            ok = ok && Blit(depth, fb, image.format, viewport, whole, 1.0f, false, true, float(value) / 255.0f,
+                            view.order, int32_t(value));
+        }
+    } else {
+        const float stencil = depth.stencil_values.empty() ? 0.0f : float(depth.stencil_values.front()) / 255.0f;
+        ok = Blit(depth, FramebufferFor(image.texture.get(), nullptr), image.format, viewport, whole, 1.0f, false, true,
+                  stencil, view.order);
+    }
+    if (ok) view.built = depth.generation;
+}
+
 uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t) {
     DepthView& view = g_depth_views[std::make_pair(t.base_address, t.swizzle)];
     HostImage& image = view.image;
@@ -1659,18 +1798,13 @@ uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t) {
         image.renderable = true;
         g_texture_set->setTexture(image.slot, image.texture.get(), plume::RenderTextureLayout::SHADER_READ);
         view.built = UINT64_MAX;
+        view.order = t.swizzle;
         REXLOG_WARN("rl_plume: depth at {:08X} is also read as 8888 (component order {:03X}); heap slot {}",
                     t.base_address, t.swizzle, image.slot);
     }
-    if (view.built != depth.generation) {
-        Transition(image, plume::RenderTextureLayout::COLOR_WRITE);
-        const plume::RenderViewport viewport(0.0f, 0.0f, float(image.width), float(image.height));
-        const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
-        if (Blit(depth, FramebufferFor(image.texture.get(), nullptr), format, viewport, whole, 1.0f, false, true,
-                 float(depth.stencil) / 255.0f, t.swizzle)) {
-            view.built = depth.generation;
-        }
-    }
+    // Normally made at the resolve (see Resolve), while the stencil it reads
+    // is still the scene's; here only the first time a view is asked for.
+    if (view.built != depth.generation) BuildDepthView(view, depth);
     Transition(image, plume::RenderTextureLayout::SHADER_READ);
     return image.slot;
 }
@@ -1693,6 +1827,7 @@ struct ElementPlan {
 // what the shader reads, packed, one buffer for each stream of the guest's.
 struct VertexLayout {
     bool ok = false;
+    uint64_t id = 0;
     uint32_t vs_spec = 0;
     std::vector<ElementPlan> plan;
     std::vector<uint32_t> streams;        // guest stream number of each slot
@@ -1708,6 +1843,7 @@ const VertexLayout& GetLayout(const FileEntry& vs, const Decl& decl) {
     auto it = g_layouts.find(h);
     if (it != g_layouts.end()) return it->second;
     VertexLayout& out = g_layouts[h];
+    out.id = h;
     bool packed = false, unpacked_bits = false;
     for (uint32_t i = 0; i < vs.element_count; ++i) {
         const FileElement& fe = g_file_elements[vs.first_element + i];
@@ -1777,7 +1913,7 @@ std::unordered_map<uint64_t, Pipeline> g_pipelines;
 
 struct PipelineKey {
     uint64_t vs, ps, decl;
-    uint32_t vs_spec, ps_spec, strip, blend, depth, mask, color_format, has_depth;
+    uint32_t vs_spec, ps_spec, strip, blend, depth, stencil, mask, color_format, has_depth;
 };
 
 plume::RenderPipeline* GetPipeline(const PipelineKey& key, const FileEntry& vs, const FileEntry& ps,
@@ -1802,7 +1938,7 @@ plume::RenderPipeline* GetPipeline(const PipelineKey& key, const FileEntry& vs, 
     desc.renderTargetCount = 1;
     if (key.has_depth != 0) {
         desc.depthTargetFormat = kDepthFormat;
-        ApplyDepthControl(desc, key.depth);
+        ApplyDepthControl(desc, key.depth, key.stencil);
     }
     desc.primitiveTopology = key.strip != 0 ? plume::RenderPrimitiveTopology::TRIANGLE_STRIP
                                             : plume::RenderPrimitiveTopology::TRIANGLE_LIST;
@@ -1987,6 +2123,153 @@ void ConvertVertices(const uint8_t* stream, uint32_t stream_stride, uint32_t fir
     }
 }
 
+// ---------------------------------------------------------------- kept vertex and index buffers
+
+// Host memory for a physical address, asked of the memory system once a frame
+// for each buffer (the check is not free and a race asks several thousand times).
+std::unordered_map<uint64_t, const uint8_t*> g_physical_this_frame;
+const uint8_t* PhysicalMemoryThisFrame(const uint8_t* base, uint32_t phys, uint32_t size) {
+    const uint64_t key = (uint64_t(phys) << 32) | size;
+    auto it = g_physical_this_frame.find(key);
+    if (it != g_physical_this_frame.end()) return it->second;
+    const uint8_t* p = PhysicalMemory(base, phys, size);
+    g_physical_this_frame[key] = p;
+    return p;
+}
+
+// The vertex buffers the game locks, by the physical address of their data and
+// with the frame of the last lock: those are being rewritten, and are not kept.
+struct LockedBuffer {
+    uint32_t size = 0;
+    uint64_t frame = 0;
+};
+std::map<uint32_t, LockedBuffer> g_locked_buffers;
+constexpr uint64_t kRewrittenFrames = 90;   // how long after a lock a buffer counts as being rewritten
+
+// D3DVertexBuffer_Lock(buffer, ...). The buffer object: the common resource
+// header, then its vertex fetch constant (address, size in dwords).
+void NoteVertexBufferLock(uint32_t buffer_ea, const uint8_t* base) {
+    const uint8_t* object = rl_guest_mem::Resolve(base, buffer_ea, 0x20);
+    if (object == nullptr) return;
+    const uint32_t va = LoadBE32(object + 0x18) & ~3u;
+    const uint32_t phys = va >= 0xE0000000u ? (va & 0x1FFFFFFFu) + 0x1000u : (va & 0x1FFFFFFFu);
+    LockedBuffer& locked = g_locked_buffers[phys];
+    locked.size = ((LoadBE32(object + 0x1C) >> 2) & 0xFFFFFFu) * 4;
+    locked.frame = g_swaps;
+}
+
+bool RewrittenLately(uint32_t phys, uint32_t size) {
+    auto it = g_locked_buffers.upper_bound(phys + (size != 0 ? size - 1 : 0));
+    // A stream begins at its buffer or, with an offset, inside it: look at the
+    // few buffers that start at or below its end.
+    for (uint32_t steps = 0; steps < 4 && it != g_locked_buffers.begin(); ++steps) {
+        --it;
+        if (it->first + it->second.size > phys && g_swaps - it->second.frame < kRewrittenFrames) return true;
+    }
+    return false;
+}
+
+std::vector<std::unique_ptr<plume::RenderBuffer>> g_retired_buffers[2];
+
+struct KeptBuffer {
+    std::unique_ptr<plume::RenderBuffer> buffer;
+    uint64_t probe = 0;
+    uint64_t checked_frame = UINT64_MAX;
+    uint64_t changed_frame = 0;
+    bool changes = false;   // seen to change without a lock: treated as rewritten for a while
+};
+std::unordered_map<uint64_t, KeptBuffer> g_kept_streams, g_kept_indices;
+uint64_t g_kept_bytes = 0;
+
+// A stream converted whole with a layout and kept, or nullptr when it is being
+// rewritten (then the draw converts what it names itself). A kept stream is
+// checked once a frame by a sample of its bytes, for a game that writes a
+// buffer without locking it.
+plume::RenderBuffer* GetCachedStream(const uint8_t* data, uint32_t address, uint32_t size, uint32_t stride,
+                                     uint32_t phase, const VertexLayout& layout, uint32_t slot) {
+    static const bool off = std::getenv("RL_PLUME_NO_KEPT_BUFFERS") != nullptr;   // a test switch
+    if (off || size > (64u << 20) || RewrittenLately(address, size)) return nullptr;
+    // `phase`: a stream that starts part of a vertex into the buffer.
+    const uint64_t words[3] = {(uint64_t(address) << 32) | size, (uint64_t(stride) << 32) | (phase << 8) | slot, layout.id};
+    KeptBuffer& kept = g_kept_streams[Fnv(words, sizeof(words))];
+    if (size <= phase) return nullptr;
+    const uint32_t vertices = (size - phase) / stride;
+    if (kept.changes && g_swaps - kept.changed_frame < 4 * kRewrittenFrames) return nullptr;
+    if (kept.checked_frame != g_swaps) {
+        kept.checked_frame = g_swaps;
+        const uint64_t probe = Probe(data, size);
+        if (kept.buffer != nullptr && probe != kept.probe) {
+            g_kept_bytes -= uint64_t(vertices) * layout.host_strides[slot];
+            g_retired_buffers[g_slot].push_back(std::move(kept.buffer));
+            kept.changes = true;
+            kept.changed_frame = g_swaps;
+            return nullptr;
+        }
+        kept.probe = probe;
+    }
+    if (kept.buffer == nullptr) {
+        const uint64_t bytes = uint64_t(vertices) * layout.host_strides[slot];
+        if (vertices == 0) return nullptr;
+        plume::RenderBufferFlags flags = plume::RenderBufferFlag::VERTEX;
+        kept.buffer = g_device->createBuffer(plume::RenderBufferDesc::UploadBuffer(bytes, flags));
+        auto* out = kept.buffer != nullptr ? static_cast<uint8_t*>(kept.buffer->map()) : nullptr;
+        if (out == nullptr) {
+            kept.buffer.reset();
+            return nullptr;
+        }
+        ConvertVertices(data + phase, stride, 0, vertices, layout, slot, out);
+        kept.buffer->unmap();
+        kept.changes = false;
+        g_kept_bytes += bytes;
+    }
+    return kept.buffer.get();
+}
+
+// The same for an index buffer: its indices in host order, whole.
+plume::RenderBuffer* GetCachedIndices(const uint8_t* base, uint32_t address, uint32_t size, bool index32) {
+    static const bool off = std::getenv("RL_PLUME_NO_KEPT_BUFFERS") != nullptr;
+    if (off || size == 0 || size > (64u << 20)) return nullptr;
+    const uint64_t words[2] = {(uint64_t(address) << 32) | size, index32 ? 1u : 0u};
+    KeptBuffer& kept = g_kept_indices[Fnv(words, sizeof(words))];
+    if (kept.changes && g_swaps - kept.changed_frame < 4 * kRewrittenFrames) return nullptr;
+    if (kept.buffer != nullptr && kept.checked_frame == g_swaps) return kept.buffer.get();
+    const uint8_t* data = rl_guest_mem::Resolve(base, address, size);
+    if (data == nullptr) return nullptr;
+    kept.checked_frame = g_swaps;
+    const uint64_t probe = Probe(data, size);
+    if (kept.buffer != nullptr && probe != kept.probe) {
+        g_kept_bytes -= size;
+        g_retired_buffers[g_slot].push_back(std::move(kept.buffer));
+        kept.changes = true;
+        kept.changed_frame = g_swaps;
+        return nullptr;
+    }
+    kept.probe = probe;
+    if (kept.buffer == nullptr) {
+        kept.buffer = g_device->createBuffer(plume::RenderBufferDesc::UploadBuffer(size, plume::RenderBufferFlag::INDEX));
+        auto* out = kept.buffer != nullptr ? static_cast<uint8_t*>(kept.buffer->map()) : nullptr;
+        if (out == nullptr) {
+            kept.buffer.reset();
+            return nullptr;
+        }
+        if (index32) {
+            for (uint32_t i = 0; i + 4 <= size; i += 4) {
+                const uint32_t v = LoadBE32(data + i);
+                std::memcpy(out + i, &v, 4);
+            }
+        } else {
+            for (uint32_t i = 0; i + 2 <= size; i += 2) {
+                const uint16_t v = LoadBE16(data + i);
+                std::memcpy(out + i, &v, 2);
+            }
+        }
+        kept.buffer->unmap();
+        kept.changes = false;
+        g_kept_bytes += size;
+    }
+    return kept.buffer.get();
+}
+
 // What a draw call asks for, whichever of the three functions it came through.
 struct DrawCall {
     uint32_t primitive = 0;
@@ -1998,6 +2281,11 @@ struct DrawCall {
 };
 
 Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
+    // RL_PLUME_SKIP_INDEXED=1: a test switch, to see how fast the game runs when
+    // the renderer does next to nothing (a race still holds 30 frames a second:
+    // the game asks for that itself).
+    static const bool skip_indexed = std::getenv("RL_PLUME_SKIP_INDEXED") != nullptr;
+    if (skip_indexed && call.indexed) return kDrawn;
     ScopedTime whole(kTimeDraw);
     std::optional<ScopedTime> part(std::in_place, kTimeLookup);
     const uint32_t primitive = call.primitive;
@@ -2060,7 +2348,10 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     key.strip = primitive == 6 ? 1u : 0u;
     key.blend = LoadBE32(device + dev::kBlendControl0);
     key.depth = targets.depth != nullptr ? LoadBE32(device + dev::kDepthControl) : 0u;
-    if ((key.depth & 1u) != 0) SayOnce("the stencil test");
+    if ((key.depth & 1u) != 0) {
+        key.stencil = LoadBE32(device + dev::kStencilRefMask) & 0x00FFFFFFu;
+        NoteStencilWrites(targets.depth->stencil_values, key.depth, key.stencil);
+    }
     key.mask = LoadBE32(device + dev::kColorMask) & 0xF;
     key.color_format = static_cast<uint32_t>(targets.color->format);
     key.has_depth = targets.depth != nullptr ? 1u : 0u;
@@ -2069,9 +2360,78 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
 
     if (!OpenFrame()) return kNoMemory;
 
-    // The indices, in host order, and the range of vertices they name.
+    // Where each stream's vertices are in guest memory.
+    part.emplace(kTimeVertices);
+    struct StreamSource {
+        const uint8_t* data = nullptr;
+        uint32_t stride = 0, size = 0, address = 0;
+        // The whole vertex buffer the stream is in, for keeping it converted:
+        // its memory, and where in it the stream starts.
+        const uint8_t* buffer_data = nullptr;
+        uint32_t buffer_address = 0, buffer_size = 0, offset = 0;
+    };
+    StreamSource sources[8];
+    for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
+        const uint32_t stream = layout.streams[slot];
+        StreamSource& src = sources[slot];
+        if (call.up_data != 0) {
+            if (stream != 0) {
+                SayOnce("a DrawVerticesUP whose shader reads a stream other than 0");
+                return kVertexLayout;
+            }
+            src.stride = call.up_stride;
+            src.size = call.vertex_count * call.up_stride;
+            src.data = rl_guest_mem::Resolve(base, call.up_data, src.size);
+        } else {
+            // The stream's vertex fetch constant: address (with the stream's
+            // offset in it) and size in dwords. Its stride is beside it.
+            const uint8_t* fc = device + 1152 + 8 * (95 - stream);
+            const uint32_t d0 = LoadBE32(fc), d1 = LoadBE32(fc + 4);
+            src.stride = uint32_t(device[dev::kStrideDiv4 + stream]) * 4;
+            src.size = ((d1 >> 2) & 0xFFFFFFu) * 4;
+            src.address = d0 & 0x1FFFFFFCu;
+            if ((d0 & 3) != 3 || src.size == 0) return kNoMemory;
+            src.data = PhysicalMemoryThisFrame(base, src.address, src.size);
+            // The buffer object set on this stream: the common resource
+            // header, then its vertex fetch constant (address, size in dwords).
+            if (const uint8_t* object = rl_guest_mem::Resolve(base, LoadBE32(device + dev::kStreams + 4 * stream), 0x20)) {
+                const uint32_t va = LoadBE32(object + 0x18) & ~3u;
+                const uint32_t buffer = va >= 0xE0000000u ? (va & 0x1FFFFFFFu) + 0x1000u : (va & 0x1FFFFFFFu);
+                const uint32_t buffer_size = ((LoadBE32(object + 0x1C) >> 2) & 0xFFFFFFu) * 4;
+                if (src.address >= buffer && uint64_t(src.address) + src.size <= uint64_t(buffer) + buffer_size) {
+                    src.buffer_address = buffer;
+                    src.buffer_size = buffer_size;
+                    src.offset = src.address - buffer;
+                    src.buffer_data = PhysicalMemoryThisFrame(base, buffer, buffer_size);
+                }
+            }
+        }
+        if (src.data == nullptr || src.stride == 0) return kNoMemory;
+        for (const ElementPlan& e : layout.plan) {
+            if (e.slot == slot && e.src_offset + e.src_bytes > src.stride) return kVertexLayout;
+        }
+    }
+
+    // Streams the game is not rewriting are converted once, whole, and kept
+    // (GetCachedStream). When every stream of the draw is one of those, the
+    // draw names its vertices in them directly; otherwise the vertices the
+    // draw names are converted now, into the frame's own memory.
+    plume::RenderBuffer* kept[8] = {};
+    bool all_kept = !rebuilt && call.up_data == 0;
+    for (uint32_t slot = 0; all_kept && slot < layout.streams.size(); ++slot) {
+        const StreamSource& src = sources[slot];
+        if (src.buffer_data != nullptr) {
+            kept[slot] = GetCachedStream(src.buffer_data, src.buffer_address, src.buffer_size, src.stride,
+                                         src.offset % src.stride, layout, slot);
+        }
+        all_kept = kept[slot] != nullptr;
+    }
+
+    // The indices, in host order, and (when vertices are converted now) the
+    // range of vertices they name.
     part.emplace(kTimeIndices);
-    UploadSpan ib;
+    plume::RenderIndexBufferView index_view;
+    uint32_t host_start_index = 0;
     bool index32 = false;
     uint32_t first_vertex = call.first_vertex, vertex_count = call.vertex_count;
     int32_t host_base_vertex = 0;
@@ -2082,110 +2442,115 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         if (object == nullptr) return kNoMemory;
         index32 = (LoadBE32(object) & 0x80000000u) != 0;
         const uint32_t index_bytes = index32 ? 4u : 2u;
+        const plume::RenderFormat index_format = index32 ? plume::RenderFormat::R32_UINT : plume::RenderFormat::R16_UINT;
         const uint32_t address = LoadBE32(object + 0x18), size = LoadBE32(object + 0x1C);
         if (uint64_t(call.start_index + call.index_count) * index_bytes > size) return kNoMemory;
-        const uint8_t* src = rl_guest_mem::Resolve(base, address + call.start_index * index_bytes,
-                                                   call.index_count * index_bytes);
-        if (src == nullptr) return kNoMemory;
-        ib = ArenaTake(uint64_t(call.index_count) * index_bytes, 4);
-        if (!ib) return kNoMemory;
-        uint32_t lo = UINT32_MAX, hi = 0;
-        if (index32) {
-            auto* dst = reinterpret_cast<uint32_t*>(ib.cpu);
-            for (uint32_t i = 0; i < call.index_count; ++i) {
-                const uint32_t v = LoadBE32(src + 4 * i);
-                dst[i] = v;
-                if (v == 0xFFFFFFFFu) continue;   // a strip's restart
-                lo = std::min(lo, v);
-                hi = std::max(hi, v);
-            }
+        plume::RenderBuffer* kept_indices = all_kept ? GetCachedIndices(base, address, size, index32) : nullptr;
+        if (kept_indices != nullptr) {
+            index_view = plume::RenderIndexBufferView(kept_indices->at(0), size, index_format);
+            host_start_index = call.start_index;
+            host_base_vertex = call.base_vertex;
         } else {
-            auto* dst = reinterpret_cast<uint16_t*>(ib.cpu);
-            for (uint32_t i = 0; i < call.index_count; ++i) {
-                const uint16_t v = LoadBE16(src + 2 * i);
-                dst[i] = v;
-                if (v == 0xFFFFu && primitive == 6) continue;
-                lo = std::min<uint32_t>(lo, v);
-                hi = std::max<uint32_t>(hi, v);
+            const uint8_t* src = rl_guest_mem::Resolve(base, address + call.start_index * index_bytes,
+                                                       call.index_count * index_bytes);
+            if (src == nullptr) return kNoMemory;
+            const UploadSpan ib = ArenaTake(uint64_t(call.index_count) * index_bytes, 4);
+            if (!ib) return kNoMemory;
+            uint32_t lo = UINT32_MAX, hi = 0;
+            if (index32) {
+                auto* dst = reinterpret_cast<uint32_t*>(ib.cpu);
+                for (uint32_t i = 0; i < call.index_count; ++i) {
+                    const uint32_t v = LoadBE32(src + 4 * i);
+                    dst[i] = v;
+                    if (v == 0xFFFFFFFFu) continue;   // a strip's restart
+                    lo = std::min(lo, v);
+                    hi = std::max(hi, v);
+                }
+            } else {
+                auto* dst = reinterpret_cast<uint16_t*>(ib.cpu);
+                for (uint32_t i = 0; i < call.index_count; ++i) {
+                    const uint16_t v = LoadBE16(src + 2 * i);
+                    dst[i] = v;
+                    if (v == 0xFFFFu && primitive == 6) continue;
+                    lo = std::min<uint32_t>(lo, v);
+                    hi = std::max<uint32_t>(hi, v);
+                }
+            }
+            if (lo > hi) return kVertexLayout;
+            index_view = plume::RenderIndexBufferView(ib.buffer->at(ib.offset), call.index_count * index_bytes, index_format);
+            if (all_kept) {
+                host_base_vertex = call.base_vertex;
+            } else {
+                const int64_t first = int64_t(call.base_vertex) + lo;
+                if (first < 0) return kVertexLayout;
+                first_vertex = uint32_t(first);
+                vertex_count = hi - lo + 1;
+                host_base_vertex = -int32_t(lo);
             }
         }
-        if (lo > hi) return kVertexLayout;
-        const int64_t first = int64_t(call.base_vertex) + lo;
-        if (first < 0) return kVertexLayout;
-        first_vertex = uint32_t(first);
-        vertex_count = hi - lo + 1;
-        host_base_vertex = -int32_t(lo);
     }
-    if (vertex_count == 0 || vertex_count > (1u << 22)) return kVertexLayout;
 
     // The vertices of each stream, as host vertices.
     part.emplace(kTimeVertices);
-    const uint32_t host_count = primitive == 8    ? (vertex_count / 3) * 6
-                                : primitive == 13 ? (vertex_count / 4) * 6
-                                : primitive == 5  ? (vertex_count >= 3 ? (vertex_count - 2) * 3 : 0)
-                                                  : vertex_count;
-    if (host_count == 0) return kVertexLayout;
+    uint32_t host_count = vertex_count;
+    uint32_t host_first_vertex = 0;
     plume::RenderVertexBufferView views[8];
-    static std::vector<uint8_t> scratch;
-    for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
-        const uint32_t stream = layout.streams[slot];
-        const uint32_t host_stride = layout.host_strides[slot];
-        const uint8_t* data = nullptr;
-        uint32_t stride = 0;
-        if (call.up_data != 0) {
-            if (stream != 0) {
-                SayOnce("a DrawVerticesUP whose shader reads a stream other than 0");
-                return kVertexLayout;
-            }
-            stride = call.up_stride;
-            data = rl_guest_mem::Resolve(base, call.up_data, (first_vertex + vertex_count) * stride);
-        } else {
-            // The stream's vertex fetch constant: address (with the stream's
-            // offset in it) and size in dwords. Its stride is beside it.
-            const uint8_t* fc = device + 1152 + 8 * (95 - stream);
-            const uint32_t d0 = LoadBE32(fc), d1 = LoadBE32(fc + 4);
-            stride = uint32_t(device[dev::kStrideDiv4 + stream]) * 4;
-            const uint32_t size = ((d1 >> 2) & 0xFFFFFFu) * 4;
-            if ((d0 & 3) != 3 || stride == 0 || uint64_t(first_vertex + vertex_count) * stride > size) {
+    if (all_kept) {
+        // A kept buffer starts at the guest buffer's start; the stream at its offset.
+        for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
+            const StreamSource& src = sources[slot];
+            const uint32_t vertices = (src.buffer_size - src.offset % src.stride) / src.stride;
+            const uint32_t skip = src.offset / src.stride;
+            views[slot] = plume::RenderVertexBufferView(kept[slot]->at(uint64_t(skip) * layout.host_strides[slot]),
+                                                        (vertices - skip) * layout.host_strides[slot]);
+        }
+        host_first_vertex = call.first_vertex;
+    } else {
+        if (vertex_count == 0 || vertex_count > (1u << 22)) return kVertexLayout;
+        host_count = primitive == 8    ? (vertex_count / 3) * 6
+                     : primitive == 13 ? (vertex_count / 4) * 6
+                     : primitive == 5  ? (vertex_count >= 3 ? (vertex_count - 2) * 3 : 0)
+                                       : vertex_count;
+        if (host_count == 0) return kVertexLayout;
+        static std::vector<uint8_t> scratch;
+        for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
+            const StreamSource& src = sources[slot];
+            const uint32_t host_stride = layout.host_strides[slot];
+            if (uint64_t(first_vertex + vertex_count) * src.stride > src.size) {
                 SayOnce(fmt::format("a draw that reads past stream {} ({} vertices of {} bytes from {}, {} bytes there)",
-                                    stream, vertex_count, stride, first_vertex, size));
+                                    layout.streams[slot], vertex_count, src.stride, first_vertex, src.size));
                 return kNoMemory;
             }
-            data = PhysicalMemory(base, d0 & 0x1FFFFFFCu, size);
-        }
-        if (data == nullptr || stride == 0) return kNoMemory;
-        for (const ElementPlan& e : layout.plan) {
-            if (e.slot == slot && e.src_offset + e.src_bytes > stride) return kVertexLayout;
-        }
-        UploadSpan vb = ArenaTake(uint64_t(host_count) * host_stride, 16);
-        if (!vb) return kNoMemory;
-        if (!rebuilt) {
-            ConvertVertices(data, stride, first_vertex, vertex_count, layout, slot, vb.cpu);
-        } else {
-            scratch.resize(size_t(vertex_count) * host_stride);
-            ConvertVertices(data, stride, first_vertex, vertex_count, layout, slot, scratch.data());
-            if (primitive == 8) {
-                if (!ExpandRectangles(scratch.data(), vertex_count, host_stride, layout.plan, vb.cpu)) {
-                    SayOnce("a rectangle list whose position is not two or more floats");
-                    return kVertexLayout;
-                }
+            const UploadSpan vb = ArenaTake(uint64_t(host_count) * host_stride, 16);
+            if (!vb) return kNoMemory;
+            if (!rebuilt) {
+                ConvertVertices(src.data, src.stride, first_vertex, vertex_count, layout, slot, vb.cpu);
             } else {
-                // A fan is (0, i, i + 1); a quad is (0, 1, 2) and (0, 2, 3).
-                uint8_t* o = vb.cpu;
-                auto put = [&](uint32_t index) {
-                    std::memcpy(o, scratch.data() + size_t(index) * host_stride, host_stride);
-                    o += host_stride;
-                };
-                if (primitive == 5) {
-                    for (uint32_t i = 1; i + 1 < vertex_count; ++i) { put(0); put(i); put(i + 1); }
+                scratch.resize(size_t(vertex_count) * host_stride);
+                ConvertVertices(src.data, src.stride, first_vertex, vertex_count, layout, slot, scratch.data());
+                if (primitive == 8) {
+                    if (!ExpandRectangles(scratch.data(), vertex_count, host_stride, layout.plan, vb.cpu)) {
+                        SayOnce("a rectangle list whose position is not two or more floats");
+                        return kVertexLayout;
+                    }
                 } else {
-                    for (uint32_t q = 0; q + 4 <= vertex_count; q += 4) {
-                        put(q); put(q + 1); put(q + 2); put(q); put(q + 2); put(q + 3);
+                    // A fan is (0, i, i + 1); a quad is (0, 1, 2) and (0, 2, 3).
+                    uint8_t* o = vb.cpu;
+                    auto put = [&](uint32_t index) {
+                        std::memcpy(o, scratch.data() + size_t(index) * host_stride, host_stride);
+                        o += host_stride;
+                    };
+                    if (primitive == 5) {
+                        for (uint32_t i = 1; i + 1 < vertex_count; ++i) { put(0); put(i); put(i + 1); }
+                    } else {
+                        for (uint32_t q = 0; q + 4 <= vertex_count; q += 4) {
+                            put(q); put(q + 1); put(q + 2); put(q); put(q + 2); put(q + 3);
+                        }
                     }
                 }
             }
+            views[slot] = plume::RenderVertexBufferView(vb.buffer->at(vb.offset), host_count * host_stride);
         }
-        views[slot] = plume::RenderVertexBufferView(vb.buffer->at(vb.offset), host_count * host_stride);
     }
 
     // The constants: 256 float4 for each stage, and the shared block.
@@ -2292,13 +2657,10 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     g_cmd->setScissors(&scissor, 1);
     g_cmd->setVertexBuffers(0, views, uint32_t(layout.streams.size()), layout.slots.data());
     if (call.indexed) {
-        const plume::RenderIndexBufferView index_view(ib.buffer->at(ib.offset), call.index_count * (index32 ? 4u : 2u),
-                                                      index32 ? plume::RenderFormat::R32_UINT
-                                                              : plume::RenderFormat::R16_UINT);
         g_cmd->setIndexBuffer(&index_view);
-        g_cmd->drawIndexedInstanced(call.index_count, 1, 0, host_base_vertex, 0);
+        g_cmd->drawIndexedInstanced(call.index_count, 1, host_start_index, host_base_vertex, 0);
     } else {
-        g_cmd->drawInstanced(host_count, 1, 0, 0);
+        g_cmd->drawInstanced(host_count, 1, host_first_vertex, 0);
     }
     return kDrawn;
 }
@@ -2334,12 +2696,16 @@ void ClearF(const PPCContext& ctx, const uint8_t* base) {
         }
         g_cmd->clearColor(0, plume::RenderColor(c[0], c[1], c[2], c[3]), rects, rects != nullptr ? 1 : 0);
     }
-    if ((flags & 0x10) != 0 && targets.depth != nullptr) {
-        g_cmd->clearDepthStencil(true, false, float(ctx.f1.f64), 0, rects, rects != nullptr ? 1 : 0);
+    if ((flags & 0x30) != 0 && targets.depth != nullptr) {
+        const uint8_t stencil = uint8_t(ctx.r8.u32 & 0xFF);
+        g_cmd->clearDepthStencil((flags & 0x10) != 0, (flags & 0x20) != 0, float(ctx.f1.f64), stencil, rects,
+                                 rects != nullptr ? 1 : 0);
+        if ((flags & 0x20) != 0) {
+            std::vector<uint8_t>& values = targets.depth->stencil_values;
+            if (whole) values.clear();
+            if (std::find(values.begin(), values.end(), stencil) == values.end()) values.push_back(stencil);
+        }
     }
-    // The host depth target has no stencil; the value is kept for a texture
-    // that reads it (DepthBytesView).
-    if ((flags & 0x20) != 0 && targets.depth != nullptr) targets.depth->stencil = ctx.r8.u32 & 0xFF;
 }
 
 // RL_PLUME_DUMP_PASSES=<frame>: write what every resolve of that frame left in
@@ -2448,16 +2814,13 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
         return;
     }
     const bool from_depth = source->is_depth;
-    if (from_depth && g_shader_format == plume::RenderShaderFormat::SPIRV) {
-        SayOnce("a depth resolve on Vulkan");
-        return;
-    }
     if (!OpenFrame()) return;
 
     // An exponent bias (the top six flag bits, signed) multiplies what is
     // copied by a power of two; a plain copy cannot, so that resolve is drawn.
     const int32_t bias = int32_t(flags) >> 26;
-    const bool scaled = bias != 0 && !from_depth;
+    // So is a resolve of depth: the depth target is read as a texture.
+    const bool scaled = bias != 0 || from_depth;
     const plume::RenderFormat host_format = from_depth ? plume::RenderFormat::R32_FLOAT : source->format;
     HostImage& image = g_resolved[dest.base_address];
     if (image.texture == nullptr || image.width != dest.width || image.height != dest.height ||
@@ -2517,14 +2880,17 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
     x1 = std::min(x1, x0 + int32_t(image.width) - dx);
     y1 = std::min(y1, y0 + int32_t(image.height) - dy);
     image.generation += 1;
-    if (from_depth) image.stencil = source->stencil;
+    if (from_depth) {
+        image.stencil_values = source->stencil_values;
+        image.stencil_source = source;
+    }
     if (x1 > x0 && y1 > y0 && scaled) {
         Transition(image, plume::RenderTextureLayout::COLOR_WRITE);
         const plume::RenderFramebuffer* fb = FramebufferFor(image.texture.get(), nullptr);
         const plume::RenderViewport viewport(float(dx), float(dy), float(x1 - x0), float(y1 - y0));
         const float uv_rect[4] = {float(x0) / float(source->width), float(y0) / float(source->height),
                                   float(x1 - x0) / float(source->width), float(y1 - y0) / float(source->height)};
-        Blit(*source, fb, image.format, viewport, uv_rect, std::ldexp(1.0f, bias), false);
+        Blit(*source, fb, image.format, viewport, uv_rect, from_depth ? 1.0f : std::ldexp(1.0f, bias), false);
         source->fresh = false;
     } else if (x1 > x0 && y1 > y0) {
         Transition(*source, plume::RenderTextureLayout::COPY_SOURCE);
@@ -2537,6 +2903,17 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
         source->fresh = false;
     }
     RecordPassDump(image, dest.base_address);
+    if (from_depth) {
+        // The 8888 views of this depth, now, while the stencil is the scene's.
+        // (A tiled frame resolves in three pieces; each time the whole view
+        // is made again, which the last piece leaves complete.)
+        for (auto& [key, view] : g_depth_views) {
+            if (key.first == dest.base_address && view.image.texture != nullptr && view.image.width == image.width &&
+                view.image.height == image.height) {
+                BuildDepthView(view, image);
+            }
+        }
+    }
     if ((flags & 0x300) != 0) {
         BindTargets(targets);
         if ((flags & 0x100) != 0) {
@@ -2548,6 +2925,7 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
             }
             g_cmd->clearColor(0, plume::RenderColor(c[0], c[1], c[2], c[3]));
         }
+        // (The stencil value of this clear is an argument on the stack, not read: stencil is left.)
         if ((flags & 0x200) != 0 && targets.depth != nullptr) g_cmd->clearDepthStencil(true, false, float(ctx.f1.f64), 0);
     }
 }
@@ -2608,20 +2986,27 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     g_cmd->end();
     g_frame_open = false;
 
-    const plume::RenderCommandList* lists[] = {g_cmd.get()};
+    const plume::RenderCommandList* lists[] = {g_cmd};
     plume::RenderCommandSemaphore* acquire[] = {g_acquire_sem.get()};
     plume::RenderCommandSemaphore* rendered[] = {g_render_sem.get()};
     {
         ScopedTime t(kTimeSwapSubmit);
         if (acquired) {
-            g_queue->executeCommandLists(lists, 1, acquire, 1, rendered, 1, g_fence.get());
+            g_queue->executeCommandLists(lists, 1, acquire, 1, rendered, 1, g_fences[g_slot].get());
         } else {
-            g_queue->executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, g_fence.get());
+            g_queue->executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, g_fences[g_slot].get());
         }
+        g_fence_pending[g_slot] = true;
     }
-    {
+    // The frame is not waited for here: the GPU runs it while the game makes
+    // the next one. (RL_PLUME_SYNC=1 waits, as a test; so does a frame whose
+    // passes are being written out, and Vulkan, whose one pair of semaphores
+    // is not made for two frames at once.)
+    static const bool sync = std::getenv("RL_PLUME_SYNC") != nullptr;
+    if (sync || !g_pass_dumps.empty() || g_shader_format == plume::RenderShaderFormat::SPIRV) {
         ScopedTime t(kTimeSwapWait);
-        g_queue->waitForCommandFence(g_fence.get());
+        g_queue->waitForCommandFence(g_fences[g_slot].get());
+        g_fence_pending[g_slot] = false;
     }
     if (acquired) {
         ScopedTime t(kTimePresent);
@@ -2629,8 +3014,21 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
         ++g_presents;
     }
     WritePassDumps();
-    g_retired_sets.clear();
-    g_retired.clear();
+
+    // The next frame is recorded in the other set, once the frame that used it
+    // last (the one before this) has run; what that frame kept alive can go.
+    g_slot ^= 1u;
+    if (g_fence_pending[g_slot]) {
+        ScopedTime t(kTimeSwapWait);
+        g_queue->waitForCommandFence(g_fences[g_slot].get());
+        g_fence_pending[g_slot] = false;
+    }
+    g_cmd = g_cmds[g_slot].get();
+    g_physical_this_frame.clear();
+    g_retired_buffers[g_slot].clear();
+    g_retired_fbs[g_slot].clear();
+    g_retired_sets[g_slot].clear();
+    g_retired[g_slot].clear();
     ArenaRewind();
 }
 
@@ -2652,7 +3050,9 @@ void Report() {
     last_swaps = g_swaps;
     std::string times;
     for (uint32_t i = 0; i < kTimedCount; ++i) times += fmt::format("{}{} {:.2f}", i == 0 ? "" : ", ", kTimedNames[i], g_ms[i] / frames);
-    REXLOG_WARN("rl_plume: ms a frame: {} (\"draws\" is the whole of the seven after it)", times);
+    REXLOG_WARN("rl_plume: ms a frame: {} (\"draws\" is the whole of the seven after it); kept buffers: {} streams, "
+                "{} index buffers, {} MB",
+                times, g_kept_streams.size(), g_kept_indices.size(), g_kept_bytes >> 20);
     std::fill(std::begin(g_ms), std::end(g_ms), 0.0);
 }
 
@@ -2723,11 +3123,13 @@ void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
         return;
     }
     if (i != x.swap && i != x.draw_up && i != x.draw && i != x.draw_indexed && i != x.clear_f && i != x.resolve &&
-        i != x.begin_tiling && i != x.end_tiling && i != x.vs_float && i != x.ps_float) {
+        i != x.begin_tiling && i != x.end_tiling && i != x.vs_float && i != x.ps_float && i != x.vb_lock) {
         return;
     }
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (i == x.vs_float || i == x.ps_float) {
+    if (i == x.vb_lock) {
+        NoteVertexBufferLock(ctx.r3.u32, base);
+    } else if (i == x.vs_float || i == x.ps_float) {
         // (device, start register, data, count): these registers are the device's again.
         ForgetDirect(i == x.ps_float ? 1u : 0u, ctx.r4.u32, ctx.r6.u32);
     } else if (i == x.draw_up || i == x.draw || i == x.draw_indexed) {
@@ -2792,15 +3194,28 @@ void Post(size_t index, const PPCContext& ctx, const uint8_t* /*base*/) {
 
 void Shutdown() {
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (g_queue != nullptr && g_fence != nullptr && g_presents != 0) g_queue->waitForCommandFence(g_fence.get());
+    for (uint32_t i = 0; i < 2; ++i) {
+        if (g_queue != nullptr && g_fence_pending[i]) g_queue->waitForCommandFence(g_fences[i].get());
+        g_fence_pending[i] = false;
+    }
+    g_kept_streams.clear();
+    g_kept_indices.clear();
     g_pipelines.clear();
     g_layouts.clear();
     g_host_shaders.clear();
     g_framebuffers.clear();
     g_targets.clear();
     g_resolved.clear();
-    g_retired_sets.clear();
-    g_retired.clear();
+    for (uint32_t i = 0; i < 2; ++i) {
+        g_retired_buffers[i].clear();
+        g_retired_fbs[i].clear();
+        g_retired_sets[i].clear();
+        g_retired[i].clear();
+        g_arena_slots[i].clear();
+        g_fences[i].reset();
+        g_cmds[i].reset();
+    }
+    g_cmd = nullptr;
     g_blit_pipelines.clear();
     g_blit_point_set.reset();
     g_blit_linear_set.reset();
@@ -2822,14 +3237,11 @@ void Shutdown() {
     g_cube_set.reset();
     g_sampler_set.reset();
     g_pipeline_layout.reset();
-    g_arena_chunks.clear();
     g_backbuffer_fbs.clear();
     g_swapchain.reset();
     g_acquire_sem.reset();
     g_render_sem.reset();
-    g_fence.reset();
     g_upload_fence.reset();
-    g_cmd.reset();
     g_upload_cmd.reset();
     g_queue.reset();
     g_device.reset();

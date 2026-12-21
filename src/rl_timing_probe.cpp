@@ -1,0 +1,130 @@
+// RL_PACING_LOG=1: what the game asks of the system's sleeps and timers, and
+// what it gets. A game that steps its world from a sleep or a periodic timer
+// runs slow when the host gives it longer waits than it asked for.
+//
+// sub_821BB3F0 is the game's SleepEx (milliseconds, alertable), which calls
+// KeDelayExecutionThread; sub_821A4058 is its SetWaitableTimer (handle, due
+// time, period in ms, ...), which calls NtSetTimerEx.
+
+#include "rally_init.h"
+
+#include <rex/hook.h>
+#include <rex/logging.h>
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdlib>
+#include <map>
+#include <mutex>
+#include <string>
+
+namespace {
+
+bool On() {
+    static const bool on = std::getenv("RL_PACING_LOG") != nullptr;
+    return on;
+}
+
+struct Asked {
+    uint64_t calls = 0;
+    double took_ms = 0.0;
+};
+std::mutex g_mutex;
+std::map<uint32_t, Asked> g_sleeps;   // by the milliseconds asked for
+std::chrono::steady_clock::time_point g_last_report = std::chrono::steady_clock::now();
+
+void Note(uint32_t asked_ms, double took_ms) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Asked& a = g_sleeps[asked_ms];
+    a.calls += 1;
+    a.took_ms += took_ms;
+    const auto now = std::chrono::steady_clock::now();
+    if (now - g_last_report < std::chrono::seconds(5)) return;
+    g_last_report = now;
+    std::string text;
+    for (const auto& [ms, v] : g_sleeps) {
+        text += fmt::format(" [{} ms asked: {} calls, {:.2f} ms each]", ms, v.calls, v.took_ms / double(v.calls));
+    }
+    REXLOG_WARN("rl_timing: sleeps in the last 5 s:{}", text);
+    g_sleeps.clear();
+}
+
+}  // namespace
+
+REX_HOOK_RAW(sub_821BB3F0) {
+    if (!On()) {
+        __imp__sub_821BB3F0(ctx, base);
+        return;
+    }
+    const uint32_t asked = ctx.r3.u32;
+    const auto t0 = std::chrono::steady_clock::now();
+    __imp__sub_821BB3F0(ctx, base);
+    Note(asked, std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+}
+
+REX_HOOK_RAW(sub_821A4058) {
+    if (On()) {
+        REXLOG_WARN("rl_timing: the game sets a timer: handle {:08X}, period {} ms, completion routine {:08X}, on the "
+                    "thread whose stack is at {:08X}",
+                    ctx.r3.u32, ctx.r5.u32, ctx.r6.u32, ctx.r1.u32);
+    }
+    __imp__sub_821A4058(ctx, base);
+}
+
+// The game's frame update, sub_826D5B58, measures its step in real time
+// (microseconds from the time base, times 1e-6), then reads a factor from
+// sub_826C1DF0, hands it to sub_826BE598, and passes a step on to sub_826C0F00,
+// which updates every entity. These say what those values are.
+namespace {
+struct Seen {
+    uint64_t calls = 0;
+    double sum = 0.0, lo = 1e30, hi = -1e30;
+    std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+};
+void NoteValue(const char* what, Seen& seen, double value) {
+    std::lock_guard<std::mutex> lock(g_mutex);
+    seen.calls += 1;
+    seen.sum += value;
+    seen.lo = std::min(seen.lo, value);
+    seen.hi = std::max(seen.hi, value);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - seen.last < std::chrono::seconds(5)) return;
+    const double seconds = std::chrono::duration<double>(now - seen.last).count();
+    REXLOG_WARN("rl_timing: {}: {:.1f} calls a second, value mean {:.6f}, least {:.6f}, most {:.6f}, sum a second {:.4f}",
+                what, double(seen.calls) / seconds, seen.sum / double(seen.calls), seen.lo, seen.hi, seen.sum / seconds);
+    seen = Seen();
+}
+Seen g_factor, g_factor_set, g_entity_step;
+}  // namespace
+
+REX_HOOK_RAW(sub_826C1DF0) {
+    __imp__sub_826C1DF0(ctx, base);
+    if (On()) NoteValue("the factor read (sub_826C1DF0)", g_factor, ctx.f1.f64);
+}
+
+REX_HOOK_RAW(sub_826BE598) {
+    if (On()) NoteValue("the factor set (sub_826BE598)", g_factor_set, ctx.f1.f64);
+    __imp__sub_826BE598(ctx, base);
+}
+
+REX_HOOK_RAW(sub_826C0F00) {
+    if (On()) NoteValue("the step given to the entities (sub_826C0F00)", g_entity_step, ctx.f1.f64);
+    __imp__sub_826C0F00(ctx, base);
+}
+
+// The completion routine of the game's 16 ms repeating timer (it sets the event
+// the fixed-step updater waits for): how often the host really fires it.
+namespace {
+Seen g_timer_fired;
+}
+
+REX_HOOK_RAW(sub_8279EFD8) {
+    if (On()) {
+        static std::atomic<uint32_t> said{0};
+        if (said.fetch_add(1) < 3) REXLOG_WARN("rl_timing: the timer's routine runs on the thread whose stack is at {:08X}", ctx.r1.u32);
+        NoteValue("the 16 ms timer fired (sub_8279EFD8)", g_timer_fired, 0.016);
+    }
+    __imp__sub_8279EFD8(ctx, base);
+}

@@ -141,8 +141,11 @@ Switches for looking into the native renderer (environment variables):
   that size as the renderer reads them.
 - `RL_PLUME_TRACE_PS=<pixel shader hash>` logs what the first draws with that
   shader sample and their first constants.
-- `RL_PACING_LOG=1` logs the game's own frame pacing values at Swap (works
-  with the emulated renderer too).
+- `RL_PACING_LOG=1` logs the game's own frame pacing values at Swap and the
+  sleeps and timers it asks for (works with the emulated renderer too).
+- `RL_PLUME_SYNC=1` waits for the GPU at every frame, `RL_PLUME_NO_KEPT_BUFFERS=1`
+  converts vertices at every draw, `RL_PLUME_SKIP_INDEXED=1` skips the indexed
+  draws: for comparing frame times.
 - `RL_DUMP_FRAME` (above) works with either renderer.
 
 `shaders/blit.hlsl` is the renderer's one shader of its own; after editing it,

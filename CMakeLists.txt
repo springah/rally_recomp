@@ -88,6 +88,8 @@ set(RALLY_SOURCES
     # docs/NOTES_native_renderer_plan.md.
     src/rl_plume.cpp
     src/rl_guest_mem.cpp
+    # RL_PACING_LOG=1: the sleeps and timers the game asks for, and what it gets.
+    src/rl_timing_probe.cpp
     # RL_AUTOPILOT_SCRIPT="25:Start 30:A ...": scripted pad presses for an
     # unattended test run (off by default).
     src/rl_autopilot.cpp

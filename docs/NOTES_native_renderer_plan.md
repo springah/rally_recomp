@@ -19,17 +19,27 @@ and says so.
   addresses, and exec blocks gated by a bool constant).
 - The native renderer (`--gpu_plugin=plume`, `src/rl_plume.cpp`) draws the
   boot screens, the title and the menus the same as the emulated renderer, and
-  a race with its HUD, through plume on D3D12 from the game's own D3D calls
-  with no emulated GPU running. The race picture is not right yet (over-bright
-  final composite, some geometry wrong) and is too slow (about 35 frames a
-  second where the game wants 60); see "Order of work".
-- **The game is a 60 frames a second game.** Measured: it sets presentation
-  interval 1, and its race clock counts a sixtieth of a second per frame (10
-  real seconds at about 35 frames a second moved the timer 5.8 seconds). The
-  native path gives 60 at the title and in the menus. The emulated renderer
-  manages about 50 there and 30 in a race, so everything seen on it was slower
-  than the real game. `RL_PACING_LOG=1` prints the game's own pacing values at
-  Swap under either renderer.
+  a race with its HUD that is close to the emulated one's, through plume on
+  D3D12 from the game's own D3D calls with no emulated GPU running. What is
+  still wrong or missing in the race is listed under "Order of work".
+- **Frame rate, measured.** The game sets a presentation interval of 1 (60
+  frames a second) for the title and menus and of 2 (30) when a race starts,
+  and the native path holds both exactly. The emulated renderer manages about
+  50 at the title. `RL_PACING_LOG=1` prints the game's own pacing values at
+  Swap under either renderer, and the sleeps and timers it asks for.
+- **The race runs at 0.56 of its speed, on both renderers, and why.** The
+  frame update (`sub_826D5B58`) measures real time, but the race's world is
+  stepped elsewhere: a ticker thread (`sub_8279F088`) sets a 16 ms repeating
+  timer with a completion routine (`sub_8279EFD8`) and waits alertably; every
+  time the routine runs, the world moves on by a fixed 0.016 s. On a console
+  that is 62.5 times a second. Here the routine runs about 35 times a second
+  (measured in the game's routine and in the SDK's Windows timer routine
+  alike), so the race clock and the countdown advance 0.56 s per real second.
+  Sleeps are accurate (10.4 ms for 10, 20.5 for 20). Asking Windows for a
+  high-resolution timer did not change the rate. Not found yet: why the
+  routine is delivered at that rate. It is an SDK matter (guest timers with a
+  completion routine, `src/system/xtimer.cpp` and `src/core/threading_win.cpp`),
+  not a renderer one. `RL_PACING_LOG=1` prints the timer's rate and the steps.
 
 ## What the game asks of a renderer (measured, one race on Tropical, 7,200 frames)
 
@@ -140,6 +150,24 @@ checking it against the running game:
   records (pixel or vertex, start, count, address) at the call and reads the
   bytes at the next draw, in call order with the ordinary constant setters.
 
+## The port shares its player features with daytona_recomp
+
+A requirement, not an option: what a player can set or use in Daytona is to be
+here too, in the same shape, so that the ports are one family and not two
+designs. That is the settings screen (F4 and the pad), internal resolution,
+vsync and the frame-rate modes, aspect ratio, the achievements list, the
+updater, the set-up window, and the release forms. For the renderer it means:
+
+- the SDK's overlay (ImGui) is drawn by this renderer, as Daytona's draws it,
+  so the same settings screen can sit on top;
+- the size of the frame the game is drawn at is a setting, not 1280x720 fixed:
+  host targets and resolves are sized from the guest's by one scale;
+- the same GPU plugin and the same names for settings and ini keys;
+- shared code moves to a common place (the planned plume core) rather than
+  being copied a second time.
+
+None of it is built here yet.
+
 ## What can be reused from daytona_recomp
 
 - **The GPU plugin** (`src/gpu_plume/plugin.cpp` there): vblank tick, interrupt
@@ -218,14 +246,26 @@ Each step is checked against the emulated renderer before the next starts.
    right), one shader pair fails to build, texture format 54, render target
    format 2, the stencil test, culling, multisampling, scissor. Time on the
    game's thread in a race frame: about 16 ms, 10 of it converting vertices,
-   plus 10 ms waiting for the GPU; both have to come down for 60. What the
-   race's final composite needs (read from its translated shader,
-   `ps 6f16966356aff737`): a real stencil buffer. The game marks objects with
-   stencil values while it draws (about 100 draws a frame write 0 or 0xFE),
-   carries the stencil byte into the picture's alpha through the 8888 view of
-   resolved depth, and the composite blurs for camera motion only where that
-   byte is not zero, weighting by it. The host depth target has no stencil
-   yet, so every pixel is blurred, the car included.* Indexed
+   plus 10 ms waiting for the GPU. Since then:
+   - **Stencil.** The race's final composite (`ps 6f16966356aff737`) blurs for
+     camera motion only where a stencil mark is set: about 100 draws a frame
+     write stencil 0 or 0xFE, and the byte rides into the picture's alpha
+     through the 8888 view of resolved depth. Depth targets now have a stencil
+     plane, draws apply the game's stencil state, and the view is filled by
+     stencil value at the depth resolve. That removed the smear over the whole
+     picture. (plume cannot read a stencil plane as a texture, and its
+     read-only depth view leaves stencil writable; both are worked around in
+     `BuildDepthView`. A depth and stencil texture needs an explicit view to
+     be sampled, or D3D12 drops the device.)
+   - **Frame time.** The GPU runs a frame while the game makes the next one
+     (two sets of command list, fence and upload memory), and vertex and index
+     buffers the game is not locking are converted once, whole, and kept
+     (checked once a frame by a sample of their bytes). A race frame's time in
+     the renderer went from about 26 ms to about 9 to 13, of which vertices
+     about 5 (the buffers the game rewrites every frame).
+   - With the indexed draws skipped the race still holds exactly 30: the frame
+     rate there is the game's own choice, not a limit of the renderer.*
+   Indexed
    draws from guest vertex and index buffers,
    locked buffers uploaded on unlock, depth, cull, alpha test, one 1280x720
    target with host MSAA in place of the three tiles (the tiling brackets are
