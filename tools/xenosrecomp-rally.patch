@@ -1,3 +1,24 @@
+diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
+--- a/XenosRecomp/shader_common.h
++++ b/XenosRecomp/shader_common.h
+@@ -30,6 +30,7 @@
+ #define g_SwappedTexcoords         vk::RawBufferLoad<uint>(g_PushConstants.SharedConstants + 260)
+ #define g_HalfPixelOffset          vk::RawBufferLoad<float2>(g_PushConstants.SharedConstants + 264)
+ #define g_AlphaThreshold           vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 272)
++#define g_PixelScale               vk::RawBufferLoad<float>(g_PushConstants.SharedConstants + 276)
+ 
+ [[vk::constant_id(0)]] const uint g_SpecConstants = 0;
+ 
+@@ -41,7 +42,8 @@
+     uint g_Booleans : packoffset(c16.x); \
+     uint g_SwappedTexcoords : packoffset(c16.y); \
+     float2 g_HalfPixelOffset : packoffset(c16.z); \
+-    float g_AlphaThreshold : packoffset(c17.x);
++    float g_AlphaThreshold : packoffset(c17.x); \
++    float g_PixelScale : packoffset(c17.y);
+ 
+ uint g_SpecConstants();
+ 
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
 index 698a418..cf60101 100644
 --- a/XenosRecomp/shader_recompiler.cpp
@@ -174,7 +195,19 @@ index 698a418..cf60101 100644
          }
  
      #ifdef UNLEASHED_RECOMP
-@@ -1479,6 +1582,9 @@
+@@ -1464,7 +1567,10 @@
+             print("\tfloat4 r{} = ", i);
+             if (isPixelShader && i == ((shader->fieldC >> 8) & 0xFF))
+             {
+-                out += "float4((iPos.xy - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0);\n";
++                // rally: g_PixelScale is game pixels per host pixel (1 unless the
++                // picture is drawn larger than the game's own size), so the
++                // shader gets the pixel position the game expects.
++                out += "float4((iPos.xy * g_PixelScale - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0);\n";
+             }
+         #ifdef UNLEASHED_RECOMP
+             else if (!isPixelShader && hasIndexCount && i == 0)
+@@ -1479,6 +1585,9 @@
          }
      }
  
@@ -184,7 +217,7 @@ index 698a418..cf60101 100644
      out += "\tint a0 = 0;\n";
      out += "\tint aL = 0;\n";
      out += "\tbool p0 = false;\n";
-@@ -1612,6 +1718,7 @@
+@@ -1612,6 +1721,7 @@
              uint32_t sequence = 0;
              bool shouldReturn = false;
              bool shouldCloseCurlyBracket = false;
@@ -192,7 +225,7 @@ index 698a418..cf60101 100644
  
              switch (cfInstr.opcode)
              {
-@@ -1630,7 +1737,30 @@
+@@ -1630,7 +1740,30 @@
                  address = cfInstr.condExec.address;
                  count = cfInstr.condExec.count;
                  sequence = cfInstr.condExec.sequence;
@@ -224,7 +257,7 @@ index 698a418..cf60101 100644
                  break;
  
              case ControlFlowOpcode::CondExecPred:
-@@ -1694,7 +1824,16 @@
+@@ -1694,7 +1827,16 @@
                      }
                      else
                      {
@@ -242,7 +275,7 @@ index 698a418..cf60101 100644
                          if (findResult != boolConstants.end())
                              println("if ((g_Booleans & {}) {}= 0)", findResult->second, cfInstr.condJmp.condition ^ simpleControlFlow ? "!" : "=");
                          else
-@@ -1796,6 +1935,14 @@
+@@ -1796,6 +1938,14 @@
              {
                  if (isPixelShader)
                  {
@@ -257,7 +290,7 @@ index 698a418..cf60101 100644
                      specConstantsMask |= SPEC_CONSTANT_ALPHA_TEST;
  
                      indent();
-@@ -1828,6 +1975,10 @@
+@@ -1828,6 +1978,10 @@
                  }
                  else
                  {
@@ -268,7 +301,7 @@ index 698a418..cf60101 100644
                  #ifdef UNLEASHED_RECOMP
                      if (!hasMtxProjection)
                  #endif
-@@ -1856,6 +2007,13 @@
+@@ -1856,6 +2010,13 @@
                  }
              }
  
@@ -282,7 +315,7 @@ index 698a418..cf60101 100644
              if (shouldCloseCurlyBracket)
              {
                  --indentation;
-@@ -1884,5 +2042,10 @@
+@@ -1884,5 +2045,10 @@
          out += "\toPos.xy += g_HalfPixelOffset * oPos.w;\n";
  #endif
  

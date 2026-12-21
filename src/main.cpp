@@ -168,6 +168,19 @@ class RallyApp : public rex::ReXApp {
     const uint64_t test_swap = test != nullptr ? std::strtoull(test, nullptr, 10) : 0;
     rl_plume::SetOverlayPreDraw([this, test_swap] {
       if (test_swap != 0 && ++overlay_swaps_ == test_swap) overlay_toggle_requests_.fetch_add(1);
+      // RL_TEST_SCALE=<swap>:<scale>: that internal resolution from that swap
+      // on, as the settings row would set it, for a check of a change mid-run.
+      static const std::pair<uint64_t, int> scale_test = [] {
+        const char* p = std::getenv("RL_TEST_SCALE");
+        unsigned long long at = 0;
+        int scale = 0;
+        if (p == nullptr || std::sscanf(p, "%llu:%d", &at, &scale) != 2) return std::pair<uint64_t, int>(0, 0);
+        return std::pair<uint64_t, int>(at, scale);
+      }();
+      static uint64_t scale_swaps = 0;
+      if (scale_test.first != 0 && ++scale_swaps == scale_test.first) {
+        rl_settings::PickInternalResolution(scale_test.second);
+      }
       // RL_TEST_SAVE_SETTINGS=<name>=<value>: a second later set that setting
       // and save, as the screen's "Save to config" would.
       if (test_swap != 0 && overlay_swaps_ == test_swap + 60) {

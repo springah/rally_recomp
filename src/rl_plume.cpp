@@ -203,6 +203,8 @@ bool TearFreePresent() {
 #ifdef _WIN32
 HWND g_window = nullptr;
 #endif
+uint32_t g_scale = 1;                  // the internal resolution (see HostViewport)
+std::atomic<int> g_scale_request{1};   // 0 = as many as fill the window's height
 
 bool g_frame_open = false;   // g_cmd is between begin() and end()
 bool g_in_tiling = false;    // between the game's BeginTiling and EndTiling
@@ -772,9 +774,34 @@ void NoteStencilWrites(std::vector<uint8_t>& values, uint32_t depth_control, uin
 
 // ---------------------------------------------------------------- bring-up
 
+// The internal resolution asked for: RL_PLUME_SCALE, else the setting; "the
+// window's" is the whole number nearest to the window's height over 720 lines.
+uint32_t WantedScale() {
+    static const int forced = [] {
+        const char* p = std::getenv("RL_PLUME_SCALE");
+        return p != nullptr ? std::atoi(p) : -1;
+    }();
+    int wanted = forced >= 0 ? forced : g_scale_request.load();
+    if (wanted <= 0) {
+        uint32_t lines = 0;
+        if (g_swapchain != nullptr) lines = g_swapchain->getHeight();
+#ifdef _WIN32
+        RECT client{};
+        if (lines == 0 && g_window != nullptr && GetClientRect(g_window, &client)) lines = uint32_t(client.bottom);
+#endif
+        wanted = lines == 0 ? 1 : int((lines + 360) / 720);
+    }
+    return uint32_t(std::clamp(wanted, 1, 6));
+}
+
 bool InitLocked() {
     if (g_init_attempted) return g_init_ok;
     g_init_attempted = true;
+
+    g_scale = WantedScale();
+    if (g_scale != 1) {
+        REXLOG_WARN("rl_plume: internal resolution {} times the game's ({}x{})", g_scale, 1280 * g_scale, 720 * g_scale);
+    }
 
 #ifdef _WIN32
     // RL_PLUME_BACKEND=vulkan: a test switch, to run the path a Steam Deck uses
@@ -970,9 +997,26 @@ void ArenaRewind() {
 // A texture the renderer draws into or copies into: a render target, or the
 // host side of a texture the game resolves into. Its layout is followed here so
 // that a barrier is recorded only when it changes.
+// The internal resolution: every picture the game draws into (its targets, the
+// pictures it resolves them to, the 8888 views of depth) is made this many
+// times the game's own size each way, and what is drawn into one is placed
+// with its coordinates multiplied the same. Everything else keeps the game's
+// sizes: a HostImage's width and height are the game's, the shaders' texel
+// sizes are the game's, and the texture coordinates are fractions anyway.
+// Fixed when the renderer starts ([Graphics] internal_resolution_scale); g_scale
+// is defined with the other globals above.
+plume::RenderViewport HostViewport(const plume::RenderViewport& v) {
+    const float s = float(g_scale);
+    return plume::RenderViewport(v.x * s, v.y * s, v.width * s, v.height * s, v.minDepth, v.maxDepth);
+}
+plume::RenderRect HostRect(const plume::RenderRect& r) {
+    const int32_t s = int32_t(g_scale);
+    return plume::RenderRect(r.left * s, r.top * s, r.right * s, r.bottom * s);
+}
+
 struct HostImage {
     std::unique_ptr<plume::RenderTexture> texture;
-    uint32_t width = 0, height = 0;
+    uint32_t width = 0, height = 0;   // the game's size; the texture is g_scale times that
     plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
     plume::RenderTextureLayout layout = plume::RenderTextureLayout::UNKNOWN;
     uint32_t slot = 0;    // its slot in the texture heap, for a resolved texture
@@ -1908,8 +1952,9 @@ HostImage* GetTarget(uint32_t place, uint32_t width, uint32_t height, uint32_t f
         SayOnce(fmt::format("a render target of {}x{}", width, height));
         return nullptr;
     }
-    image.texture = g_device->createTexture(depth ? plume::RenderTextureDesc::DepthTarget(width, height, host)
-                                                  : plume::RenderTextureDesc::ColorTarget(width, height, host));
+    const uint32_t host_w = width * g_scale, host_h = height * g_scale;
+    image.texture = g_device->createTexture(depth ? plume::RenderTextureDesc::DepthTarget(host_w, host_h, host)
+                                                  : plume::RenderTextureDesc::ColorTarget(host_w, host_h, host));
     if (image.texture == nullptr) return nullptr;
     image.width = width;
     image.height = height;
@@ -2144,7 +2189,8 @@ bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFo
 void BuildDepthView(DepthView& view, HostImage& depth) {
     HostImage& image = view.image;
     Transition(image, plume::RenderTextureLayout::COLOR_WRITE);
-    const plume::RenderViewport viewport(0.0f, 0.0f, float(image.width), float(image.height));
+    const plume::RenderViewport viewport =
+        HostViewport(plume::RenderViewport(0.0f, 0.0f, float(image.width), float(image.height)));
     const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     HostImage* ds = depth.stencil_source;
     bool ok = false;
@@ -2181,7 +2227,8 @@ uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t) {
             ReleaseTextureSlot(image.slot);
             image.slot = 0;
         }
-        auto texture = g_device->createTexture(plume::RenderTextureDesc::ColorTarget(depth.width, depth.height, format));
+        auto texture = g_device->createTexture(
+            plume::RenderTextureDesc::ColorTarget(depth.width * g_scale, depth.height * g_scale, format));
         if (texture == nullptr) return 0;
         image.slot = TakeTextureSlot();
         if (image.slot == 0) return 0;
@@ -3316,6 +3363,9 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     }
     const float alpha_ref = alpha_to_mask ? 0.5f : LoadBEFloat(device + dev::kAlphaRef);
     std::memcpy(&shared[17][0], &alpha_ref, sizeof(alpha_ref));
+    // Game pixels per host pixel, for the shaders that read the pixel position.
+    const float pixel_scale = 1.0f / float(g_scale);
+    std::memcpy(&shared[17][1], &pixel_scale, sizeof(pixel_scale));
     std::memcpy(cb_shared.cpu, shared, sizeof(shared));
 
     // After the textures: a resolved texture made readable is a barrier, and
@@ -3364,13 +3414,15 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     if (!g_rec.viewport_valid || g_rec.viewport.x != viewport.x || g_rec.viewport.y != viewport.y ||
         g_rec.viewport.width != viewport.width || g_rec.viewport.height != viewport.height ||
         g_rec.viewport.minDepth != viewport.minDepth || g_rec.viewport.maxDepth != viewport.maxDepth) {
-        g_cmd->setViewports(&viewport, 1);
+        const plume::RenderViewport host_viewport = HostViewport(viewport);
+        g_cmd->setViewports(&host_viewport, 1);
         g_rec.viewport = viewport;
         g_rec.viewport_valid = true;
     }
     if (!g_rec.scissor_valid || g_rec.scissor.left != scissor.left || g_rec.scissor.top != scissor.top ||
         g_rec.scissor.right != scissor.right || g_rec.scissor.bottom != scissor.bottom) {
-        g_cmd->setScissors(&scissor, 1);
+        const plume::RenderRect host_scissor = HostRect(scissor);
+        g_cmd->setScissors(&host_scissor, 1);
         g_rec.scissor = scissor;
         g_rec.scissor_valid = true;
     }
@@ -3401,8 +3453,8 @@ void ClearF(const PPCContext& ctx, const uint8_t* base) {
     const plume::RenderRect* rects = nullptr;
     if (!whole) {
         if (const uint8_t* p = rl_guest_mem::Resolve(base, ctx.r5.u32, 16)) {
-            rect = plume::RenderRect(int32_t(LoadBE32(p)), int32_t(LoadBE32(p + 4)), int32_t(LoadBE32(p + 8)),
-                                     int32_t(LoadBE32(p + 12)));
+            rect = HostRect(plume::RenderRect(int32_t(LoadBE32(p)), int32_t(LoadBE32(p + 4)),
+                                              int32_t(LoadBE32(p + 8)), int32_t(LoadBE32(p + 12))));
             rects = &rect;
         }
     }
@@ -3452,9 +3504,9 @@ void RecordPassDump(HostImage& image, uint32_t address) {
         return;
     }
     PassDump d;
-    d.width = image.width;
-    d.height = image.height;
-    d.row_texels = (image.width + 63u) & ~63u;   // rows of a multiple of 256 bytes
+    d.width = image.width * g_scale;
+    d.height = image.height * g_scale;
+    d.row_texels = (d.width + 63u) & ~63u;   // rows of a multiple of 256 bytes
     d.address = address;
     d.index = uint32_t(g_pass_dumps.size());
     d.format = image.format;
@@ -3552,8 +3604,8 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
             image.slot = 0;
         }
         auto texture = g_device->createTexture(
-            scaled ? plume::RenderTextureDesc::ColorTarget(dest.width, dest.height, host_format)
-                   : plume::RenderTextureDesc::Texture2D(dest.width, dest.height, 1, host_format));
+            scaled ? plume::RenderTextureDesc::ColorTarget(dest.width * g_scale, dest.height * g_scale, host_format)
+                   : plume::RenderTextureDesc::Texture2D(dest.width * g_scale, dest.height * g_scale, 1, host_format));
         if (texture == nullptr) return;
         image.slot = TakeTextureSlot();
         if (image.slot == 0) return;
@@ -3610,7 +3662,8 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
     if (x1 > x0 && y1 > y0 && scaled) {
         Transition(image, plume::RenderTextureLayout::COLOR_WRITE);
         const plume::RenderFramebuffer* fb = FramebufferFor(image.texture.get(), nullptr);
-        const plume::RenderViewport viewport(float(dx), float(dy), float(x1 - x0), float(y1 - y0));
+        const plume::RenderViewport viewport =
+            HostViewport(plume::RenderViewport(float(dx), float(dy), float(x1 - x0), float(y1 - y0)));
         const float uv_rect[4] = {float(x0) / float(source->width), float(y0) / float(source->height),
                                   float(x1 - x0) / float(source->width), float(y1 - y0) / float(source->height)};
         Blit(*source, fb, image.format, viewport, uv_rect, from_depth ? 1.0f : std::ldexp(1.0f, bias), false);
@@ -3618,10 +3671,11 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
     } else if (x1 > x0 && y1 > y0) {
         Transition(*source, plume::RenderTextureLayout::COPY_SOURCE);
         Transition(image, plume::RenderTextureLayout::COPY_DEST);
-        const plume::RenderBox box(x0, y0, x1, y1);
+        const int32_t k = int32_t(g_scale);
+        const plume::RenderBox box(x0 * k, y0 * k, x1 * k, y1 * k);
         g_cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(image.texture.get()),
-                                 plume::RenderTextureCopyLocation::Subresource(source->texture.get()), uint32_t(dx),
-                                 uint32_t(dy), 0, &box);
+                                 plume::RenderTextureCopyLocation::Subresource(source->texture.get()),
+                                 uint32_t(dx * k), uint32_t(dy * k), 0, &box);
         g_fb_dirty = true;
         source->fresh = false;
     }
@@ -4173,6 +4227,29 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     g_retired_fbs[g_slot].clear();
     g_retired_sets[g_slot].clear();
     g_retired[g_slot].clear();
+
+    // A new internal resolution takes effect here, between two frames: every
+    // picture the game draws into is let go and made again at the new size as
+    // the next frame asks for it. Nothing may still be running against them.
+    if (const uint32_t wanted = WantedScale(); wanted != g_scale) {
+        for (uint32_t i = 0; i < 2; ++i) {
+            if (g_fence_pending[i]) {
+                g_queue->waitForCommandFence(g_fences[i].get());
+                g_fence_pending[i] = false;
+            }
+        }
+        for (auto& [address, image] : g_resolved) ReleaseTextureSlot(image.slot);
+        for (auto& [key, view] : g_depth_views) ReleaseTextureSlot(view.image.slot);
+        g_framebuffers.clear();
+        g_depth_views.clear();
+        g_resolved.clear();
+        g_targets.clear();
+        g_bound_fb = nullptr;
+        g_fb_dirty = true;
+        g_rec = Recorded();
+        g_scale = wanted;
+        REXLOG_WARN("rl_plume: internal resolution {} times the game's ({}x{})", g_scale, 1280 * g_scale, 720 * g_scale);
+    }
     // Slots given back while this set's last frame was recorded: free now, and
     // pointed at the white texel until something takes them.
     for (uint32_t slot : g_freed_texture_slots[g_slot]) {
@@ -4254,6 +4331,9 @@ void SetOverlayPreDraw(std::function<void()> fn) {
 }
 
 void SetVsync(bool on) { g_vsync_request.store(on); }
+
+void SetInternalResolutionScale(int scale) { g_scale_request.store(scale); }
+int InternalResolutionScale() { return int(g_scale); }
 
 void SetHostWindow(void* native_handle) {
 #ifdef _WIN32

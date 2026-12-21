@@ -164,6 +164,10 @@ Switches for looking into the native renderer (environment variables):
   everything.
 - `RL_PLUME_LOG_CONVERTED=1` lists, in each report, the buffers whose vertices
   were converted at the draw instead of kept, and why.
+- `RL_PLUME_SCALE=2` draws at that internal resolution whatever `[Graphics]
+  internal_resolution_scale` says (0 = the window's), and
+  `RL_TEST_SCALE=<swap>:<scale>` picks that scale at that swap, as the settings
+  row would.
 - `RL_PLUME_REREAD=256x256` reads textures of that size from guest memory again
   every frame, whatever the change probe says, and `RL_PLUME_HALF_SHADOW=1`
   gives the 16_16 shadow target its old half-float form: for comparing.

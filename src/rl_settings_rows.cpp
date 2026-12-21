@@ -96,6 +96,16 @@ std::atomic<int> g_text_steps{0};
 std::optional<int> g_file_text_steps;   // what rally.ini holds (nullopt: no such key); written on the main thread
 std::atomic<bool> g_fonts_ready{false};
 
+// The internal resolution: 1 to 6 times the game's 720 lines, or 0 for the
+// window's. Not an SDK setting either; the renderer is told directly.
+std::atomic<int> g_scale_pick{1};
+std::optional<int> g_file_scale;   // what rally.ini holds (nullopt: no such key)
+
+std::string ScaleName(int scale) { return scale <= 0 ? std::string("window") : std::to_string(scale); }
+}  // namespace
+void PickInternalResolution(int scale);
+namespace {
+
 constexpr const char* kTextSizeNames[] = {"normal", "large", "larger"};
 
 int TextSizeFromName(std::string_view text) {
@@ -168,6 +178,31 @@ void DrawOverlayDisplayRows() {
   }
 
   if (rl_plume::Enabled()) {
+    static constexpr const char* kScales[] = {"1x  (720p, as on the console)", "2x  (1440p)", "3x  (2160p, 4K)",
+                                              "4x  (2880p)",                   "5x  (3600p)", "6x  (4320p)"};
+    static constexpr const char* kWindow = "Window size  (follows the window)";
+    const int scale = g_scale_pick.load();
+    row("Internal resolution",
+        "How sharply the game is drawn: 720 lines times a number, then scaled to the\n"
+        "window. Window size picks the number nearest to the window's own size and\n"
+        "follows the window when it is resized or goes fullscreen. Higher needs a\n"
+        "faster graphics card. Takes effect at once.");
+    const char* shown = scale <= 0 ? kWindow : kScales[std::clamp(scale, 1, 6) - 1];
+    if (ImGui::BeginCombo("##rl_scale", shown)) {
+      if (ImGui::Selectable(kWindow, scale <= 0)) PickInternalResolution(0);
+      if (scale <= 0) ImGui::SetItemDefaultFocus();
+      for (int n = 1; n <= 6; ++n) {
+        const bool selected = n == scale;
+        if (ImGui::Selectable(kScales[n - 1], selected)) PickInternalResolution(n);
+        if (selected) ImGui::SetItemDefaultFocus();
+      }
+      ImGui::EndCombo();
+    }
+    const int in_force = rl_plume::InternalResolutionScale();
+    ImGui::TextDisabled("drawn at %d x %d", 1280 * in_force, 720 * in_force);
+  }
+
+  if (rl_plume::Enabled()) {
     // Takes effect at once, so the settings can be compared while driving.
     const int display_hz = rl_frame_rate::DisplayRate();
     const std::string match = display_hz > 0 ? "Match the display (" + std::to_string(display_hz) + " Hz)"
@@ -214,6 +249,7 @@ void InstallOverlayRows() {
   rex::ui::SetSettingsOverlayResetHandler([] {
     g_text_steps.store(0);
     rl_frame_rate::Set("game");
+    PickInternalResolution(1);
   });
 }
 
@@ -225,6 +261,30 @@ void SetTextSizeFromIni(const std::string* text) {
   if (const char* v = std::getenv("RL_SETTINGS_TEXT_SIZE"); v != nullptr && *v != '\0') {
     g_text_steps.store(TextSizeFromName(v));   // this run only: g_file_text_steps is left as the file has it
   }
+}
+
+void PickInternalResolution(int scale) {
+  scale = std::clamp(scale, 0, 6);
+  g_scale_pick.store(scale);
+  rl_plume::SetInternalResolutionScale(scale);
+}
+
+bool SetInternalResolutionFromIni(const std::string* text) {
+  if (text == nullptr) return true;
+  std::string name = *text;
+  std::transform(name.begin(), name.end(), name.begin(),
+                 [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+  int scale = 0;
+  if (name != "window") {
+    char* end = nullptr;
+    const long n = std::strtol(name.c_str(), &end, 10);
+    if (name.empty() || end == nullptr || *end != '\0' || n < 1) return false;
+    scale = int(std::min<long>(n, 6));
+  }
+  g_file_scale = scale;
+  g_scale_pick.store(scale);
+  rl_plume::SetInternalResolutionScale(scale);
+  return true;
 }
 
 void SetOverlayFontsReady(bool ready) { g_fonts_ready.store(ready); }
@@ -254,8 +314,11 @@ ImFont* PickFontWithSteps(ImFont* const* fonts, const float* sizes, int count, f
   return fonts[index];
 }
 
+bool SaveScale(const std::filesystem::path& path, std::string* why);
+
 bool SaveWithRows(const std::filesystem::path& path, std::string* why) {
   if (!Save(path, why)) return false;
+  if (!SaveScale(path, why)) return false;
   // [Display] settings_text_size is not an SDK setting, so Save does not know it. Written
   // when the file already has the key, and added to a file that lacks it only when not
   // "normal" (a new file is not cluttered by a setting nobody touched).
@@ -267,6 +330,20 @@ bool SaveWithRows(const std::filesystem::path& path, std::string* why) {
     return false;
   }
   g_file_text_steps = now;
+  return true;
+}
+
+// [Graphics] internal_resolution_scale, by the same rule: written when the file
+// has the key, added only when it is not 1.
+bool SaveScale(const std::filesystem::path& path, std::string* why) {
+  const int now = g_scale_pick.load();
+  const bool changed = g_file_scale ? *g_file_scale != now : now != 1;
+  if (!changed) return true;
+  if (!SaveKey(path, "Graphics", "internal_resolution_scale", ScaleName(now))) {
+    if (why != nullptr) *why = "internal_resolution_scale could not be written";
+    return false;
+  }
+  g_file_scale = now;
   return true;
 }
 

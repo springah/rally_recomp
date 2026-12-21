@@ -29,6 +29,12 @@ void SetHostWindow(void* native_handle);
 // [Display] vsync: present without tearing. Takes effect when the swap chain is made.
 void SetVsync(bool on);
 
+// How many times the game's own size each way the picture is drawn at: 1 to 6,
+// or 0 for "the whole number nearest to the window's height over 720 lines".
+// Takes effect at the next frame. The second gives the scale in force.
+void SetInternalResolutionScale(int scale);
+int InternalResolutionScale();
+
 // Called for every hooked D3D entry point, before and after the game's own code.
 void Pre(size_t index, const PPCContext& ctx, const uint8_t* base);
 void Post(size_t index, const PPCContext& ctx, const uint8_t* base);

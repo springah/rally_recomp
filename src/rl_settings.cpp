@@ -165,6 +165,14 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# when the game starts.\n"
        << "startup_hint = true\n"
        << "\n"
+       << "[Graphics]\n"
+       << "# The game is drawn at 1280x720 times this, then scaled to the window:\n"
+       << "# 1 = 1280x720 (as on the console), 2 = 2560x1440, 3 = 3840x2160 (4K),\n"
+       << "# up to 6. Or `window`: the number nearest to the window's own size,\n"
+       << "# following the window when it is resized or goes fullscreen. The F4\n"
+       << "# settings change it at once.\n"
+       << "internal_resolution_scale = 1\n"
+       << "\n"
        << "[Storage]\n"
        << "cache_path = cache\n"
        << "# Leave empty to use the platform save folder.\n"
@@ -274,6 +282,12 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
   if (const std::string* text = ini_value("display.refresh_rate")) {
     if (!rl_frame_rate::Set(*text))
       NoteBadIniValue("display.refresh_rate", *text, "game, 60, display or a number from 61 to 480");
+  }
+
+  // [Graphics]
+  if (const std::string* text = ini_value("graphics.internal_resolution_scale");
+      !SetInternalResolutionFromIni(text)) {
+    NoteBadIniValue("graphics.internal_resolution_scale", *text, "a whole number from 1 to 6, or window");
   }
 
   // [Storage]

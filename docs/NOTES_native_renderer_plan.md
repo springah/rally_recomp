@@ -15,9 +15,10 @@ and says so.
   20209 `d3d9.lib`, validated five ways). The game's D3D device structure has
   XDK 20500's offsets, the same as Daytona's.
 - All 1,150 distinct shaders translate and compile with a patched XenosRecomp
-  (five fixes: the vertex point-size export, pixel shader bool constant
+  (six changes: the vertex point-size export, pixel shader bool constant
   addresses, exec blocks gated by a bool constant, the index bit of an
-  instruction's second constant, and `setp_inv`).
+  instruction's second constant, `setp_inv`, and the pixel position divided
+  by the internal resolution).
 - The native renderer (`--gpu_plugin=plume`, `src/rl_plume.cpp`) draws the
   boot screens, the title and the menus the same as the emulated renderer, and
   a race with its HUD that is close to the emulated one's, through plume on
@@ -201,8 +202,29 @@ Built so far, each taken from daytona_recomp:
 
 Still to come, in Daytona's order: the settings rows and labels of its own
 (most name game hooks Rally does not have), the achievements list and
-notice, the start-up hint, internal resolution, aspect ratio, the updater and
-the set-up window.
+notice, the start-up hint, aspect ratio, the updater and the set-up window.
+
+**Internal resolution: built** (2026-12-22). `[Graphics]
+internal_resolution_scale` in `rally.ini`, Daytona's key: 1 to 6 times the
+game's 1280x720, or `window`; a row on the F4 screen; it takes effect at the
+next frame. How: every picture the game draws into (its render targets, the
+pictures it resolves them to, the 8888 views of depth) is made that many times
+the game's size each way, and what goes into one (viewports, scissors, clear
+rectangles, resolve rectangles) is placed with its coordinates multiplied the
+same. Everything else keeps the game's sizes: the shaders' texel sizes and the
+half-pixel offset are the game's, and texture coordinates are fractions. The
+five pixel shaders that read the pixel position get it divided back (a sixth
+change to the translator: `g_PixelScale` in the shared constants), so the
+shader file has to be rebuilt. A change of the setting lets every such picture
+go between two frames and the next frame makes them again. Checked: title,
+menus and a race at 2 and 3 on D3D12 and at 2 on Vulkan, a change from 1 to 3
+in the middle of a race, and the row with its save. Edges that are jagged at 1
+are clean at 2 and 3, which stands in for the multisampling the renderer does
+not do. Different from Daytona: `window` picks the whole number nearest to the
+window's height over 720 lines (2 for a 1080-line window, 1 for a Steam
+Deck's 800), not the window's exact size. Not judged: the cost on a slower
+graphics card, the shadow map and the blur chain being larger too (they are
+scaled with everything else), point sprites.
 
 **The settings screen, tidied as Daytona's** (`src/rl_settings_rows.cpp`,
 2026-12-22): the same settings hidden or moved under "Show advanced settings",
@@ -448,7 +470,8 @@ Each step is checked against the emulated renderer before the next starts.
    supersampled frame would double the pixel positions the game's shaders
    read), but the depth and stencil target is read back through an 8888 view
    drawn with a stencil test, which needs a plan for a multisampled depth
-   target first. The internal resolution setting will cover most of it.*
+   target first. The internal resolution setting (built since, see the
+   features section) covers most of it.*
    Indexed
    draws from guest vertex and index buffers,
    locked buffers uploaded on unlock, depth, cull, alpha test, one 1280x720

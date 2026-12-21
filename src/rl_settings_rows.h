@@ -29,6 +29,13 @@ void SetTextSizeFromIni(const std::string* text);
 // because nothing would change.
 void SetOverlayFontsReady(bool ready);
 
+// [Graphics] internal_resolution_scale from rally.ini (nullptr: the key is not
+// there): a number from 1, or "window". False when the text is neither.
+bool SetInternalResolutionFromIni(const std::string* text);
+
+// What the Internal resolution row does: 1 to 6, or 0 for the window's.
+void PickInternalResolution(int scale);
+
 // The overlay font for the settings screen: the ladder font for the window's
 // height (the rule PickOverlayFont in main.cpp already has), then the player's
 // "Settings text size" steps up from there, never past the largest size at which
