@@ -20,7 +20,7 @@
 //     the 8888 view of resolved depth that its final composite reads;
 //   - the GPU runs a frame while the game makes the next one, and vertex and
 //     index buffers the game is not rewriting are converted once and kept.
-// Not here yet: multisampling, scissor, mip levels, cube textures,
+// Not here yet: multisampling, mip levels,
 // queries, depth-only passes, a frame size other than the console's.
 //
 // The way plume is driven (which objects come from the queue, the semaphores a
@@ -43,6 +43,7 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <bit>
 #include <chrono>
 #include <cmath>
 #include <cstdlib>
@@ -102,6 +103,7 @@ uint32_t LoadBE32(const uint8_t* p) {
     return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
 }
 uint16_t LoadBE16(const uint8_t* p) { return uint16_t((uint16_t(p[0]) << 8) | p[1]); }
+uint64_t LoadBE64(const uint8_t* p) { return (uint64_t(LoadBE32(p)) << 32) | LoadBE32(p + 4); }
 float LoadBEFloat(const uint8_t* p) {
     const uint32_t v = LoadBE32(p);
     float f;
@@ -155,7 +157,11 @@ std::unique_ptr<plume::RenderCommandList> g_cmds[2];
 plume::RenderCommandList* g_cmd = nullptr;                // the frame being recorded
 std::unique_ptr<plume::RenderCommandFence> g_fences[2];
 bool g_fence_pending[2] = {false, false};                 // submitted and not yet waited for
-std::unique_ptr<plume::RenderCommandList> g_upload_cmd;   // texture uploads, run at once
+std::unique_ptr<plume::RenderCommandList> g_upload_cmd;   // start-up work, run at once
+// Texture uploads of the frame being recorded: one list for each frame set,
+// run just before that frame's own list.
+std::unique_ptr<plume::RenderCommandList> g_upload_cmds[2];
+bool g_upload_open[2] = {false, false};
 std::unique_ptr<plume::RenderCommandFence> g_upload_fence;
 std::unique_ptr<plume::RenderCommandSemaphore> g_acquire_sem;
 std::unique_ptr<plume::RenderCommandSemaphore> g_render_sem;
@@ -172,6 +178,7 @@ bool g_in_tiling = false;    // between the game's BeginTiling and EndTiling
 uint32_t g_tiling_w = 0, g_tiling_h = 0;   // the frame the bracket's tiles cover
 // Textures replaced while a frame that may still use them is being recorded.
 std::vector<std::unique_ptr<plume::RenderTexture>> g_retired[2];
+std::vector<std::unique_ptr<plume::RenderBuffer>> g_retired_buffers[2];
 std::vector<std::unique_ptr<plume::RenderDescriptorSet>> g_retired_sets[2];
 std::vector<std::unique_ptr<plume::RenderFramebuffer>> g_retired_fbs[2];
 
@@ -630,9 +637,22 @@ plume::RenderBlendDesc BlendDescFromControl(uint32_t bc, uint8_t write_mask) {
     d.srcBlend = ToRenderBlend(csrc);
     d.blendOp = ToRenderBlendOp(cop);
     d.dstBlend = ToRenderBlend(cdst);
-    d.srcBlendAlpha = ToRenderBlend(asrc);
+    // For the alpha channel a colour factor is the same thing as its alpha
+    // factor, and D3D12 takes only the alpha ones there (it refuses the
+    // pipeline otherwise; the game does ask for "destination colour").
+    auto alpha_factor = [](plume::RenderBlend f) {
+        using B = plume::RenderBlend;
+        switch (f) {
+            case B::SRC_COLOR: return B::SRC_ALPHA;
+            case B::INV_SRC_COLOR: return B::INV_SRC_ALPHA;
+            case B::DEST_COLOR: return B::DEST_ALPHA;
+            case B::INV_DEST_COLOR: return B::INV_DEST_ALPHA;
+            default: return f;
+        }
+    };
+    d.srcBlendAlpha = alpha_factor(ToRenderBlend(asrc));
     d.blendOpAlpha = ToRenderBlendOp(aop);
-    d.dstBlendAlpha = ToRenderBlend(adst);
+    d.dstBlendAlpha = alpha_factor(ToRenderBlend(adst));
     d.blendEnabled = !(csrc == 1 && cop == 0 && cdst == 0 && asrc == 1 && aop == 0 && adst == 0);
     d.renderTargetWriteMask = write_mask;
     return d;
@@ -765,8 +785,10 @@ bool InitLocked() {
     }
     g_cmd = g_cmds[g_slot].get();
     g_upload_cmd = g_queue != nullptr ? g_queue->createCommandList() : nullptr;
+    for (auto& list : g_upload_cmds) list = g_queue != nullptr ? g_queue->createCommandList() : nullptr;
     g_upload_fence = g_device->createCommandFence();
     if (g_queue == nullptr || g_cmds[0] == nullptr || g_cmds[1] == nullptr || g_upload_cmd == nullptr ||
+        g_upload_cmds[0] == nullptr || g_upload_cmds[1] == nullptr ||
         g_fences[0] == nullptr || g_fences[1] == nullptr ||
         g_upload_fence == nullptr) {
         REXLOG_WARN("rl_plume: frame set-up failed");
@@ -792,8 +814,14 @@ void RebuildBackbufferTargets() {
 bool EnsureSwapchain() {
     if (g_swapchain != nullptr) {
         if (!g_swapchain->needsResize()) return true;
-        // Nothing is still executing against the old images: every frame waits
-        // for its fence before the present.
+        // Nothing may still be running against the old images: wait for the
+        // frames in flight first.
+        for (uint32_t i = 0; i < 2; ++i) {
+            if (g_fence_pending[i]) {
+                g_queue->waitForCommandFence(g_fences[i].get());
+                g_fence_pending[i] = false;
+            }
+        }
         g_backbuffer_fbs.clear();
         g_swapchain->resize();
         RebuildBackbufferTargets();
@@ -1088,7 +1116,9 @@ bool DescribeSource(const DecodedTexture& t, TextureSource& s) {
         default: return false;
     }
     s.host_block_bytes = s.block == 4 ? s.block_bytes : 4;
-    s.src_blocks = (std::max(t.pitch * 32u, t.width) + s.block - 1) / s.block;
+    // A row of the source is the fetch constant's pitch, in blocks, rounded up
+    // to a whole 32-block tile, in a texture that is not tiled as well.
+    s.src_blocks = ((std::max(t.pitch * 32u, t.width) + s.block - 1) / s.block + 31u) & ~31u;
     s.dst_blocks = (t.width + s.block - 1) / s.block;
     s.rows = (t.height + s.block - 1) / s.block;
     s.bytes = t.tiled ? TiledSourceBytes(s.src_blocks, s.rows, s.src_blocks, s.block_log2)
@@ -1143,13 +1173,19 @@ uint64_t Probe(const uint8_t* src, uint32_t bytes) {
 
 struct CachedTexture {
     std::unique_ptr<plume::RenderTexture> texture;
+    std::unique_ptr<plume::RenderTextureView> view;   // a cube's view as a cube
     uint32_t slot = 0;
     uint64_t probe = 0;
+    uint64_t bytes = 0;
     uint64_t seen_frame = UINT64_MAX;
     bool unusable = false;
 };
+uint64_t g_texture_bytes = 0;   // of the 2D textures read from guest memory
 std::unordered_map<uint64_t, CachedTexture> g_texture_cache;      // 2D, by fetch constant
 std::unordered_map<uint64_t, CachedTexture> g_texture3d_cache;    // 3D, by fetch constant
+std::unordered_map<uint64_t, CachedTexture> g_cube_cache;         // cube, by fetch constant
+std::unique_ptr<plume::RenderTextureView> g_default_cube_view;
+uint32_t g_next_cube_slot = 1;
 std::unordered_map<uint32_t, HostImage> g_resolved;               // by physical address
 // A resolved depth buffer seen through a texture that views its memory as 8888
 // (see DepthBytesView), by address and component order.
@@ -1162,15 +1198,38 @@ std::map<std::pair<uint32_t, uint32_t>, DepthView> g_depth_views;
 uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t);
 std::unique_ptr<plume::RenderTexture> g_default_2d, g_default_3d, g_default_cube;
 uint32_t g_next_texture_slot = 1, g_next_texture3d_slot = 1;      // slot 0 of each heap is the default
+// Slots of the 2D heap given back: usable again once the frames that may still
+// read them have run (the same wait as the retired textures).
+std::vector<uint32_t> g_free_texture_slots;
+std::vector<uint32_t> g_freed_texture_slots[2];
+
+// A slot of the 2D heap; 0 when there is none left.
+uint32_t TakeTextureSlot() {
+    if (!g_free_texture_slots.empty()) {
+        const uint32_t slot = g_free_texture_slots.back();
+        g_free_texture_slots.pop_back();
+        return slot;
+    }
+    if (g_next_texture_slot >= kTextureHeapSize) {
+        SayOnce("more textures than the heap holds");
+        return 0;
+    }
+    return g_next_texture_slot++;
+}
+
+void ReleaseTextureSlot(uint32_t slot) {
+    if (slot != 0) g_freed_texture_slots[g_slot].push_back(slot);
+}
 std::vector<std::unique_ptr<plume::RenderSampler>> g_samplers;    // by heap slot
 std::unordered_map<uint32_t, uint32_t> g_sampler_slot;
 uint64_t g_texture_uploads = 0;
 
-// Copy rows of texels (or blocks) into a texture, now. `depth` slices follow
-// one another in `data`.
+// Copy rows of texels (or blocks) into a texture. `depth` slices follow one
+// another in `data`. The copy is recorded in the frame set's upload list, which
+// runs before the frame's own list: nothing waits for the GPU here.
 bool UploadTexture(plume::RenderTexture* texture, plume::RenderFormat format, uint32_t width, uint32_t height,
                    uint32_t depth, const uint8_t* data, uint32_t row_bytes, uint32_t rows, uint32_t texels_per_row_byte_num,
-                   uint32_t texels_per_row_byte_den) {
+                   uint32_t texels_per_row_byte_den, uint32_t array_index = 0) {
     // Rows in the staging buffer are padded to the 256 bytes D3D12 asks for.
     const uint32_t padded = (row_bytes + 255u) & ~255u;
     auto staging = g_device->createBuffer(plume::RenderBufferDesc::UploadBuffer(uint64_t(padded) * rows * depth));
@@ -1183,19 +1242,20 @@ bool UploadTexture(plume::RenderTexture* texture, plume::RenderFormat format, ui
     staging->unmap();
     const uint32_t footprint_texels = padded * texels_per_row_byte_num / texels_per_row_byte_den;
 
-    g_upload_cmd->begin();
+    plume::RenderCommandList* list = g_upload_cmds[g_slot].get();
+    if (!g_upload_open[g_slot]) {
+        list->begin();
+        g_upload_open[g_slot] = true;
+    }
     const plume::RenderTextureBarrier to_dst(texture, plume::RenderTextureLayout::COPY_DEST);
-    g_upload_cmd->barriers(plume::RenderBarrierStage::COPY, nullptr, 0, &to_dst, 1);
-    g_upload_cmd->copyTextureRegion(
-        plume::RenderTextureCopyLocation::Subresource(texture),
+    list->barriers(plume::RenderBarrierStage::COPY, nullptr, 0, &to_dst, 1);
+    list->copyTextureRegion(
+        plume::RenderTextureCopyLocation::Subresource(texture, 0, array_index),
         plume::RenderTextureCopyLocation::PlacedFootprint(staging.get(), format, width, height, depth,
                                                           footprint_texels));
     const plume::RenderTextureBarrier to_read(texture, plume::RenderTextureLayout::SHADER_READ);
-    g_upload_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_read, 1);
-    g_upload_cmd->end();
-    const plume::RenderCommandList* lists[] = {g_upload_cmd.get()};
-    g_queue->executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, g_upload_fence.get());
-    g_queue->waitForCommandFence(g_upload_fence.get());
+    list->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_read, 1);
+    g_retired_buffers[g_slot].push_back(std::move(staging));   // until that frame has run
     ++g_texture_uploads;
     return true;
 }
@@ -1212,7 +1272,8 @@ uint64_t TextureKey(const DecodedTexture& t) {
 // sample of its bytes has changed since the frame before.
 uint32_t EnsureTexture2D(const DecodedTexture& t, const uint8_t* base) {
     auto resolved = g_resolved.find(t.base_address);
-    if (resolved != g_resolved.end() && resolved->second.width == t.width && resolved->second.height == t.height) {
+    if (resolved != g_resolved.end() && resolved->second.texture != nullptr && resolved->second.width == t.width &&
+        resolved->second.height == t.height) {
         if (resolved->second.format == plume::RenderFormat::R32_FLOAT && t.format == 6) {
             return DepthBytesView(resolved->second, t);
         }
@@ -1235,16 +1296,12 @@ uint32_t EnsureTexture2D(const DecodedTexture& t, const uint8_t* base) {
     if (entry.texture != nullptr && probe == entry.probe) return entry.slot;
 
     if (entry.texture == nullptr) {
-        if (g_next_texture_slot >= kTextureHeapSize) {
-            SayOnce("more textures than the heap holds");
-            entry.unusable = true;
-            return entry.slot;
-        }
         entry.texture = g_device->createTexture(plume::RenderTextureDesc::Texture2D(t.width, t.height, 1, s.format));
         if (entry.texture == nullptr) {
             entry.unusable = true;
             return entry.slot;
         }
+        g_texture_bytes += entry.bytes = uint64_t(s.dst_blocks) * s.host_block_bytes * s.rows;
     }
     std::vector<uint8_t> data;
     ReadTexture(t, s, src, data);
@@ -1272,7 +1329,8 @@ uint32_t EnsureTexture2D(const DecodedTexture& t, const uint8_t* base) {
     }
     entry.probe = probe;
     if (entry.slot == 0) {
-        entry.slot = g_next_texture_slot++;
+        entry.slot = TakeTextureSlot();
+        if (entry.slot == 0) return 0;   // tried again at the next frame
         g_texture_set->setTexture(entry.slot, entry.texture.get(), plume::RenderTextureLayout::SHADER_READ);
         if (entry.slot <= 24) {
             REXLOG_WARN("rl_plume: texture {:08X} {}x{} format {} {} in heap slot {}", t.base_address, t.width, t.height,
@@ -1339,6 +1397,45 @@ uint32_t EnsureTexture3D(const DecodedTexture& t, const uint8_t* base) {
         REXLOG_WARN("rl_plume: volume texture {:08X} {}x{}x{} {} in heap slot {}", t.base_address, t.width, t.height,
                     t.depth, t.tiled ? "tiled" : "linear", entry.slot);
     }
+    return entry.slot;
+}
+
+// The same for a cube texture (base level; read once). Its six faces lie one
+// after another in guest memory, +X, -X, +Y, -Y, +Z, -Z, which is the host's
+// order too; each is laid out like a 2D texture of the face's size and starts
+// on a 4 KB boundary. (From the SDK's texture layout code.)
+uint32_t EnsureTextureCube(const DecodedTexture& t, const uint8_t* base) {
+    CachedTexture& entry = g_cube_cache[TextureKey(t)];
+    if (entry.unusable || entry.texture != nullptr) return entry.slot;
+    TextureSource s;
+    if (!DescribeSource(t, s) || t.width != t.height || t.width > 4096 || g_next_cube_slot >= kTextureHeapSize) {
+        SayOnce(fmt::format("cube texture format {} ({}x{})", t.format, t.width, t.height));
+        entry.unusable = true;
+        return entry.slot;
+    }
+    const uint32_t face_stride = (s.src_blocks * s.block_bytes * ((s.rows + 31u) & ~31u) + 4095u) & ~4095u;
+    const uint8_t* src = PhysicalMemory(base, t.base_address, face_stride * 6);
+    if (src == nullptr) return entry.slot;   // its memory may not be there yet
+    entry.unusable = true;
+    auto texture = g_device->createTexture(plume::RenderTextureDesc::Texture(
+        plume::RenderTextureDimension::TEXTURE_2D, t.width, t.height, 1, 1, 6, s.format, plume::RenderTextureFlag::CUBE));
+    if (texture == nullptr) return entry.slot;
+    std::vector<uint8_t> data;
+    for (uint32_t face = 0; face < 6; ++face) {
+        ReadTexture(t, s, src + size_t(face) * face_stride, data);
+        if (!UploadTexture(texture.get(), s.format, t.width, t.height, 1, data.data(), s.dst_blocks * s.host_block_bytes,
+                           s.rows, s.block, s.host_block_bytes, face)) {
+            return entry.slot;
+        }
+    }
+    entry.view = texture->createTextureView(plume::RenderTextureViewDesc::TextureCube(s.format));
+    if (entry.view == nullptr) return entry.slot;
+    entry.texture = std::move(texture);
+    entry.unusable = false;
+    entry.slot = g_next_cube_slot++;
+    g_cube_set->setTexture(entry.slot, entry.texture.get(), plume::RenderTextureLayout::SHADER_READ, entry.view.get());
+    REXLOG_WARN("rl_plume: cube texture {:08X} {}x{} format {} {} in heap slot {}", t.base_address, t.width, t.height,
+                t.format, t.tiled ? "tiled" : "linear", entry.slot);
     return entry.slot;
 }
 
@@ -1448,7 +1545,9 @@ bool EnsureResources() {
     }
     g_texture_set->setTexture(0, g_default_2d.get(), plume::RenderTextureLayout::SHADER_READ);
     g_texture3d_set->setTexture(0, g_default_3d.get(), plume::RenderTextureLayout::SHADER_READ);
-    g_cube_set->setTexture(0, g_default_cube.get(), plume::RenderTextureLayout::SHADER_READ);
+    g_default_cube_view = g_default_cube->createTextureView(plume::RenderTextureViewDesc::TextureCube(rgba));
+    if (g_default_cube_view == nullptr) return false;
+    g_cube_set->setTexture(0, g_default_cube.get(), plume::RenderTextureLayout::SHADER_READ, g_default_cube_view.get());
     auto sampler = g_device->createSampler(plume::RenderSamplerDesc());
     if (sampler == nullptr) return false;
     g_sampler_set->setSampler(0, sampler.get());
@@ -1497,6 +1596,8 @@ plume::RenderFormat HostColorFormat(uint32_t surface_format) {
     using F = plume::RenderFormat;
     switch (surface_format) {
         case 0: case 1: return F::B8G8R8A8_UNORM;   // 8888, and 8888 with gamma (not converted)
+        case 2: case 10: return F::R16G16B16A16_UNORM;   // 2_10_10_10: held with more bits than it has
+        case 3: case 12: return F::R16G16B16A16_FLOAT;   // 2_10_10_10 float
         case 4: case 6: return F::R16G16_FLOAT;     // 16_16 (see below), 16_16 float
         case 5: case 7: return F::R16G16B16A16_FLOAT;
         case 14: return F::R32_FLOAT;
@@ -1783,14 +1884,18 @@ uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t) {
     HostImage& image = view.image;
     const plume::RenderFormat format = plume::RenderFormat::R8G8B8A8_UNORM;
     if (image.texture == nullptr || image.width != depth.width || image.height != depth.height) {
-        if (image.texture == nullptr) {
-            if (g_next_texture_slot >= kTextureHeapSize) return 0;
-            image.slot = g_next_texture_slot++;
-        } else {
+        // A new picture gets a new slot: draws already recorded, or in the
+        // frame still running, read the old one through the old slot.
+        if (image.texture != nullptr) {
             Retire(image);
+            ReleaseTextureSlot(image.slot);
+            image.slot = 0;
         }
-        image.texture = g_device->createTexture(plume::RenderTextureDesc::ColorTarget(depth.width, depth.height, format));
-        if (image.texture == nullptr) return 0;
+        auto texture = g_device->createTexture(plume::RenderTextureDesc::ColorTarget(depth.width, depth.height, format));
+        if (texture == nullptr) return 0;
+        image.slot = TakeTextureSlot();
+        if (image.slot == 0) return 0;
+        image.texture = std::move(texture);
         image.width = depth.width;
         image.height = depth.height;
         image.format = format;
@@ -1902,6 +2007,20 @@ const VertexLayout& GetLayout(const FileEntry& vs, const Decl& decl) {
     out.vs_spec = packed ? kSpecR11G11B10Normal : 0u;
     for (uint32_t s = 0; s < out.streams.size(); ++s) out.slots.emplace_back(s, out.host_strides[s]);
     out.ok = !out.streams.empty();
+    // RL_PLUME_LOG_LAYOUTS=1: say how each vertex shader is fed.
+    static const bool log_layouts = std::getenv("RL_PLUME_LOG_LAYOUTS") != nullptr;
+    if (log_layouts) {
+        std::string text;
+        for (size_t i = 0; i < out.plan.size(); ++i) {
+            const ElementPlan& e = out.plan[i];
+            const FileElement& fe = g_file_elements[vs.first_element + i];
+            text += fmt::format(" [{}{} stream {} +{} type {:08X} {} shader order {:03X}]", SemanticName(fe.usage),
+                                fe.usage_index, out.streams[e.slot], e.src_offset, e.type,
+                                e.kind == kFeedCopy ? "as it is" : e.kind == kFeedFloats ? "to floats" : "to float bits",
+                                fe.swizzle);
+        }
+        REXLOG_WARN("rl_plume: layout vs {:016x} spec {}:{}", vs.hash, out.vs_spec, text);
+    }
     return out;
 }
 
@@ -1960,7 +2079,17 @@ plume::RenderPipeline* GetPipeline(const PipelineKey& key, const FileEntry& vs, 
     }
     out.pipeline = g_device->createGraphicsPipeline(desc);
     if (out.pipeline == nullptr) {
-        REXLOG_WARN("rl_plume: pipeline for {:016x} + {:016x} could not be made", vs.hash, ps.hash);
+        std::string inputs;
+        for (size_t i = 0; i < layout.elements.size(); ++i) {
+            const auto& e = layout.elements[i];
+            inputs += fmt::format(" [{}{} format {} slot {} +{} from type {:08X}]", e.semanticName, e.semanticIndex,
+                                  static_cast<uint32_t>(e.format), e.slotIndex, e.alignedByteOffset, layout.plan[i].type);
+        }
+        REXLOG_WARN("rl_plume: pipeline for {:016x} + {:016x} could not be made: specs {}/{}, target format {}, depth {}, "
+                    "blend {:08X}, cull {}, inputs:{}",
+                    vs.hash, ps.hash, key.vs_spec, key.ps_spec, key.color_format,
+                    key.has_depth != 0 ? fmt::format("{:08X} stencil {:06X}", key.depth, key.stencil) : std::string("none"),
+                    key.blend, key.cull, inputs);
     } else if (g_pipelines.size() <= 24) {
         REXLOG_WARN("rl_plume: pipeline {}: vs {:016x} ps {:016x}, {} inputs in {} streams, blend {:08X}, depth {}",
                     g_pipelines.size(), vs.hash, ps.hash, layout.elements.size(), layout.streams.size(), key.blend,
@@ -2015,6 +2144,20 @@ void TakeDirectRuns(const uint8_t* base) {
         }
     }
     g_direct_pending.clear();
+}
+
+// The game's library sends the device structure's constants to the GPU in
+// blocks of four registers, one bit of a 64-bit word per block (the first
+// block is the top bit), when a draw finds the bit set. A block sent that way
+// replaces whatever the game wrote there directly before it, also when the
+// values in the device structure have not changed.
+void DeviceConstantsSent(uint32_t stage, uint64_t blocks) {
+    if (g_direct_live[stage] == 0) return;
+    while (blocks != 0) {
+        const uint32_t block = static_cast<uint32_t>(std::countl_zero(blocks));
+        blocks &= ~(uint64_t(1) << (63 - block));
+        ForgetDirect(stage, 4 * block, 4);
+    }
 }
 
 // The 256 float constants of a stage, in host order, as a constant buffer of
@@ -2178,10 +2321,11 @@ bool RewrittenLately(uint32_t phys, uint32_t size) {
     return false;
 }
 
-std::vector<std::unique_ptr<plume::RenderBuffer>> g_retired_buffers[2];
 
 struct KeptBuffer {
     std::unique_ptr<plume::RenderBuffer> buffer;
+    uint64_t bytes = 0;
+    uint64_t used_frame = 0;
     uint64_t probe = 0;
     uint64_t checked_frame = UINT64_MAX;
     uint64_t changed_frame = 0;
@@ -2208,7 +2352,7 @@ plume::RenderBuffer* GetCachedStream(const uint8_t* data, uint32_t address, uint
         kept.checked_frame = g_swaps;
         const uint64_t probe = Probe(data, size);
         if (kept.buffer != nullptr && probe != kept.probe) {
-            g_kept_bytes -= uint64_t(vertices) * layout.host_strides[slot];
+            g_kept_bytes -= kept.bytes;
             g_retired_buffers[g_slot].push_back(std::move(kept.buffer));
             kept.changes = true;
             kept.changed_frame = g_swaps;
@@ -2229,8 +2373,10 @@ plume::RenderBuffer* GetCachedStream(const uint8_t* data, uint32_t address, uint
         ConvertVertices(data + phase, stride, 0, vertices, layout, slot, out);
         kept.buffer->unmap();
         kept.changes = false;
+        kept.bytes = bytes;
         g_kept_bytes += bytes;
     }
+    kept.used_frame = g_swaps;
     return kept.buffer.get();
 }
 
@@ -2241,6 +2387,7 @@ plume::RenderBuffer* GetCachedIndices(const uint8_t* base, uint32_t address, uin
     const uint64_t words[2] = {(uint64_t(address) << 32) | size, index32 ? 1u : 0u};
     KeptBuffer& kept = g_kept_indices[Fnv(words, sizeof(words))];
     if (kept.changes && g_swaps - kept.changed_frame < 4 * kRewrittenFrames) return nullptr;
+    kept.used_frame = g_swaps;
     if (kept.buffer != nullptr && kept.checked_frame == g_swaps) return kept.buffer.get();
     const uint8_t* data = rl_guest_mem::Resolve(base, address, size);
     if (data == nullptr) return nullptr;
@@ -2274,9 +2421,49 @@ plume::RenderBuffer* GetCachedIndices(const uint8_t* base, uint32_t address, uin
         }
         kept.buffer->unmap();
         kept.changes = false;
+        kept.bytes = size;
         g_kept_bytes += size;
     }
     return kept.buffer.get();
+}
+
+// Textures read from guest memory that nothing has sampled for a while are
+// let go, and their heap slots with them: the game loads and frees textures as
+// it moves between screens and stages, and each address, size and format is an
+// entry of its own.
+void SweepTextures() {
+    constexpr uint64_t kUnusedFrames = 900;
+    for (auto it = g_texture_cache.begin(); it != g_texture_cache.end();) {
+        CachedTexture& entry = it->second;
+        if (entry.texture != nullptr && entry.seen_frame != UINT64_MAX && g_swaps - entry.seen_frame > kUnusedFrames) {
+            g_texture_bytes -= entry.bytes;
+            g_retired[g_slot].push_back(std::move(entry.texture));
+            ReleaseTextureSlot(entry.slot);
+            it = g_texture_cache.erase(it);
+        } else {
+            ++it;
+        }
+    }
+}
+
+// Kept buffers nothing has drawn from for a while are let go: the game frees
+// and reallocates its buffers (a new stage, a new car), and each address, size
+// and layout is an entry of its own.
+void SweepKeptBuffers() {
+    constexpr uint64_t kUnusedFrames = 600;
+    for (auto* map : {&g_kept_streams, &g_kept_indices}) {
+        for (auto it = map->begin(); it != map->end();) {
+            if (g_swaps - it->second.used_frame > kUnusedFrames) {
+                if (it->second.buffer != nullptr) {
+                    g_kept_bytes -= it->second.bytes;
+                    g_retired_buffers[g_slot].push_back(std::move(it->second.buffer));
+                }
+                it = map->erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
 }
 
 // What a draw call asks for, whichever of the three functions it came through.
@@ -2457,7 +2644,7 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         const uint32_t index_bytes = index32 ? 4u : 2u;
         const plume::RenderFormat index_format = index32 ? plume::RenderFormat::R32_UINT : plume::RenderFormat::R16_UINT;
         const uint32_t address = LoadBE32(object + 0x18), size = LoadBE32(object + 0x1C);
-        if (uint64_t(call.start_index + call.index_count) * index_bytes > size) return kNoMemory;
+        if ((uint64_t(call.start_index) + call.index_count) * index_bytes > size) return kNoMemory;
         plume::RenderBuffer* kept_indices = all_kept ? GetCachedIndices(base, address, size, index32) : nullptr;
         if (kept_indices != nullptr) {
             index_view = plume::RenderIndexBufferView(kept_indices->at(0), size, index_format);
@@ -2518,6 +2705,13 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
                                                         (vertices - skip) * layout.host_strides[slot]);
         }
         host_first_vertex = call.first_vertex;
+        if (!call.indexed) {
+            for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
+                if ((uint64_t(call.first_vertex) + call.vertex_count) * sources[slot].stride > sources[slot].size) {
+                    return kNoMemory;
+                }
+            }
+        }
     } else {
         if (vertex_count == 0 || vertex_count > (1u << 22)) return kVertexLayout;
         host_count = primitive == 8    ? (vertex_count / 3) * 6
@@ -2529,7 +2723,7 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
             const StreamSource& src = sources[slot];
             const uint32_t host_stride = layout.host_strides[slot];
-            if (uint64_t(first_vertex + vertex_count) * src.stride > src.size) {
+            if ((uint64_t(first_vertex) + vertex_count) * src.stride > src.size) {
                 SayOnce(fmt::format("a draw that reads past stream {} ({} vertices of {} bytes from {}, {} bytes there)",
                                     layout.streams[slot], vertex_count, src.stride, first_vertex, src.size));
                 return kNoMemory;
@@ -2569,6 +2763,9 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // The constants: 256 float4 for each stage, and the shared block.
     part.emplace(kTimeConstants);
     TakeDirectRuns(base);
+    // This draw sends the blocks marked in the device structure before it draws.
+    DeviceConstantsSent(0, LoadBE64(device + 0));
+    DeviceConstantsSent(1, LoadBE64(device + 8));
     const UploadSpan cb_vs = StageConstantBuffer(device + dev::kVsFloatConstants, 0);
     const UploadSpan cb_ps = StageConstantBuffer(device + dev::kPsFloatConstants, 1);
     const UploadSpan cb_shared = ArenaTake(1024, 256);
@@ -2585,7 +2782,6 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     if (!(viewport.width >= 1.0f) || !(viewport.height >= 1.0f)) {
         viewport = plume::RenderViewport(0.0f, 0.0f, float(targets.color->width), float(targets.color->height));
     }
-    if (LoadBE32(device + dev::kScissorEnable) != 0) SayOnce("the scissor rectangle");
 
     // RL_PLUME_TRACE_PS=<pixel shader hash>: say what the first few draws with
     // that shader sample and with which constants.
@@ -2606,13 +2802,53 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
                     vs_hash, targets.color->width, targets.color->height, targets.surface_format, key.blend, text);
     }
 
+    // RL_PLUME_TRACE_VS=<vertex shader hash>: once every 300 frames, say for
+    // each draw with that shader what its constants hold in c13, c28-c35 and
+    // c36-c235 (the largest value) and how many of them were written directly.
+    static const uint64_t trace_vs = [] {
+        const char* p = std::getenv("RL_PLUME_TRACE_VS");
+        return p != nullptr ? std::strtoull(p, nullptr, 16) : 0ull;
+    }();
+    if (trace_vs != 0 && vs_hash == trace_vs && g_swaps % 300 == 150) {
+        static uint64_t frame = 0;
+        static uint32_t lines = 0;
+        if (frame != g_swaps) { frame = g_swaps; lines = 0; }
+        if (lines++ < 80) {
+            const float* f = reinterpret_cast<const float*>(g_stage_constants[0].bytes);
+            auto range = [&](uint32_t first, uint32_t last) {
+                float largest = 0.0f;
+                uint32_t direct = 0;
+                for (uint32_t r = first; r <= last; ++r) {
+                    for (uint32_t k = 0; k < 4; ++k) largest = std::max(largest, std::fabs(f[4 * r + k]));
+                    direct += g_direct_valid[0][r] ? 1u : 0u;
+                }
+                return fmt::format("largest {:g} direct {}", largest, direct);
+            };
+            std::string osc;
+            for (uint32_t r = 28; r < 36; ++r) osc += fmt::format(" [{:g} {:g} {:g} {:g}]", f[4 * r], f[4 * r + 1], f[4 * r + 2], f[4 * r + 3]);
+            REXLOG_WARN("rl_plume: vs trace frame {} draw {}: c13 {:g},{:g},{:g},{:g} (direct {}) c28-c35 {} c36-c235 {} count {} indexed {} c28-c35:{}",
+                        g_swaps, lines, f[52], f[53], f[54], f[55], int(g_direct_valid[0][13]), range(28, 35), range(36, 235),
+                        call.indexed ? call.index_count : call.vertex_count, call.indexed, osc);
+        }
+    }
+
     // The shared block (XenosRecomp's layout): heap slots of each sampler's 2D
     // texture in c0-c3, of its 3D texture in c4-c7, of its cube texture in
     // c8-c11, of its sampler in c12-c15; then the bool constants, the swapped
     // texture coordinates, the half-pixel offset and the alpha threshold.
     part.emplace(kTimeTextures);
     uint32_t shared[64][4] = {};
+    // Only the samplers the two shaders read, where the shader file says which
+    // (flags bit 1, the samplers in bits 8-23): a fetch constant nothing reads
+    // can be left over from an earlier draw and name memory that is no longer
+    // a texture.
+    uint32_t sampled = 0xFFFF;
+    {
+        const uint32_t vs_flags = vs_it->second->flags, ps_flags = ps_it->second->flags;
+        if ((vs_flags & 2) != 0 && (ps_flags & 2) != 0) sampled = ((vs_flags | ps_flags) >> 8) & 0xFFFF;
+    }
     for (uint32_t s = 0; s < 16; ++s) {
+        if ((sampled & (1u << s)) == 0 && !trace) continue;
         const DecodedTexture t = DecodeTextureFetch(device + dev::kTextureFetch + 24 * s);
         if (trace && (LoadBE32(device + dev::kTextureFetch + 24 * s) & 3) == 2) {
             auto r = g_resolved.find(t.base_address);
@@ -2626,8 +2862,8 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
             shared[s / 4][s % 4] = EnsureTexture2D(t, base);
         } else if (t.dimension == 2) {
             shared[4 + s / 4][s % 4] = EnsureTexture3D(t, base);
-        } else {
-            SayOnce("a cube texture");
+        } else if (t.dimension == 3) {
+            shared[8 + s / 4][s % 4] = EnsureTextureCube(t, base);
         }
         shared[12 + s / 4][s % 4] = EnsureSampler(t);
     }
@@ -2665,7 +2901,16 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     g_cmd->setGraphicsDescriptorSet(g_texture3d_set.get(), 1);
     g_cmd->setGraphicsDescriptorSet(g_cube_set.get(), 2);
     g_cmd->setGraphicsDescriptorSet(g_sampler_set.get(), 3);
-    const plume::RenderRect scissor(0, 0, int32_t(targets.color->width), int32_t(targets.color->height));
+    // The scissor: the game's rectangle when it has one on (left, top, right,
+    // bottom at device +12924), kept inside the target.
+    plume::RenderRect scissor(0, 0, int32_t(targets.color->width), int32_t(targets.color->height));
+    if (LoadBE32(device + dev::kScissorEnable) != 0) {
+        const uint8_t* r = device + 12924;
+        scissor.left = std::clamp(int32_t(LoadBE32(r)), 0, scissor.right);
+        scissor.top = std::clamp(int32_t(LoadBE32(r + 4)), 0, scissor.bottom);
+        scissor.right = std::clamp(int32_t(LoadBE32(r + 8)), scissor.left, scissor.right);
+        scissor.bottom = std::clamp(int32_t(LoadBE32(r + 12)), scissor.top, scissor.bottom);
+    }
     g_cmd->setViewports(&viewport, 1);
     g_cmd->setScissors(&scissor, 1);
     g_cmd->setVertexBuffers(0, views, uint32_t(layout.streams.size()), layout.slots.data());
@@ -2838,16 +3083,20 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
     HostImage& image = g_resolved[dest.base_address];
     if (image.texture == nullptr || image.width != dest.width || image.height != dest.height ||
         image.format != host_format || (scaled && !image.renderable)) {
-        if (image.texture == nullptr) {
-            if (g_next_texture_slot >= kTextureHeapSize) return;
-            image.slot = g_next_texture_slot++;
-        } else {
+        // A new picture gets a new slot: draws already recorded, or in the
+        // frame still running, read the old one through the old slot.
+        if (image.texture != nullptr) {
             Retire(image);
+            ReleaseTextureSlot(image.slot);
+            image.slot = 0;
         }
-        image.texture = g_device->createTexture(
+        auto texture = g_device->createTexture(
             scaled ? plume::RenderTextureDesc::ColorTarget(dest.width, dest.height, host_format)
                    : plume::RenderTextureDesc::Texture2D(dest.width, dest.height, 1, host_format));
-        if (image.texture == nullptr) return;
+        if (texture == nullptr) return;
+        image.slot = TakeTextureSlot();
+        if (image.slot == 0) return;
+        image.texture = std::move(texture);
         image.renderable = scaled;
         image.width = dest.width;
         image.height = dest.height;
@@ -2964,9 +3213,13 @@ void BeginTiling(const PPCContext& ctx, const uint8_t* base) {
 void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     ++g_swaps;
     g_in_tiling = false;
-    if (!InitLocked() || !EnsureResources() || !EnsureSwapchain()) return;
+    if (!InitLocked() || !EnsureResources()) return;
+    // With no swap chain (no window yet, or one with no size: minimised) the
+    // frame is still finished and run, only not shown. Left open it would grow
+    // with every frame the game made.
+    const bool can_present = EnsureSwapchain();
     uint32_t index = 0;
-    const bool acquired = g_swapchain->acquireTexture(g_acquire_sem.get(), &index) &&
+    const bool acquired = can_present && g_swapchain->acquireTexture(g_acquire_sem.get(), &index) &&
                           index < g_backbuffer_fbs.size() && g_swapchain->getTexture(index) != nullptr;
     if (!OpenFrame()) return;
     if (acquired) {
@@ -2999,15 +3252,24 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     g_cmd->end();
     g_frame_open = false;
 
-    const plume::RenderCommandList* lists[] = {g_cmd};
+    // The frame's texture uploads first, then the frame.
+    const plume::RenderCommandList* lists[2] = {g_cmd, nullptr};
+    uint32_t list_count = 1;
+    if (g_upload_open[g_slot]) {
+        g_upload_cmds[g_slot]->end();
+        g_upload_open[g_slot] = false;
+        lists[0] = g_upload_cmds[g_slot].get();
+        lists[1] = g_cmd;
+        list_count = 2;
+    }
     plume::RenderCommandSemaphore* acquire[] = {g_acquire_sem.get()};
     plume::RenderCommandSemaphore* rendered[] = {g_render_sem.get()};
     {
         ScopedTime t(kTimeSwapSubmit);
         if (acquired) {
-            g_queue->executeCommandLists(lists, 1, acquire, 1, rendered, 1, g_fences[g_slot].get());
+            g_queue->executeCommandLists(lists, list_count, acquire, 1, rendered, 1, g_fences[g_slot].get());
         } else {
-            g_queue->executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, g_fences[g_slot].get());
+            g_queue->executeCommandLists(lists, list_count, nullptr, 0, nullptr, 0, g_fences[g_slot].get());
         }
         g_fence_pending[g_slot] = true;
     }
@@ -3042,7 +3304,18 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     g_retired_fbs[g_slot].clear();
     g_retired_sets[g_slot].clear();
     g_retired[g_slot].clear();
+    // Slots given back while this set's last frame was recorded: free now, and
+    // pointed at the white texel until something takes them.
+    for (uint32_t slot : g_freed_texture_slots[g_slot]) {
+        g_texture_set->setTexture(slot, g_default_2d.get(), plume::RenderTextureLayout::SHADER_READ);
+        g_free_texture_slots.push_back(slot);
+    }
+    g_freed_texture_slots[g_slot].clear();
     ArenaRewind();
+    // After the lists above were emptied: what this lets go may still be used
+    // by the frame just sent, and waits in this set's list until it has run.
+    if (g_swaps % 120 == 0) SweepKeptBuffers();
+    if (g_swaps % 120 == 60) SweepTextures();
 }
 
 void Report() {
@@ -3054,7 +3327,7 @@ void Report() {
     }
     REXLOG_WARN("rl_plume: frame {}: {} presents, {} pipelines, {} textures ({} uploads), {} targets, {} resolve "
                 "destinations; draws since the last report: {} ({})",
-                g_swaps, g_presents, g_pipelines.size(), g_next_texture_slot - 1, g_texture_uploads, g_targets.size(),
+                g_swaps, g_presents, g_pipelines.size(), g_texture_cache.size(), g_texture_uploads, g_targets.size(),
                 g_resolved.size(), total, line.empty() ? "none" : line);
     std::fill(std::begin(g_outcomes), std::end(g_outcomes), 0);
     // Milliseconds a frame, on the game's thread, since the last report.
@@ -3064,8 +3337,9 @@ void Report() {
     std::string times;
     for (uint32_t i = 0; i < kTimedCount; ++i) times += fmt::format("{}{} {:.2f}", i == 0 ? "" : ", ", kTimedNames[i], g_ms[i] / frames);
     REXLOG_WARN("rl_plume: ms a frame: {} (\"draws\" is the whole of the seven after it); kept buffers: {} streams, "
-                "{} index buffers, {} MB",
-                times, g_kept_streams.size(), g_kept_indices.size(), g_kept_bytes >> 20);
+                "{} index buffers, {} MB; textures from guest memory: {} MB; heap slots in use: {}",
+                times, g_kept_streams.size(), g_kept_indices.size(), g_kept_bytes >> 20, g_texture_bytes >> 20,
+                g_next_texture_slot - 1 - g_free_texture_slots.size());
     std::fill(std::begin(g_ms), std::end(g_ms), 0.0);
 }
 
@@ -3180,6 +3454,16 @@ void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
     }
 }
 
+// The library's "send these constant blocks" routine (device, blocks, first
+// register: 0x4000 vertex / 0x4400 pixel, data), for the places that send them
+// outside the draws seen here.
+void ConstantsSent(const PPCContext& ctx, const uint8_t* base) {
+    if (!Enabled()) return;
+    std::lock_guard<std::mutex> lock(g_mutex);
+    TakeDirectRuns(base);
+    DeviceConstantsSent(ctx.r5.u32 == 0x4400 ? 1u : 0u, ctx.r4.u64);
+}
+
 void Post(size_t index, const PPCContext& ctx, const uint8_t* /*base*/) {
     if (!Enabled()) return;
     if (static_cast<int>(index) == Idx().direct_f4) {
@@ -3241,6 +3525,8 @@ void Shutdown() {
     g_depth_views.clear();
     g_texture_cache.clear();
     g_texture3d_cache.clear();
+    g_cube_cache.clear();
+    g_default_cube_view.reset();
     g_default_2d.reset();
     g_default_3d.reset();
     g_default_cube.reset();
@@ -3256,6 +3542,7 @@ void Shutdown() {
     g_render_sem.reset();
     g_upload_fence.reset();
     g_upload_cmd.reset();
+    for (auto& list : g_upload_cmds) list.reset();
     g_queue.reset();
     g_device.reset();
     g_interface.reset();

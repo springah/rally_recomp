@@ -23,12 +23,13 @@ Usage:
   build_shader_cache.py <shaders_dir> <xenosrecomp_root> <out_file> <scratch_dir>
                         [--only <file with one hash or file name per line>]
 
-<xenosrecomp_root> is a built XenosRecomp checkout with the three fixes this
+<xenosrecomp_root> is a built XenosRecomp checkout with the fixes this
 game needs (see docs/NOTES_native_renderer_plan.md).
 
 File layout (little-endian):
   header    "RLSC", version (1), entry count, variant count, element count, 3 spare words
-  entries   hash u64, flags u32 (bit 0: vertex shader), spec mask u32,
+  entries   hash u64, flags u32 (bit 0: vertex shader; bit 1: bits 8-23 say
+            which of the 16 samplers the shader reads), spec mask u32,
             spirv offset u32, spirv size u32, first variant u32, variant count u32,
             first element u32, element count u32                          (40 bytes)
   variants  spec value u32, dxil offset u32, dxil size u32                (12 bytes)
@@ -141,6 +142,20 @@ def one(fn):
     for m in re.finditer(r"VFETCH addr=(\d+)\s+raw=([0-9A-Fa-f]+),([0-9A-Fa-f]+),([0-9A-Fa-f]+)", r.stdout + r.stderr):
         fetch_swizzle[int(m.group(1))] = int(m.group(3), 16) & 0xFFF
     source = io.open(hlsl, encoding="utf-8").read()
+    # Which samplers the shader reads: each has a "#define <name>_Texture2D
+    # DescriptorIndex ... SharedConstants + <4 * sampler>" (3D at + 64, cube at
+    # + 128), and the body names the ones it samples.
+    sampler_of = {}
+    for m in re.finditer(r"^#define (\w+?)_(?:Texture2D|Texture3D|TextureCube)DescriptorIndex .*SharedConstants \+ (\d+)\)",
+                         source, re.M):
+        sampler_of[m.group(1)] = (int(m.group(2)) % 64) // 4
+    body = "\n".join(line for line in source.splitlines() if not line.startswith("#define"))
+    used = set(re.findall(r"\b(\w+?)_(?:Texture2D|Texture3D|TextureCube)DescriptorIndex\b", body))
+    samplers = None
+    if all(name in sampler_of for name in used):
+        samplers = 0
+        for name in used:
+            samplers |= 1 << sampler_of[name]
     variants = []
     for value in submasks(mask):
         vsrc = os.path.join(work, "spec%d.hlsl" % value)
@@ -160,7 +175,8 @@ def one(fn):
     if is_vs:
         for usage, index, address in vertex_elements(container):
             elems.append((usage, index, address, fetch_swizzle.get(address, 0xFFFF)))
-    return dict(name=name, hash=fnv1a(container), vs=is_vs, mask=mask, spirv=spirv, variants=variants, elems=elems)
+    return dict(name=name, hash=fnv1a(container), vs=is_vs, mask=mask, spirv=spirv, variants=variants, elems=elems,
+                samplers=samplers)
 
 
 names = sorted(f for f in os.listdir(SHADERS) if f.endswith(".bin"))
@@ -207,7 +223,8 @@ for g in sorted(good, key=lambda g: g["hash"]):
         variants.append(struct.pack("<III", value, put(blob), len(blob)))
     for usage, index, address, swizzle in g["elems"]:
         elements.append(struct.pack("<BBHHH", usage, index, address, swizzle, 0))
-    entries.append(struct.pack("<QIIIIIIII", g["hash"], 1 if g["vs"] else 0, g["mask"], spirv_off, len(g["spirv"]),
+    flags = (1 if g["vs"] else 0) | (0 if g["samplers"] is None else 2 | (g["samplers"] << 8))
+    entries.append(struct.pack("<QIIIIIIII", g["hash"], flags, g["mask"], spirv_off, len(g["spirv"]),
                                first_var, len(g["variants"]), first_el, len(g["elems"])))
 
 with open(OUT, "wb") as f:
@@ -219,4 +236,7 @@ with open(OUT, "wb") as f:
 print("%d shaders (%d vertex, %d pixel), %d DXIL variants, %d failed -> %s (%.1f MB)" % (
     len(good), sum(g["vs"] for g in good), sum(not g["vs"] for g in good), len(variants), len(bad), OUT,
     os.path.getsize(OUT) / 1e6))
+print("samplers read: known for %d of %d; most in one shader: %d" % (
+    sum(1 for g in good if g["samplers"] is not None), len(good),
+    max([bin(g["samplers"] or 0).count("1") for g in good] or [0])))
 sys.exit(1 if bad else 0)

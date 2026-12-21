@@ -15,8 +15,9 @@ and says so.
   20209 `d3d9.lib`, validated five ways). The game's D3D device structure has
   XDK 20500's offsets, the same as Daytona's.
 - All 1,150 distinct shaders translate and compile with a patched XenosRecomp
-  (three fixes: the vertex point-size export, pixel shader bool constant
-  addresses, and exec blocks gated by a bool constant).
+  (four fixes: the vertex point-size export, pixel shader bool constant
+  addresses, exec blocks gated by a bool constant, and the index bit of an
+  instruction's second constant).
 - The native renderer (`--gpu_plugin=plume`, `src/rl_plume.cpp`) draws the
   boot screens, the title and the menus the same as the emulated renderer, and
   a race with its HUD that is close to the emulated one's, through plume on
@@ -30,8 +31,7 @@ and says so.
 - **Race speed: the 16 ms timer.** In a race the world is not stepped by the
   frame. A ticker thread (`sub_8279F088`) sets a 16 ms repeating timer with a
   completion routine (`sub_8279EFD8`); each time the routine runs, a worker
-  (`sub_826D80C8`) is woken and the world moves on by a fixed 0.016 s, unless
-  a frame is being made at that moment, in which case the step is skipped.
+  (`sub_826D80C8`) is woken and the world moves on by a fixed 0.016 s.
   On Windows the routine ran about 35 times a second instead of 62.5, so the
   race ran at 0.56 of real time on both renderers. Cause, reproduced outside
   the game: Windows' own repeating timers do not hold a period that is not a
@@ -39,13 +39,18 @@ and says so.
   with 1 ms timer resolution in effect. Fix, in the SDK
   (`src/core/threading_win.cpp`): a repeating timer with a routine is a
   one-shot set again at each point of its schedule. With it the routine runs
-  62.5 times a second and the race clock advances 0.93 s per real second
-  (18.67 s in 20.01 s); the remaining 7 % is the steps skipped while a frame
-  is made, which makes the renderer's time on the game's thread part of the
-  game's speed in a race. The fix is commit `56ae554` on the SDK fork's
+  62.5 times a second and the race clock advances between 0.95 and 1.00 s
+  per real second from run to run. What is left is the game's own rule: its
+  tick counter (`sub_82681310`: period 16 ms, the most ticks it lets wait is
+  1) keeps one tick and throws the rest away when the worker is late, for
+  example while the frame thread holds the lock they share. In a steady
+  stretch of a race that is 0 to 3 ticks in 313 (5 seconds); a hitch costs
+  more. So a slow frame slows the race a little instead of being caught up,
+  as on the console. The fix is commit `56ae554` on the SDK fork's
   branch `fix/win-repeating-timer`, which this repository pins. It is not on
   the fork's `unified/main`, and daytona_recomp has not been run with it.
-  `RL_PACING_LOG=1` prints the timer's rate, the sleeps and the steps.
+  `RL_PACING_LOG=1` prints the timer's rate, the sleeps, the steps and each
+  tick counter's ticks made and thrown away.
 
 ## What the game asks of a renderer (measured, one race on Tropical, 7,200 frames)
 
@@ -154,7 +159,11 @@ checking it against the running game:
   writes a constant packet straight into the command stream and returns the
   address of its payload; the device structure is not updated. The renderer
   records (pixel or vertex, start, count, address) at the call and reads the
-  bytes at the next draw, in call order with the ordinary constant setters.
+  bytes at the next draw. A register written that way keeps its value until
+  the library sends the device's copy of it again: a draw sends the blocks of
+  four registers whose bit is set in the 64-bit words at device +0 (vertex)
+  and +8 (pixel), top bit first, through `sub_82191700`. The renderer reads
+  the two words at each draw and hooks that routine for the other callers.
 
 ## The port shares its player features with daytona_recomp
 
@@ -273,7 +282,24 @@ Each step is checked against the emulated renderer before the next starts.
      rate there is the game's own choice, not a limit of the renderer.
    - **Culling** from the game's state (PA_SU_SC_MODE_CNTL), except on the
      primitives rebuilt as triangles here. Nothing went missing at the title,
-     in the menus or in a race.*
+     in the menus or in a race.
+   - **Grass.** Blades of the instanced grass were stretched across the
+     screen. The cause was in the shader translator: an instruction can name
+     two constants, each with its own "indexed by the address register" bit,
+     and the translator used the first constant's bit for both. Eight grass
+     shaders read one instance's data for every instance. Fixed in
+     `tools/xenosrecomp-rally.patch` (the fourth fix); the shader file has to
+     be rebuilt.
+   - **Also in:** the scissor rectangle, 10-bit render targets, cube
+     textures, the alpha blend factors of a separate alpha blend, linear
+     textures with rows padded to 32 texels.
+   - **Housekeeping after a review of the renderer.** Texture uploads are
+     recorded with the frame and no longer wait for the GPU one by one; kept
+     vertex and index buffers and textures that nothing has used for a while
+     are let go, and heap slots are handed out again; a resolve whose picture
+     changes size takes a new slot; only the samplers a shader reads are
+     looked at (the shader file records them); a frame is still finished when
+     the window is minimised; a window resize waits for the frames in flight.*
    Indexed
    draws from guest vertex and index buffers,
    locked buffers uploaded on unlock, depth, cull, alpha test, one 1280x720
@@ -295,7 +321,8 @@ Each step is checked against the emulated renderer before the next starts.
 
 - **Shader translation correctness.** Before its third fix the translator
   compiled every shader while running 270 vertex shaders' bool-gated blocks
-  unconditionally; a compile test does not show that kind of fault. Translated
+  unconditionally, and before its fourth it indexed the wrong constant in
+  eight grass shaders; a compile test does not show that kind of fault. Translated
   output has to be checked on screen against the emulated renderer, shader
   family by family.
 - **Bool constants per draw.** The game's shaders are switched by bool

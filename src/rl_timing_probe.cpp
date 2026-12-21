@@ -158,3 +158,53 @@ REX_HOOK_RAW(sub_826D03C8) {
     if (On()) NoteValue("sub_826D03C8 (a turn of the game thread's loop)", g_d03c8, 1.0);
     __imp__sub_826D03C8(ctx, base);
 }
+
+// The fixed-step accumulator (sub_82681310, `this` in r3, "now" in ms in r4):
+// period at +0, ticks used at +4, ticks made at +8, the most ticks it lets
+// wait at +32. When more than that wait, it keeps one and throws the rest
+// away: those are game steps that never run. Counted here over 5 seconds.
+namespace {
+uint32_t ProbeBE32(const uint8_t* p) {
+    return (uint32_t(p[0]) << 24) | (uint32_t(p[1]) << 16) | (uint32_t(p[2]) << 8) | uint32_t(p[3]);
+}
+struct Ticks {
+    uint64_t calls = 0, made = 0, dropped = 0, calls_with_none = 0;
+    uint32_t most_waiting = 0, cap = 0, period = 0, largest_gap_ms = 0;
+};
+std::map<uint32_t, Ticks> g_ticks;   // by accumulator address
+std::chrono::steady_clock::time_point g_ticks_report = std::chrono::steady_clock::now();
+}  // namespace
+
+REX_HOOK_RAW(sub_82681310) {
+    if (!On()) {
+        __imp__sub_82681310(ctx, base);
+        return;
+    }
+    const uint32_t acc = ctx.r3.u32;
+    const uint8_t* p = base + acc;
+    const uint32_t used_before = ProbeBE32(p + 4), made_before = ProbeBE32(p + 8);
+    const uint32_t last_now = ProbeBE32(p + 20);   // the low word of the 64-bit time at +16
+    const uint32_t now = static_cast<uint32_t>(ctx.r4.u64);
+    __imp__sub_82681310(ctx, base);
+    const uint32_t used_after = ProbeBE32(p + 4), made_after = ProbeBE32(p + 8);
+    std::lock_guard<std::mutex> lock(g_mutex);
+    Ticks& t = g_ticks[acc];
+    t.calls += 1;
+    t.period = ProbeBE32(p + 0);
+    t.cap = ProbeBE32(p + 32);
+    t.made += made_after - made_before;
+    t.dropped += used_after - used_before;   // the routine itself only moves "used" when it throws ticks away
+    if (made_after == made_before) t.calls_with_none += 1;
+    t.most_waiting = std::max(t.most_waiting, made_after - used_before);
+    t.largest_gap_ms = std::max(t.largest_gap_ms, now - last_now);
+    const auto host_now = std::chrono::steady_clock::now();
+    if (host_now - g_ticks_report < std::chrono::seconds(5)) return;
+    g_ticks_report = host_now;
+    for (const auto& [address, v] : g_ticks) {
+        REXLOG_WARN("rl_timing: accumulator {:08X} in the last 5 s: period {} ms, cap {}, {} calls ({} made no tick), "
+                    "{} ticks made, {} thrown away, most waiting at once {}, longest gap between calls {} ms",
+                    address, v.period, v.cap, v.calls, v.calls_with_none, v.made, v.dropped, v.most_waiting,
+                    v.largest_gap_ms);
+    }
+    g_ticks.clear();
+}

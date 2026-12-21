@@ -113,8 +113,7 @@ whole game compiles again).
 
 The game is drawn by the SDK's emulated GPU unless `--gpu_plugin=plume` is on
 the command line. With it the emulated GPU does not run and `src/rl_plume.cpp`
-draws: the boot screens, the title and the menus as they should be, and a race
-that is not right yet. See `docs/NOTES_native_renderer_plan.md`.
+draws: the boot screens, the title, the menus and a race. See `docs/NOTES_native_renderer_plan.md`.
 
 It needs the game's shaders translated once, on the machine that has the game:
 
@@ -142,7 +141,10 @@ Switches for looking into the native renderer (environment variables):
 - `RL_PLUME_DUMP_TEXTURE=<width>x<height>` writes the first few textures of
   that size as the renderer reads them.
 - `RL_PLUME_TRACE_PS=<pixel shader hash>` logs what the first draws with that
-  shader sample and their first constants.
+  shader sample and their first constants. `RL_PLUME_TRACE_VS=<vertex shader
+  hash>` logs, once every 300 frames, some of the vertex constants of each
+  draw with that shader and how many were written directly.
+  `RL_PLUME_LOG_LAYOUTS=1` logs each vertex layout the renderer builds.
 - `RL_PACING_LOG=1` logs the game's own frame pacing values at Swap and the
   sleeps and timers it asks for (works with the emulated renderer too).
 - `RL_PLUME_SYNC=1` waits for the GPU at every frame, `RL_PLUME_NO_KEPT_BUFFERS=1`

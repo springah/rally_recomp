@@ -24,6 +24,8 @@ void SetHostWindow(void* native_handle);
 // Called for every hooked D3D entry point, before and after the game's own code.
 void Pre(size_t index, const PPCContext& ctx, const uint8_t* base);
 void Post(size_t index, const PPCContext& ctx, const uint8_t* base);
+// At the entry of the library routine that sends constant blocks to the GPU.
+void ConstantsSent(const PPCContext& ctx, const uint8_t* base);
 
 void Shutdown();
 

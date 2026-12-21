@@ -364,3 +364,10 @@ void After(size_t index, const PPCContext& ctx) {
     }
 #include "rl_d3d9_table.inc"
 #undef RL_D3D9
+
+// The library routine that sends blocks of shader constants from the device
+// structure to the GPU (not a Direct3D call of its own, so not in the table).
+REX_HOOK_RAW(sub_82191700) {
+    rl_plume::ConstantsSent(ctx, base);
+    __imp__sub_82191700(ctx, base);
+}
