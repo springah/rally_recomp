@@ -84,7 +84,7 @@ set(RALLY_SOURCES
     # RL_DUMP_FRAME=<n>: the per-draw state record the native renderer will be
     # built on, written out for one frame (rl_frames/frame_<n>.txt).
     src/rl_shadow.cpp
-    # The native renderer (--gpu_plugin=plume), being built; see
+    # The native renderer (the default, --gpu_plugin=plume); see
     # docs/NOTES_native_renderer_plan.md.
     src/rl_imgui_blobs.cpp
     src/rl_plume.cpp
@@ -94,6 +94,9 @@ set(RALLY_SOURCES
     src/rl_frame_rate.cpp
     src/rl_profile.cpp
     src/rl_guest_mem.cpp
+    # Sound that goes on in silence when no playback device opens (RL_NOAUDIO=1:
+    # silent from the start).
+    src/rl_null_audio.cpp
     # RL_PACING_LOG=1: the sleeps and timers the game asks for, and what it gets.
     src/rl_timing_probe.cpp
     # RL_AUTOPILOT_SCRIPT="25:Start 30:A ...": scripted pad presses for an
@@ -139,7 +142,8 @@ set_target_properties(rexgpu-plume PROPERTIES
 )
 target_link_libraries(rexgpu-plume PRIVATE rexruntime)
 
-# The emulated renderer stays the default; the native one is opt-in while it is built.
+# The native renderer (plume) is the default; the emulated one (--gpu_plugin=xenos)
+# stays in as the reference it is checked against.
 rexglue_setup_target(rally GPU_PLUGINS xenos plume)
 
 # The native renderer's own libraries.
@@ -167,6 +171,13 @@ if(UNIX AND NOT APPLE)
     # plume's Vulkan backend calls into X11 without declaring it.
     find_package(X11 REQUIRED)
     target_link_libraries(rally PRIVATE X11::X11)
+    # SDL3's headers, for finding the SDK's window (src/rl_plume.cpp) and the
+    # display's rate. Stated here rather than taken through the SDK's targets.
+    if(TARGET SDL3::SDL3)
+        target_link_libraries(rally PRIVATE SDL3::SDL3)
+    endif()
+    # The shader compiler is loaded with dlopen (src/rl_shader_build.cpp).
+    target_link_libraries(rally PRIVATE ${CMAKE_DL_LIBS})
 endif()
 if(RALLY_STATIC_RUNTIME)
     target_link_libraries(rally PRIVATE "$<LINK_LIBRARY:WHOLE_ARCHIVE,rexruntime>")

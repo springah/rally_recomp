@@ -40,6 +40,10 @@
 #include <windows.h>
 #endif
 
+#if defined(__linux__)
+#include <SDL3/SDL_video.h>
+#endif
+
 #include "rally_init.h"
 
 namespace rl_frame_rate {
@@ -112,6 +116,17 @@ void ReadDisplayRate(void* native_window) {
             EnumDisplaySettingsW(info.szDevice, ENUM_CURRENT_SETTINGS, &mode)) {
             hz = static_cast<double>(mode.dmDisplayFrequency);
         }
+    }
+#elif defined(__linux__)
+    // The SDK's window is an SDL window and this process has one.
+    int count = 0;
+    if (SDL_Window** windows = SDL_GetWindows(&count)) {
+        if (count > 0) {
+            if (const SDL_DisplayMode* mode = SDL_GetCurrentDisplayMode(SDL_GetDisplayForWindow(windows[0]))) {
+                hz = static_cast<double>(mode->refresh_rate);
+            }
+        }
+        SDL_free(windows);
     }
 #endif
     // 0 and 1 are how a driver says "the default"; nothing real is below 24.

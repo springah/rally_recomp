@@ -1,4 +1,4 @@
-// The native renderer (--gpu_plugin=plume).
+// The native renderer (the default; --gpu_plugin=xenos for the emulated one).
 //
 // Driven by the game's own D3D9 calls through the hooks in rl_d3d9_trace.cpp,
 // with the state read from the D3D device structure (see rl_shadow.cpp and
@@ -9,6 +9,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <filesystem>
 #include <functional>
 #include <memory>
 
@@ -43,6 +44,16 @@ void SetAnisotropicFiltering(int level);
 // builder threads, if the shader compiler is beside the executable.
 void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size);
 int InternalResolutionScale();
+
+// Where rally_shaders.bin is kept: the cache folder ([Storage] cache_path). Made
+// when it is first written. Set before the game starts. When it has no file, one
+// beside the executable is read instead, and new work is written here.
+void SetShaderFileFolder(const std::filesystem::path& folder);
+
+// While shaders are being built: true, with how many of this batch are done and
+// how many it has. False when none are waiting. Takes only the shader builders'
+// lock, so the overlay hook (SetOverlayPreDraw) may call it.
+bool ShaderBuildProgress(uint32_t& done, uint32_t& total);
 
 // Called for every hooked D3D entry point, before and after the game's own code.
 void Pre(size_t index, const PPCContext& ctx, const uint8_t* base);

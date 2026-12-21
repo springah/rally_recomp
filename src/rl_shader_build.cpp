@@ -33,6 +33,11 @@
 #include <unknwn.h>
 #include <objidl.h>
 #include <dxcapi.h>
+#elif defined(__linux__)
+#include <dlfcn.h>
+#include <unistd.h>
+#include <climits>
+#include <dxcapi.h>   // with WinAdapter.h beside it for the Windows types
 #endif
 
 namespace rl_shader_build {
@@ -44,7 +49,34 @@ const char kShaderCommon[] =
 #include "rl_shader_common_text.inc"
     ;
 
-#if defined(_WIN32)
+#if defined(__linux__)
+
+using CreateInstanceProc = HRESULT (*)(REFCLSID, REFIID, LPVOID*);
+CreateInstanceProc g_create_instance = nullptr;
+
+// libdxcompiler.so from beside the executable, else wherever the loader finds
+// one. Only SPIR-V is made on Linux, so there is no signing library to load.
+bool LoadCompiler() {
+    static std::once_flag once;
+    std::call_once(once, [] {
+        std::string dir;
+        char exe[PATH_MAX] = {};
+        const ssize_t n = readlink("/proc/self/exe", exe, sizeof(exe) - 1);
+        if (n > 0) {
+            dir.assign(exe, size_t(n));
+            const size_t slash = dir.find_last_of('/');
+            dir = slash == std::string::npos ? std::string() : dir.substr(0, slash + 1);
+        }
+        void* library = dlopen((dir + "libdxcompiler.so").c_str(), RTLD_NOW | RTLD_LOCAL);
+        if (library == nullptr) library = dlopen("libdxcompiler.so", RTLD_NOW | RTLD_LOCAL);
+        if (library != nullptr) {
+            g_create_instance = reinterpret_cast<CreateInstanceProc>(dlsym(library, "DxcCreateInstance"));
+        }
+    });
+    return g_create_instance != nullptr;
+}
+
+#elif defined(_WIN32)
 
 using CreateInstanceProc = HRESULT(__stdcall*)(REFCLSID, REFIID, LPVOID*);
 CreateInstanceProc g_create_instance = nullptr;
@@ -66,6 +98,10 @@ bool LoadCompiler() {
     });
     return g_create_instance != nullptr;
 }
+
+#endif
+
+#if defined(_WIN32) || defined(__linux__)
 
 // One compiler object for each thread that builds: the object is not made for
 // several threads at once.

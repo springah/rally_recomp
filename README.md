@@ -9,10 +9,10 @@ No game files are included: you bring your own copy.
 > saving, and a race on the Tropical stage have been driven by a scripted pad
 > and draw correctly, and the attract loop runs through its demos. Not tried
 > yet: a real controller, sound by ear, the other stages and modes, split
-> screen. It draws through
-> the SDK's emulated GPU, which is here as a reference for a native renderer
-> ([the plan](docs/NOTES_native_renderer_plan.md)) and is not meant to be the
-> product. Nothing is released.
+> screen. It draws through its own native renderer (D3D12, or Vulkan)
+> ([the plan](docs/NOTES_native_renderer_plan.md)); the SDK's emulated GPU
+> stays in, behind `--gpu_plugin=xenos`, as the reference to check it against.
+> Nothing is released.
 
 > **Built with heavy use of AI coding tools.** A hobby project: expect rough
 > edges. No warranty.

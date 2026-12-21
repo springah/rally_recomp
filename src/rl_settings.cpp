@@ -3,6 +3,7 @@
 // today, so that the two ports share them and later features land on the same
 // keys:
 //   [Display]     resolution, fullscreen, monitor, vsync, startup_hint
+//   [Wheel]       enabled
 //   [Storage]     cache_path, user_data_path, game_path
 //   [Diagnostics] log_level, log_max_files, log_max_file_size_mb
 // A key the port does not act on is not in the template.
@@ -177,7 +178,15 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# sharper. Read when the game starts.\n"
        << "anisotropic_filtering = app\n"
        << "\n"
+       << "[Wheel]\n"
+       << "# true gives a steering wheel the game finds to player 1. Off for now: this\n"
+       << "# port has not been tried with a wheel yet. (Have the wheel plugged in\n"
+       << "# before the game starts.)\n"
+       << "enabled = false\n"
+       << "\n"
        << "[Storage]\n"
+       << "# Where the game keeps what it makes for itself, such as its translated\n"
+       << "# shaders (rally_shaders.bin).\n"
        << "cache_path = cache\n"
        << "# Leave empty to use the platform save folder.\n"
        << "user_data_path =\n"
@@ -225,6 +234,69 @@ void SetNewFileDefaults() {
   const bool deck = OnSteamDeck();
   rex::cvar::SetDefault("window_width", "1280");
   rex::cvar::SetDefault("window_height", deck ? "800" : "720");
+  // The SDK gives a steering wheel it finds to player 1 (sdl_wheel.cpp, "wheel"
+  // on by default), and nothing in this port has been tried with a wheel yet: a
+  // wheel owner could get a player 1 that does not drive. Off until one has been
+  // checked; [Wheel] enabled = true in rally.ini, or the F4 screen's "wheel"
+  // row, turns it on.
+  rex::cvar::SetDefault("wheel", "false");
+}
+
+// The port's own default keys, the same as daytona_recomp's (its
+// SetKeyboardDefaults) so the two ports feel the same on a keyboard. The SDK's
+// keyboard-as-a-controller layout is a generic one: its accelerator and brake
+// are the mouse buttons, and nothing in it says "racing game". The F4 settings
+// still rebind every one of them, "Reset all to defaults" comes back to these,
+// and a key saved in rally.ini keeps its saved value (these are set before the
+// file is read).
+//
+// The pad's controls that are known: the left stick steers, RT accelerates, LT
+// brakes, A confirms in the menus, B goes back, Start starts and pauses. What
+// the game does with X, Y, the shoulders, the D-pad and Back is not written down
+// here; those keep Daytona's keys (in Daytona X / A / Y / B are gears 1 to 4, the
+// shoulders shift down and up, the D-pad picks the camera).
+//
+//   steer            Left / Right, or A / D
+//   accelerate       Up, or W        (also "up" in the menus)
+//   brake            Down, or S      (also "down" in the menus)
+//   A / B            Space / Backspace (also 2 / 4); X and Y on 1 and 3
+//   shoulders        Control / Shift, or Q / E
+//   D-pad            5 6 7 8
+//   Start            Return, or Escape
+//   Back             Tab
+//
+// Up and Down are bound twice, to the trigger and to the stick's up and down:
+// a race ignores the stick's up and down, and the menus are steered with them.
+// The stick's keys ramp over 120 ms (mnk_stick_ramp_ms) so that a tap on a
+// steering key is a small correction and not full lock. The right stick and the
+// stick presses keep the SDK's keys: whether the game reads them is not known.
+void SetKeyboardDefaults() {
+  static constexpr std::pair<const char*, const char*> kDefaults[] = {
+      {"keybind_lstick_left", "Left, A"},
+      {"keybind_lstick_right", "Right, D"},
+      {"keybind_lstick_up", "Up, W"},
+      {"keybind_lstick_down", "Down, S"},
+      {"keybind_right_trigger", "Up, W"},
+      {"keybind_left_trigger", "Down, S"},
+      {"keybind_x", "1"},
+      {"keybind_a", "2, Space"},
+      {"keybind_y", "3"},
+      {"keybind_b", "4, Backspace"},
+      {"keybind_left_shoulder", "Control, Q"},
+      {"keybind_right_shoulder", "Shift, E"},
+      {"keybind_dpad_up", "5"},
+      {"keybind_dpad_down", "6"},
+      {"keybind_dpad_left", "7"},
+      {"keybind_dpad_right", "8"},
+      {"keybind_start", "Return, Escape"},
+      {"keybind_back", "Tab"},
+      {"mnk_stick_ramp_ms", "120"},
+  };
+  for (const auto& [name, value] : kDefaults) {
+    if (!rex::cvar::SetDefault(name, value)) {
+      g_ini_warnings.push_back(std::string("keyboard: no setting named ") + name + " in this build");
+    }
+  }
 }
 
 // [Display] vsync: what the file had, and the value of the port's own "vsync" setting
@@ -302,6 +374,9 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
     else if (number && *number <= 16) rl_plume::SetAnisotropicFiltering(*number);
     else NoteBadIniValue("graphics.anisotropic_filtering", *text, "app, off, 2, 4, 8 or 16");
   }
+
+  // [Wheel]
+  if (auto v = ini_bool("wheel.enabled")) SetCvarBool("wheel", *v);
 
   // [Storage]
   if (const std::string* text = ini_value("storage.cache_path")) {
@@ -405,6 +480,7 @@ constexpr IniBinding kIniBindings[] = {
     {"display", "monitor", "monitor", nullptr},
     {"display", "vsync", "vsync", nullptr},
     {"display", "refresh_rate", "refresh_rate", nullptr},
+    {"wheel", "enabled", "wheel", nullptr},
     {"diagnostics", "log_level", "log_level", nullptr},
     {"diagnostics", "log_max_files", "log_max_files", nullptr},
     {"diagnostics", "log_max_file_size_mb", "log_max_file_size_mb", nullptr},
@@ -438,6 +514,7 @@ void ConfigurePaths(const std::filesystem::path& base_dir, rex::PathConfig& path
   paths.cache_root = base_dir / "cache";   // before the ini: a key saved there wins
   paths.config_path = base_dir / "rally.ini";   // the SDK's default is the same; stated so the F4 screen and Save agree
   SetNewFileDefaults();   // before LoadIni: a key saved in the file wins over these
+  SetKeyboardDefaults();  // likewise, and before the SDK reads the file's flat keys
   LoadIni(base_dir, paths);
   // The game data root: an explicit --game_data_root wins, then game_path, else assets beside the exe.
   if (paths.game_data_root.empty() && !g_ini_game_path.empty()) {

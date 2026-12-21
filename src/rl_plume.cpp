@@ -3,7 +3,8 @@
 // Built up in steps (docs/NOTES_native_renderer_plan.md). What is here so far:
 //   - the device, the queue and a swap chain on the application's window;
 //   - the game's shaders, translated ahead of time (scripts/build_shader_cache.py
-//     writes rally_shaders.bin beside the executable) and looked up by the hash
+//     writes rally_shaders.bin; the game reads it from its cache folder, or
+//     beside the executable) and looked up by the hash
 //     of the container the game hands to CreateVertexShader / CreatePixelShader;
 //   - draws: DrawVerticesUP, DrawVertices and DrawIndexedVertices (triangle
 //     lists, strips and fans, rectangle and quad lists), with the state read
@@ -43,6 +44,7 @@
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/ppc/context.h>
+#include <rex/system.h>   // the message box of EndWithMessage, where there is no Windows
 #include <rex/ui/imgui_drawer.h>
 #include <rex/ui/immediate_drawer.h>
 #include <rex/ui/presenter.h>
@@ -56,6 +58,7 @@
 #include <deque>
 #include <cfloat>
 #include <cmath>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
@@ -85,6 +88,13 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
+#endif
+
+#ifdef __linux__
+// The window is the SDK's, an SDL3 window; plume wants the X11 pair behind it
+// (its Linux RenderWindow is declared in Xlib types, which its headers bring).
+#include <SDL3/SDL_properties.h>
+#include <SDL3/SDL_video.h>
 #endif
 
 namespace plume {
@@ -221,8 +231,52 @@ bool TearFreePresent() {
     return on;
 }
 
+// The window the picture goes into: the SDK's own. On Windows its handle is
+// handed over (SetHostWindow); on Linux it is found (HaveWindow).
 #ifdef _WIN32
 HWND g_window = nullptr;
+bool HaveWindow() { return g_window != nullptr; }
+#elif defined(__linux__)
+plume::RenderWindow g_window{};
+bool g_window_said = false;
+
+// As daytona_recomp does it. The SDK's window object gives no handle on Linux,
+// but SDL keeps its own list and this process has one window. Under gamescope
+// (a Steam Deck) and under WSLg SDL is on XWayland, so the window has an X11
+// id; on a session that is Wayland only it has none and nothing can be shown.
+// Asked again every frame until it works: at the first frame the window may
+// not be there yet.
+bool HaveWindow() {
+    if (g_window.window != 0) return true;
+    int count = 0;
+    SDL_Window** windows = SDL_GetWindows(&count);
+    if (windows == nullptr || count < 1) {
+        SDL_free(windows);
+        return false;
+    }
+    SDL_PropertiesID props = SDL_GetWindowProperties(windows[0]);
+    SDL_free(windows);
+    auto* display = static_cast<Display*>(SDL_GetPointerProperty(props, SDL_PROP_WINDOW_X11_DISPLAY_POINTER, nullptr));
+    const auto xwindow = static_cast<Window>(SDL_GetNumberProperty(props, SDL_PROP_WINDOW_X11_WINDOW_NUMBER, 0));
+    if (display == nullptr || xwindow == 0) {
+        if (!g_window_said) {
+            g_window_said = true;
+            REXLOG_WARN("rl_plume: the window has no X11 id (a Wayland-only session); the native renderer needs "
+                        "X11 or XWayland to show its picture");
+        }
+        return false;
+    }
+    // A connection of the renderer's own: SDL's belongs to its event thread,
+    // and two threads on one Xlib connection gave daytona_recomp a window that
+    // measured 0x0 for good on a Steam Deck.
+    Display* own = XOpenDisplay(nullptr);
+    g_window.display = own != nullptr ? own : display;
+    g_window.window = xwindow;
+    REXLOG_WARN("rl_plume: presenting into the application's X11 window ({:#x})", uint64_t(xwindow));
+    return true;
+}
+#else
+bool HaveWindow() { return false; }
 #endif
 uint32_t g_scale = 1;                  // the internal resolution (see HostViewport)
 std::atomic<int> g_scale_request{1};   // 0 = as many as fill the window's height
@@ -303,8 +357,8 @@ const Indices& Idx() {
 
 // ---------------------------------------------------------------- the shaders
 //
-// A translated shader is kept in rally_shaders.bin beside the executable, by
-// the hash of the game's container. The file is made from the game's own data,
+// A translated shader is kept in rally_shaders.bin in the cache folder (see
+// ShaderFilePath), by the hash of the game's container. The file is made from the game's own data,
 // so it is not shipped: a shader the file does not have is translated and
 // compiled here the first time the game creates it (rl_shader_build.cpp), on
 // threads of its own, and the file is written again when they are done.
@@ -356,11 +410,46 @@ std::deque<uint64_t> g_build_queue;
 std::set<uint64_t> g_build_queued, g_building, g_build_failed;
 uint64_t g_wanted_now = 0;   // a draw is waiting for this one: it goes first
 bool g_file_loaded = false, g_builders_started = false, g_builders_stop = false, g_shaders_dirty = false;
+bool g_compiler_usable = false;   // decided once, in StartShaderBuilders
 std::vector<std::thread> g_builders;
 uint32_t g_built_count = 0, g_build_total = 0;
 std::chrono::steady_clock::time_point g_build_began;
 
-std::filesystem::path ShaderFilePath() { return rex::filesystem::GetExecutableFolder() / "rally_shaders.bin"; }
+// The shader file lives in the cache folder ([Storage] cache_path, "cache"
+// beside the executable by default; SetShaderFileFolder), so a game in a folder
+// it cannot write still keeps its shaders when the cache is pointed elsewhere.
+// A file beside the executable (where earlier builds kept it) is still read when
+// the cache has none; new work then goes to the cache folder.
+std::filesystem::path g_shader_folder;   // set before the game starts
+std::atomic<bool> g_shader_save_warned{false};   // the "could not be saved" line, said once
+
+std::filesystem::path ShaderFilePath() {
+    return (g_shader_folder.empty() ? rex::filesystem::GetExecutableFolder() : g_shader_folder) / "rally_shaders.bin";
+}
+std::filesystem::path OldShaderFilePath() { return rex::filesystem::GetExecutableFolder() / "rally_shaders.bin"; }
+
+// A start problem only the player can fix, where the game would otherwise go on
+// in a black window with the reason in the log alone: one message box that says
+// what is missing and what to do, then the program ends. The process ends the
+// way closing the window ends it (the SDK's std::_Exit), so nothing waits on the
+// renderer's lock this thread holds.
+[[noreturn]] void EndWithMessage(const std::string& text) {
+    std::string flat = text;
+    std::replace(flat.begin(), flat.end(), '\n', ' ');
+    REXLOG_ERROR("rl_plume: {}", flat);
+    rex::FlushLogging();
+#ifdef _WIN32
+    const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
+    std::wstring wide(size_t(std::max(n, 0)), L'\0');
+    if (n > 0) MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), wide.data(), n);
+    MessageBoxW(nullptr, wide.c_str(), L"SEGA Rally Online Arcade", MB_OK | MB_ICONERROR | MB_TOPMOST | MB_SETFOREGROUND);
+#else
+    rex::ShowSimpleMessageBox(rex::SimpleMessageBoxType::Error, text);
+#endif
+    std::fflush(stdout);
+    std::fflush(stderr);
+    std::_Exit(1);
+}
 
 bool HasFormFor(const ShaderRecord& r, bool spirv) { return spirv ? !r.spirv.empty() : !r.dxil.empty(); }
 
@@ -375,10 +464,19 @@ void AddRecordLocked(std::unique_ptr<ShaderRecord> record) {
 void LoadShaderFileLocked() {
     if (g_file_loaded) return;
     g_file_loaded = true;
-    const std::filesystem::path path = ShaderFilePath();
+    std::filesystem::path path = ShaderFilePath();
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec) && OldShaderFilePath() != path &&
+        std::filesystem::exists(OldShaderFilePath(), ec)) {
+        // A developer's file from before the cache folder: read it; what is
+        // built from here on is written to the cache folder.
+        REXLOG_WARN("rl_plume: no shader file in {} yet; reading the one beside the executable",
+                    rex::path_to_utf8(path.parent_path()));
+        path = OldShaderFilePath();
+    }
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        REXLOG_WARN("rl_plume: {} is not there yet", path.string());
+        REXLOG_WARN("rl_plume: {} is not there yet", rex::path_to_utf8(path));
         return;
     }
     const std::streamsize size = in.tellg();
@@ -473,10 +571,26 @@ void SaveShaderFile(std::vector<const ShaderRecord*> records) {
     const std::filesystem::path path = ShaderFilePath();
     std::filesystem::path temporary = path;
     temporary += ".tmp";
+    // A file that cannot be written costs the next start the same build again,
+    // nothing more: the shaders stay in memory for this run. Said once.
+    std::error_code ec;
+    const auto could_not = [&](const std::string& why) {
+        std::filesystem::remove(temporary, ec);
+        if (g_shader_save_warned.exchange(true)) return;
+        REXLOG_ERROR("rl_plume: the translated shaders could not be saved to {} ({}). The game goes on with "
+                     "them in memory, but the next start has to build them again. Point [Storage] cache_path "
+                     "in rally.ini at a folder that can be written.",
+                     rex::path_to_utf8(path), why);
+    };
+    std::filesystem::create_directories(path.parent_path(), ec);
+    if (ec) {
+        could_not("its folder could not be made: " + ec.message());
+        return;
+    }
     {
         std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
         if (!out) {
-            REXLOG_WARN("rl_plume: {} could not be written", temporary.string());
+            could_not("the folder cannot be written");
             return;
         }
         out.write(reinterpret_cast<const char*>(&h), sizeof(h));
@@ -485,17 +599,17 @@ void SaveShaderFile(std::vector<const ShaderRecord*> records) {
         out.write(reinterpret_cast<const char*>(elements.data()), std::streamsize(elements.size() * sizeof(FileElement)));
         out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
         if (!out) {
-            REXLOG_WARN("rl_plume: {} could not be written", temporary.string());
+            out.close();
+            could_not("the write failed; is the disk full?");
             return;
         }
     }
-    std::error_code ec;
     std::filesystem::rename(temporary, path, ec);
     if (ec) {
-        REXLOG_WARN("rl_plume: {} could not be put in place: {}", path.string(), ec.message());
+        could_not("the new file could not take the old one's place: " + ec.message());
         return;
     }
-    REXLOG_WARN("rl_plume: {} shaders written to {} ({} KB)", records.size(), path.string(),
+    REXLOG_WARN("rl_plume: {} shaders written to {} ({} KB)", records.size(), rex::path_to_utf8(path),
                 (data_start + data.size()) / 1024);
 }
 
@@ -503,7 +617,7 @@ void SaveShaderFile(std::vector<const ShaderRecord*> records) {
 // built: the game has created it, the renderer knows which form it needs, the
 // compiler is here, and the newest record does not have that form.
 void QueueIfNeededLocked(uint64_t hash) {
-    if (!g_builders_started || !rl_shader_build::Available()) return;
+    if (!g_builders_started || !g_compiler_usable) return;
     if (g_containers.find(hash) == g_containers.end()) return;
     if (g_build_queued.count(hash) != 0 || g_building.count(hash) != 0 || g_build_failed.count(hash) != 0) return;
     const bool spirv = g_shader_format == plume::RenderShaderFormat::SPIRV;
@@ -597,11 +711,36 @@ void StartShaderBuilders() {
     LoadShaderFileLocked();
     if (g_builders_started) return;
     g_builders_started = true;
-    if (!rl_shader_build::Available()) {
+    bool compiler = rl_shader_build::Available();
+#ifdef _WIN32
+    // On D3D12 the compiler alone is not enough: dxil.dll signs what it makes,
+    // and D3D12 refuses an unsigned shader (rl_shader_build.cpp loads it first).
+    if (compiler && g_shader_format == plume::RenderShaderFormat::DXIL && GetModuleHandleW(L"dxil.dll") == nullptr) {
+        compiler = false;
+    }
+#endif
+    // RL_TEST_NO_COMPILER=1: as if the two libraries were not there, a test of
+    // the message below.
+    if (const char* test = std::getenv("RL_TEST_NO_COMPILER"); test != nullptr && test[0] == '1') compiler = false;
+    if (!compiler) {
+        const bool spirv = g_shader_format == plume::RenderShaderFormat::SPIRV;
+        size_t usable = 0;
+        for (const auto& [hash, record] : g_latest) usable += HasFormFor(*record, spirv) ? 1 : 0;
         REXLOG_WARN("rl_plume: no shader compiler beside the executable (dxcompiler.dll and dxil.dll): a shader that "
-                    "rally_shaders.bin does not have cannot be made here");
+                    "rally_shaders.bin does not have cannot be made here ({} in the file are usable)", usable);
+        // Nothing to draw with at all: the window would stay black.
+        if (usable == 0) {
+            EndWithMessage(
+                "SEGA Rally Online Arcade cannot draw the game: the shader compiler is missing.\n\n"
+                "Two files must be in the same folder as rally.exe: dxcompiler.dll and dxil.dll. "
+                "They come with the game's download; put them back (unzip the download again if "
+                "need be) and start the game again.\n\n"
+                "The game uses them on its first start to prepare its shaders, and keeps the result "
+                "in its cache folder, so a later start does not need them.");
+        }
         return;
     }
+    g_compiler_usable = true;
     for (const auto& [hash, bytes] : g_containers) QueueIfNeededLocked(hash);
     const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 3u, 14u) - 2u;
     for (uint32_t i = 0; i < threads; ++i) g_builders.emplace_back(BuilderThread);
@@ -1133,28 +1272,48 @@ bool InitLocked() {
         REXLOG_WARN("rl_plume: internal resolution {} times the game's ({}x{})", g_scale, 1280 * g_scale, 720 * g_scale);
     }
 
+    // RL_TEST_NO_DEVICE=1: as if neither D3D12 nor Vulkan were there, a test of
+    // the message below on a PC that has both.
+    const char* no_device_test = std::getenv("RL_TEST_NO_DEVICE");
+    const bool no_device = no_device_test != nullptr && no_device_test[0] == '1';
 #ifdef _WIN32
     // RL_PLUME_BACKEND=vulkan: a test switch, to run the path a Steam Deck uses
     // on a Windows PC.
     const char* backend_opt = std::getenv("RL_PLUME_BACKEND");
-    if (backend_opt == nullptr || std::string_view(backend_opt) != "vulkan") {
+    if (!no_device && (backend_opt == nullptr || std::string_view(backend_opt) != "vulkan")) {
         g_interface = plume::CreateD3D12Interface();
         g_backend = "D3D12";
+        if (g_interface != nullptr) {
+            g_device = g_interface->createDevice();
+            if (g_device == nullptr) {
+                // A D3D12 that offers no device (an old card, a driver that is
+                // too old): Vulkan may still work.
+                REXLOG_WARN("rl_plume: D3D12 interface created but createDevice() failed; trying Vulkan");
+                g_interface.reset();
+            }
+        }
     }
 #endif
-    if (g_interface == nullptr) {
+    if (g_interface == nullptr && !no_device) {
         g_interface = plume::CreateVulkanInterface();
         g_backend = "Vulkan";
+        if (g_interface != nullptr) {
+            g_device = g_interface->createDevice();
+            if (g_device == nullptr) {
+                REXLOG_WARN("rl_plume: Vulkan interface created but createDevice() failed");
+                g_interface.reset();
+            }
+        }
     }
-    if (g_interface == nullptr) {
-        REXLOG_WARN("rl_plume: no render interface could be created");
-        return false;
-    }
-    g_device = g_interface->createDevice();
-    if (g_device == nullptr) {
-        REXLOG_WARN("rl_plume: {} interface created but createDevice() failed", g_backend);
-        g_interface.reset();
-        return false;
+    if (g_interface == nullptr || g_device == nullptr) {
+        // Nothing can be drawn this run: say so instead of a black window.
+        EndWithMessage(
+            "SEGA Rally Online Arcade could not start its graphics: this PC offered neither "
+            "Direct3D 12 nor Vulkan.\n\n"
+            "Install the latest driver for your graphics card from its maker (AMD, Intel or "
+            "NVIDIA) and start the game again. A very old graphics card may not be able to run "
+            "the game.\n\n"
+            "The log file in the logs folder beside rally.exe has the details.");
     }
     g_shader_format = g_interface->getCapabilities().shaderFormat;
     const auto& desc = g_device->getDescription();
@@ -1216,8 +1375,8 @@ bool EnsureSwapchain() {
         REXLOG_WARN("rl_plume: swap chain resized to {}x{}", g_swapchain->getWidth(), g_swapchain->getHeight());
         return !g_swapchain->needsResize();
     }
-#ifdef _WIN32
-    if (g_window == nullptr) return false;
+#if defined(_WIN32) || defined(__linux__)
+    if (!HaveWindow()) return false;
     // Without tearing and without waiting for the display, as daytona_recomp
     // does it. D3D12: "present wait" makes a present with vsync on use sync
     // interval 0 without the tearing flag. Vulkan: the mailbox mode, which
@@ -4983,6 +5142,21 @@ void SetOverlayPreDraw(std::function<void()> fn) {
 }
 
 void SetVsync(bool on) { g_vsync_request.store(on); }
+
+void SetShaderFileFolder(const std::filesystem::path& folder) {
+    std::lock_guard<std::mutex> lock(g_shaders_mutex);
+    g_shader_folder = folder;
+}
+
+bool ShaderBuildProgress(uint32_t& done, uint32_t& total) {
+    std::lock_guard<std::mutex> lock(g_shaders_mutex);
+    if (g_build_queue.empty() && g_building.empty()) return false;
+    total = g_build_total;
+    // Finished either way: built, or given up on (those are not retried).
+    const size_t left = g_build_queue.size() + g_building.size();
+    done = total > left ? uint32_t(total - left) : 0;
+    return true;
+}
 
 void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size) {
     if (!Enabled() || container == nullptr || size == 0) return;

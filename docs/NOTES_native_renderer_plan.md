@@ -425,10 +425,13 @@ Each step is checked against the emulated renderer before the next starts.
    waits for it, and the file is written when they are done (BUILDING.md).
    A first run with no file: 1,056 shaders in 5.4 s for D3D12, 3.8 s for
    Vulkan, on ten threads. Still to do: the same on Linux (the compiler is a
-   shared object there), shipping the two compiler libraries with a release
-   and their licence texts, a place for the file that is writable when the
-   game is installed somewhere read-only, and something on screen while a
-   first run builds.*
+   shared object there), and shipping the two compiler libraries with a
+   release and their licence texts. Since done (2026-12-22): the file lives in
+   the cache folder (`[Storage] cache_path`; one beside the executable is still
+   read), a failed write is said once in the log, "Preparing shaders: n of m"
+   shows while builders are busy, and a message box names the two libraries
+   when they are missing and the file has nothing usable. The native renderer
+   is now the default; `--gpu_plugin=xenos` gives the emulated one.*
 3. **Front end first.** *Done: boot screens, title and menus match the
    emulated renderer's pictures (compared at the same moments; the menu movies
    dissolve between clips, so compare more than one frame).* What it took, all

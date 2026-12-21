@@ -118,9 +118,10 @@ whole game compiles again).
 
 ## The native renderer (being built)
 
-The game is drawn by the SDK's emulated GPU unless `--gpu_plugin=plume` is on
-the command line. With it the emulated GPU does not run and `src/rl_plume.cpp`
-draws: the boot screens, the title, the menus and a race. See `docs/NOTES_native_renderer_plan.md`.
+The game is drawn by the native renderer, `src/rl_plume.cpp`, by default: the
+boot screens, the title, the menus and a race. `--gpu_plugin=xenos` on the
+command line draws through the SDK's emulated GPU instead, the reference the
+native renderer is checked against. See `docs/NOTES_native_renderer_plan.md`.
 
 It needs the game's shaders translated, on the machine that has the game. The
 game does that itself: XenosRecomp's translator is built in
@@ -129,13 +130,19 @@ shader compiler's two libraries beside the executable (`dxcompiler.dll` and
 `dxil.dll`, from a DirectXShaderCompiler release or from
 `thirdparty/dxc-bin/bin/x64` of a XenosRecomp checkout) a shader that
 `rally_shaders.bin` does not have is translated and compiled the first time the
-game creates it, on threads of its own, and the file is written beside the
-executable when they are done. The game creates all 1,056 of its shaders as it
-starts: a first run builds them in about five seconds on a twelve-thread
-processor, while the boot screens show. Only the form the renderer in use needs
-is built (DXIL for D3D12, SPIR-V for Vulkan); the other is added by the first
-run that needs it. Without the two libraries the game draws only what the file
-already has. Windows only so far.
+game creates it, on threads of its own, and the file is written to the cache
+folder (`[Storage] cache_path` in `rally.ini`, `cache` beside the executable by
+default) when they are done. A file beside the executable, where earlier builds
+kept it, is still read when the cache folder has none; what is built after that
+goes to the cache folder. If the file cannot be written, the log says so once
+and the game goes on with the shaders in memory. The game creates all 1,056 of
+its shaders as it starts: a first run builds them in about five seconds on a
+twelve-thread processor, while the boot screens show with "Preparing shaders:
+n of m" at the bottom left. Only the form the renderer in use needs is built
+(DXIL for D3D12, SPIR-V for Vulkan); the other is added by the first run that
+needs it. Without the two libraries the game draws only what the file already
+has, and when the file has nothing usable either, a message box names the two
+files and the game ends. Windows only so far.
 
 The same file can be made ahead of time, which is how the translator is
 worked on:
@@ -158,7 +165,9 @@ A file built by the game and one built by the script hold the same entries
 `rally_shaders.bin` is made from the game's data: do not commit or share it.
 
 `RL_PLUME_BACKEND=vulkan` runs the native renderer on Vulkan instead of D3D12
-on Windows (a test switch; it draws the same pictures).
+on Windows (a test switch; it draws the same pictures). When D3D12 offers no
+device the renderer tries Vulkan by itself; when neither works a message box
+says so and the game ends.
 
 Under the native renderer F4 opens the settings screen, and `rally.ini` beside
 the executable (written at the first run) holds the settings, with the same
@@ -216,6 +225,13 @@ Switches for looking into the native renderer (environment variables):
 - `RL_TEST_OPEN_SETTINGS=<swap>` opens the settings screen at that swap, and
   `RL_TEST_SAVE_SETTINGS=<name>=<value>` then sets that setting and saves: for
   checks that need no key press.
+- `RL_TEST_NO_DEVICE=1` acts as if neither D3D12 nor Vulkan were there, and
+  `RL_TEST_NO_COMPILER=1` as if the two compiler libraries were missing: for
+  seeing the start-up messages on a PC that has everything.
+- `RL_NOAUDIO=1` never opens a sound device (silent, for unattended runs), and
+  with it `RL_AUDIO_DUMP=<file>` writes the game's front left and right sound
+  to that file as raw 32-bit float stereo at 48 kHz. Without a sound device the
+  game goes on in silence and the log says so (`src/rl_null_audio.cpp`).
 - `RL_DUMP_FRAME` (above) works with either renderer.
 
 `shaders/blit.hlsl` is the renderer's one shader of its own (the copy, the copy
@@ -228,5 +244,13 @@ through the gamma ramp, and depth as bytes); after editing it,
 out/build/win-amd64-release/rally.exe --game_data_root=extracted
 ```
 
-A copy of the executable with the game data in an `assets` folder beside it
-runs with no arguments.
+This draws with the native renderer; add `--gpu_plugin=xenos` for the
+emulated one. A copy of the executable with the game data in an `assets`
+folder beside it runs with no arguments.
+
+The keyboard drives as in daytona_recomp: steer with Left / Right or A / D,
+accelerate with Up or W, brake with Down or S; Space (or 2) is A, Backspace
+(or 4) is B, Return or Escape is Start. Every key can be changed in F4. A
+steering wheel is left alone unless `[Wheel] enabled = true` is in `rally.ini`
+(or the "wheel" row in F4 is ticked and saved): this port has not been tried
+with one yet.

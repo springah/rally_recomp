@@ -1,12 +1,12 @@
 // SEGA Rally Online Arcade (XBLA) - ReXGlue static recompilation
 // Title ID: 58410AC2
 //
-// The first form of the port: the game runs on the SDK's emulated GPU
-// (--gpu_plugin=xenos). That renderer is here as a reference to build and
-// check a native renderer against, the way daytona_recomp's was built; it is
-// not meant to be the product.
+// The game is drawn by the port's native renderer (src/rl_plume.cpp) by
+// default. The SDK's emulated GPU (--gpu_plugin=xenos) stays as the reference
+// the native renderer is checked against, as in daytona_recomp.
 
 #include "rally_init.h"
+#include "rl_null_audio.h"
 #include "rl_overlay_font.h"
 #include "rl_plume.h"
 #include "rl_settings.h"
@@ -19,6 +19,7 @@
 #include <rex/logging/api.h>
 #include <rex/rex_app.h>
 #include <rex/runtime.h>
+#include <rex/ui/imgui_dialog.h>
 #include <rex/ui/imgui_drawer.h>
 #include <rex/ui/immediate_drawer.h>
 #include <rex/ui/keybinds.h>
@@ -27,6 +28,7 @@
 #include <imgui.h>
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
@@ -68,6 +70,43 @@ ImFont* PickOverlayFont(float display_height) {
   return rl_settings::PickFontWithSteps(g_overlay_fonts, kOverlayFontSizes, int(std::size(kOverlayFontSizes)),
                                         display_height);
 }
+
+// "Preparing shaders: 412 of 1056", small, at the bottom left of the picture,
+// while the renderer's builder threads are busy: on a first start the game's
+// screens wait for their shaders (5 s on a fast PC, perhaps 30 on a slow one)
+// and would otherwise look stuck. Takes no input and leaves the pads to the
+// game. Opened from the overlay hook (on the game's thread); it closes itself,
+// and deletes itself, when the builders are done.
+class ShaderNotice;
+ShaderNotice* g_shader_notice = nullptr;   // the game's thread only
+
+class ShaderNotice final : public rex::ui::ImGuiDialog {
+ public:
+  explicit ShaderNotice(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) { g_shader_notice = this; }
+  ~ShaderNotice() override { g_shader_notice = nullptr; }
+
+ protected:
+  void OnDraw(ImGuiIO& io) override {
+    uint32_t done = 0, total = 0;
+    if (!rl_plume::ShaderBuildProgress(done, total)) {
+      Close();
+      return;
+    }
+    ImFont* font = PickOverlayFont(io.DisplaySize.y);
+    if (font != nullptr) ImGui::PushFont(font, font->LegacySize);
+    const float margin = io.DisplaySize.y * 0.03f;
+    ImGui::SetNextWindowPos(ImVec2(margin, io.DisplaySize.y - margin), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
+    ImGui::SetNextWindowBgAlpha(0.6f);
+    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
+                                        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
+                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings;
+    if (ImGui::Begin("##rl_shader_notice", nullptr, kFlags)) {
+      ImGui::Text("Preparing shaders: %u of %u", done, total);
+    }
+    ImGui::End();
+    if (font != nullptr) ImGui::PopFont();
+  }
+};
 }  // namespace
 
 #define RALLY_STR2(x) #x
@@ -85,6 +124,9 @@ class RallyApp : public rex::ReXApp {
       rl_plume::SetImGuiDrawer(nullptr);
       g_pad_claim_drawer.store(nullptr);
       rex::ui::UnregisterBind("bind_settings");
+      // A shader notice still up owns itself; nothing draws it any more, so it
+      // goes here, before the drawer it is registered with.
+      delete g_shader_notice;
     }
   }
 
@@ -123,6 +165,9 @@ class RallyApp : public rex::ReXApp {
     if (paths.game_data_root.empty()) {
       paths.game_data_root = exe_dir / "assets";
     }
+    // The translated shaders go in the cache folder, not beside the executable,
+    // whose folder may not be writable.
+    rl_plume::SetShaderFileFolder(paths.cache_root);
     config_path_copy_ = paths.config_path;
   }
 
@@ -130,8 +175,8 @@ class RallyApp : public rex::ReXApp {
   // in its own section.
   bool OnSaveSettings() override { return rl_settings::SaveWithRows(config_path_copy_); }
 
-  // The overlay under the native renderer. With --gpu_plugin=plume the GPU
-  // plugin declines presentation, so the SDK makes neither an ImGui drawer nor
+  // The overlay under the native renderer. Its GPU plugin (plume) declines
+  // presentation, so the SDK makes neither an ImGui drawer nor
   // the F4 key: the app owns both, as in daytona_recomp, and rl_plume draws.
   // (Under the emulated renderer the SDK has its own overlay and this is not
   // used.)
@@ -193,6 +238,19 @@ class RallyApp : public rex::ReXApp {
           REXLOG_WARN("rally: test save of '{}': {}", text, saved ? "saved" : "not saved: " + why);
         }
       }
+      // The shader notice, once the builders have been busy for half a second:
+      // a shader or two made in the middle of a race is not worth a flash.
+      if (g_shader_notice == nullptr) {
+        uint32_t done = 0, total = 0;
+        if (!rl_plume::ShaderBuildProgress(done, total)) {
+          shaders_busy_since_ = {};
+        } else if (shaders_busy_since_ == std::chrono::steady_clock::time_point{}) {
+          shaders_busy_since_ = std::chrono::steady_clock::now();
+        } else if (std::chrono::steady_clock::now() - shaders_busy_since_ >= std::chrono::milliseconds(500)) {
+          new ShaderNotice(overlay_imgui_.get());   // owns itself
+          shaders_busy_since_ = {};
+        }
+      }
       const int toggles = overlay_toggle_requests_.exchange(0);
       if ((toggles & 1) == 0) return;   // an even count cancels out
       if (overlay_settings_ != nullptr) {
@@ -214,17 +272,31 @@ class RallyApp : public rex::ReXApp {
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
     // Since the SDK's GPU-plugin split an empty gpu_plugin means "no GPU":
-    // name the emulated renderer unless the command line named one.
+    // the native renderer unless the command line named one, as in
+    // daytona_recomp. --gpu_plugin=xenos still gives the emulated renderer,
+    // the reference the native one is checked against.
     if (config.gpu_plugin.empty()) {
-      config.gpu_plugin = "xenos";
+      config.gpu_plugin = "plume";
     }
     // The game leaves texture fetch constants of the "invalid" type bound
     // (about 70 warnings a second on the attract screen); the emulated GPU
     // refuses such a draw unless told otherwise. Same setting as daytona_recomp.
     rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
-    // --gpu_plugin=plume: the native renderer, being built. That plugin keeps
-    // the game running and draws nothing; src/rl_plume.cpp draws.
+    // plume: the native renderer. That plugin keeps the game running and draws
+    // nothing; src/rl_plume.cpp draws.
     rl_plume::SetEnabled(config.gpu_plugin == "plume");
+    if (config.gpu_plugin == "xenos") {
+      REXLOG_WARN("--gpu_plugin=xenos: drawn by the emulated renderer, not the native one");
+    }
+    // Sound: the SDK's SDL back end, but silent instead of dead when no
+    // playback device opens (rl_null_audio.h says why the game would end).
+    // RL_NOAUDIO=1 never opens a device: for unattended runs.
+    if (std::getenv("RL_NOAUDIO") != nullptr) {
+      config.audio_factory = REX_AUDIO_BACKEND(rl_null_audio::NullAudioSystem);
+      REXLOG_WARN("RL_NOAUDIO set: the silent audio back end, there will be no sound");
+    } else {
+      config.audio_factory = REX_AUDIO_BACKEND(rl_null_audio::ResilientAudioSystem);
+    }
     rl_settings::LogWarnings();   // what rally.ini said that was not understood
   }
 
@@ -245,6 +317,7 @@ class RallyApp : public rex::ReXApp {
   std::unique_ptr<rex::ui::SettingsDialog> overlay_settings_;
   std::atomic<int> overlay_toggle_requests_{0};
   uint64_t overlay_swaps_ = 0;
+  std::chrono::steady_clock::time_point shaders_busy_since_{};   // the game's thread only
 };
 
 REX_DEFINE_APP(rally, RallyApp::Create)
