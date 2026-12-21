@@ -81,6 +81,9 @@ set(RALLY_SOURCES
     # RL_TRACE_D3D9=1 / RL_DUMP_SHADERS=1: counts the game's D3D9 calls and
     # collects the shaders it creates (pass-through hooks, off by default).
     src/rl_d3d9_trace.cpp
+    # RL_AUTOPILOT_SCRIPT="25:Start 30:A ...": scripted pad presses for an
+    # unattended test run (off by default).
+    src/rl_autopilot.cpp
 )
 
 set(RALLY_MANIFEST_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.manifest")

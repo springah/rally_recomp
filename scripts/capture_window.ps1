@@ -1,5 +1,9 @@
+# Saves a picture of the game's window (PrintWindow: works while the window is
+# behind others). -ProcessId picks one instance when several are running;
+# without it the first process named -ProcessName that has a window is taken.
 param(
     [string]$ProcessName = "rally",
+    [int]$ProcessId = 0,
     [Parameter(Mandatory = $true)][string]$OutFile
 )
 
@@ -14,7 +18,11 @@ public class Win32Cap {
 }
 "@
 
-$proc = Get-Process -Name $ProcessName -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+if ($ProcessId -ne 0) {
+    $proc = Get-Process -Id $ProcessId -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 }
+} else {
+    $proc = Get-Process -Name $ProcessName -ErrorAction Stop | Where-Object { $_.MainWindowHandle -ne 0 } | Select-Object -First 1
+}
 if ($null -eq $proc) { throw "no window" }
 $hwnd = $proc.MainWindowHandle
 

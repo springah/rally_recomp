@@ -5,12 +5,14 @@ on Windows, built on the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk),
 the same way as [daytona_recomp](https://github.com/springah/daytona_recomp).
 No game files are included: you bring your own copy.
 
-> **Status: early.** The game builds, starts, and plays its attract demo: title
-> screen, a demo race and the ranking table draw correctly. It then crashes
-> while loading the second demo, about three minutes in. Nothing else has been
-> tried yet: no input, no menus, no played race, no sound check. It draws through
-> the SDK's emulated GPU, which is here as a reference for a native renderer and
-> is not meant to be the product. Nothing is released.
+> **Status: early.** The game builds, starts, and plays: title screen, menus,
+> saving, and a race on the Tropical stage have been driven by a scripted pad
+> and draw correctly. The attract loop crashes while loading its second demo,
+> about three minutes in (cause narrowed, not fixed). Not tried yet: a real
+> controller, sound, the other stages and modes, split screen. It draws through
+> the SDK's emulated GPU, which is here as a reference for a native renderer
+> ([the plan](docs/NOTES_native_renderer_plan.md)) and is not meant to be the
+> product. Nothing is released.
 
 > **Built with heavy use of AI coding tools.** A hobby project: expect rough
 > edges. No warranty.

@@ -92,8 +92,15 @@ whole game compiles again).
   at the first. Each one logged needs a seed in `rally_functions.toml`.
 - `RL_TRACE_D3D9=1` logs, every 600 frames, how often each of the game's D3D9
   entry points was called and how many shaders were created and drawn with
-  (`src/rl_d3d9_trace.cpp`). `RL_DUMP_SHADERS=1` also writes the shader
+  (`src/rl_d3d9_trace.cpp`), with a census of primitive types, texture formats,
+  render targets and resolves. `RL_DUMP_SHADERS=1` also writes the shader
   containers the game creates to `rl_shaders/` in the working directory.
+- `RL_AUTOPILOT_SCRIPT="26:Start 34:A 42:A 50:A 58:A 72:Drive"` presses pad
+  buttons at the given seconds where the game reads its controller, so a test
+  run needs no input to the window (`src/rl_autopilot.cpp`). That script goes
+  from the title screen into a Championship race and holds the throttle.
+- `scripts/capture_window.ps1 -ProcessId <pid> -OutFile <png>` saves a picture
+  of the game's window, also when it is behind other windows.
 
 ## Run
 

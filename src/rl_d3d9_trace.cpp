@@ -20,6 +20,9 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 
+#include <fmt/format.h>
+
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
@@ -27,7 +30,9 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
+#include <string>
 #include <set>
 #include <unordered_map>
 #include <unordered_set>
@@ -71,6 +76,19 @@ std::set<uint64_t> g_used_vs, g_used_ps;
 std::set<std::pair<uint64_t, uint64_t>> g_used_pairs;
 uint64_t g_draws_unknown_shader = 0;
 
+// State census (all under g_shader_mutex): what kinds of thing the game draws
+// with, read from the arguments of the calls and the D3D objects they name.
+// Object layouts are XDK 20500's d3d9.h (the game's device offsets match it).
+uint64_t g_prim_types[3][32];                       // [indexed, plain, user-pointer][D3DPRIMITIVETYPE]
+uint64_t g_index_count = 0;                         // indices given to DrawIndexedVertices
+std::map<uint32_t, uint64_t> g_texture_kinds;       // (dimension << 8 | GPU format) -> SetTexture calls
+std::map<uint32_t, std::pair<uint32_t, uint32_t>> g_texture_max;  // same key -> largest width, height
+std::set<uint32_t> g_textures_seen;                 // distinct texture objects
+std::map<std::string, uint64_t> g_color_targets;    // "WxH fmt F msaa M" -> SetRenderTarget calls
+std::map<std::string, uint64_t> g_depth_targets;
+std::map<std::string, uint64_t> g_resolves;         // "flags X -> dim D fmt F WxH" -> Resolve calls
+std::set<uint32_t> g_decls_seen;                    // distinct vertex declarations set
+
 bool Enabled() {
     static const bool on = std::getenv("RL_TRACE_D3D9") != nullptr || std::getenv("RL_DUMP_SHADERS") != nullptr;
     return on;
@@ -106,6 +124,36 @@ uint64_t Fnv1a(const uint8_t* p, size_t n) {
         h *= 1099511628211ull;
     }
     return h;
+}
+
+// A D3DBaseTexture: the D3DResource header is 0x18 bytes, MipFlush follows, and
+// the GPU texture fetch constant (6 dwords) sits at +0x1C.
+void CensusTexture(uint32_t tex, const uint8_t* base) {
+    if (tex < 0x10000u) return;
+    const uint8_t* fc = base + tex + 0x1C;
+    const uint32_t d1 = LoadBE32(fc + 4), d2 = LoadBE32(fc + 8), d5 = LoadBE32(fc + 20);
+    const uint32_t key = (((d5 >> 9) & 3u) << 8) | (d1 & 0x3Fu);
+    g_texture_kinds[key] += 1;
+    auto& mx = g_texture_max[key];
+    const bool volume = ((d5 >> 9) & 3u) == 2;  // 3D: width 11 bits, height 11, depth 10
+    mx.first = std::max(mx.first, (d2 & (volume ? 0x7FFu : 0x1FFFu)) + 1);
+    mx.second = std::max(mx.second, (volume ? (d2 >> 11) & 0x7FFu : (d2 >> 13) & 0x1FFFu) + 1);
+    if (g_textures_seen.size() < 100000) g_textures_seen.insert(tex);
+}
+
+// A D3DSurface used as a render target: SurfaceInfo at +0x18 (MSAA samples in
+// bits 16-17), ColorInfo / DepthInfo at +0x1C (format from bit 16), then the
+// size word at +0x24: width - 1 in its top 14 bits, height - 1 in the next 15
+// (checked against the resolves: 0x13FC16F8 is the 1280x736 main target, 736
+// being 720 rounded up to the 32-line tile).
+std::string DescribeSurface(uint32_t surface, const uint8_t* base, bool depth) {
+    if (surface < 0x10000u) return "none";
+    const uint8_t* p = base + surface;
+    const uint32_t info = LoadBE32(p + 0x18), fmt = LoadBE32(p + 0x1C), size = LoadBE32(p + 0x24);
+    char text[96];
+    std::snprintf(text, sizeof(text), "%ux%u fmt %u msaa %u", (size >> 18) + 1, ((size >> 3) & 0x7FFFu) + 1,
+                  depth ? (fmt >> 16) & 1u : (fmt >> 16) & 0xFu, (info >> 16) & 3u);
+    return text;
 }
 
 // r3 of D3DDevice_CreatePixelShader / _CreateVertexShader is the container
@@ -163,6 +211,24 @@ void Dump(const char* reason) {
         REXLOG_WARN("  shaders drawn with so far: {} vertex, {} pixel, {} vertex+pixel pairs ({} draws with a "
                     "shader object no create call returned)",
                     g_used_vs.size(), g_used_ps.size(), g_used_pairs.size(), g_draws_unknown_shader);
+        static const char* const kDrawKind[3] = {"DrawIndexedVertices", "DrawVertices", "DrawVerticesUP"};
+        for (int k = 0; k < 3; ++k) {
+            std::string line;
+            for (int t = 0; t < 32; ++t) {
+                if (g_prim_types[k][t]) line += fmt::format(" type {}: {}", t, g_prim_types[k][t]);
+            }
+            if (!line.empty()) REXLOG_WARN("  census {} primitive types:{}", kDrawKind[k], line);
+        }
+        REXLOG_WARN("  census indices drawn (DrawIndexedVertices): {}; distinct textures set: {}; distinct vertex "
+                    "declarations set: {}", g_index_count, g_textures_seen.size(), g_decls_seen.size());
+        for (const auto& [key, count] : g_texture_kinds) {
+            const auto& mx = g_texture_max[key];
+            REXLOG_WARN("  census texture dimension {} format {:>2}: {} SetTexture calls, largest {}x{}", key >> 8,
+                        key & 0xFF, count, mx.first, mx.second);
+        }
+        for (const auto& [what, count] : g_color_targets) REXLOG_WARN("  census colour target {}: {}", what, count);
+        for (const auto& [what, count] : g_depth_targets) REXLOG_WARN("  census depth target {}: {}", what, count);
+        for (const auto& [what, count] : g_resolves) REXLOG_WARN("  census resolve {}: {}", what, count);
         if (DumpShaders()) {
             std::ofstream out("rl_shaders_used.txt", std::ios::trunc);
             for (const auto& [vs, ps] : g_used_pairs) {
@@ -188,8 +254,14 @@ void Record(size_t index, const PPCContext& ctx, const uint8_t* base) {
     const int i = static_cast<int>(index);
     static const int kSetVs = IndexOf("D3DDevice_SetVertexShader");
     static const int kSetPs = IndexOf("D3DDevice_SetPixelShader");
+    // BeginVertices is where DrawVerticesUP's draw happens inside the library.
     static const int kDraws[] = {IndexOf("D3DDevice_DrawIndexedVertices"), IndexOf("D3DDevice_DrawVertices"),
                                  IndexOf("D3DDevice_BeginVertices"), IndexOf("D3DDevice_DrawIndexedVerticesUP")};
+    static const int kSetTexture = IndexOf("D3DDevice_SetTexture");
+    static const int kSetTarget = IndexOf("D3DDevice_SetRenderTarget");
+    static const int kSetDepth = IndexOf("D3DDevice_SetDepthStencilSurface");
+    static const int kResolve = IndexOf("D3DDevice_Resolve");
+    static const int kSetDecl = IndexOf("D3DDevice_SetVertexDeclaration");
     if (i == kCreatePs || i == kCreateVsCandidate) {
         t_pending_hash = 0;
         MaybeShader(ctx.r3.u32, base, kEntries[index].sym);
@@ -197,8 +269,42 @@ void Record(size_t index, const PPCContext& ctx, const uint8_t* base) {
         // D3DDevice_SetVertexShader(device, shader) / _SetPixelShader(device, shader): r4.
         std::lock_guard<std::mutex> lock(g_shader_mutex);
         (i == kSetVs ? g_cur_vs : g_cur_ps) = ctx.r4.u32;
-    } else if (i == kDraws[0] || i == kDraws[1] || i == kDraws[2] || i == kDraws[3]) {
+    } else if (i == kSetTexture) {
+        // D3DDevice_SetTexture(device, sampler, texture, pending mask): r5.
         std::lock_guard<std::mutex> lock(g_shader_mutex);
+        CensusTexture(ctx.r5.u32, base);
+    } else if (i == kSetTarget) {
+        // D3DDevice_SetRenderTarget(device, index, surface): r5.
+        std::lock_guard<std::mutex> lock(g_shader_mutex);
+        if (g_color_targets.size() < 64) g_color_targets[DescribeSurface(ctx.r5.u32, base, false)] += 1;
+    } else if (i == kSetDepth) {
+        // D3DDevice_SetDepthStencilSurface(device, surface): r4.
+        std::lock_guard<std::mutex> lock(g_shader_mutex);
+        if (g_depth_targets.size() < 64) g_depth_targets[DescribeSurface(ctx.r4.u32, base, true)] += 1;
+    } else if (i == kResolve) {
+        // D3DDevice_Resolve(device, flags, source rect, destination texture, ...): r4, r6.
+        std::lock_guard<std::mutex> lock(g_shader_mutex);
+        std::string what = fmt::format("flags {:08X} -> ", ctx.r4.u32);
+        if (ctx.r6.u32 >= 0x10000u) {
+            const uint8_t* fc = base + ctx.r6.u32 + 0x1C;
+            const uint32_t d1 = LoadBE32(fc + 4), d2 = LoadBE32(fc + 8), d5 = LoadBE32(fc + 20);
+            what += fmt::format("dimension {} format {} {}x{}", (d5 >> 9) & 3u, d1 & 0x3Fu, (d2 & 0x1FFFu) + 1,
+                                ((d2 >> 13) & 0x1FFFu) + 1);
+        } else {
+            what += "no texture";
+        }
+        if (g_resolves.size() < 96) g_resolves[what] += 1;
+    } else if (i == kSetDecl) {
+        std::lock_guard<std::mutex> lock(g_shader_mutex);
+        if (g_decls_seen.size() < 100000) g_decls_seen.insert(ctx.r4.u32);
+    }
+    if (i == kDraws[0] || i == kDraws[1] || i == kDraws[2] || i == kDraws[3]) {
+        std::lock_guard<std::mutex> lock(g_shader_mutex);
+        // D3DDevice_DrawIndexedVertices(device, type, base vertex, start index, index count);
+        // _DrawVertices(device, type, start vertex, vertex count); _BeginVertices(device, type, ...).
+        const int kind = i == kDraws[0] ? 0 : (i == kDraws[1] ? 1 : 2);
+        g_prim_types[kind][ctx.r4.u32 & 31u] += 1;
+        if (kind == 0) g_index_count += ctx.r7.u32;
         const auto vs = g_object_hash.find(g_cur_vs);
         const auto ps = g_object_hash.find(g_cur_ps);
         if (vs == g_object_hash.end() || ps == g_object_hash.end()) {
