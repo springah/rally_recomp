@@ -131,7 +131,11 @@ python scripts/build_shader_cache.py out/build/win-amd64-release/rl_shaders <Xen
 `rally_shaders.bin` is made from the game's data: do not commit or share it.
 
 `RL_PLUME_BACKEND=vulkan` runs the native renderer on Vulkan instead of D3D12
-on Windows (a test switch; not tried yet).
+on Windows (a test switch; it draws the same pictures).
+
+Under the native renderer F4 opens the settings screen, and `rally.ini` beside
+the executable (written at the first run) holds the settings, with the same
+sections and keys as daytona_recomp's `daytona.ini`.
 
 Switches for looking into the native renderer (environment variables):
 
@@ -151,6 +155,15 @@ Switches for looking into the native renderer (environment variables):
   converts vertices at every draw, `RL_PLUME_SKIP_INDEXED=1` skips the indexed
   draws: for comparing frame times. `RL_PLUME_NO_CULL=1` draws both faces of
   everything.
+- `RL_PLUME_LOG_CONVERTED=1` lists, in each report, the buffers whose vertices
+  were converted at the draw instead of kept, and why.
+- `RL_PLUME_NO_MIPS=1` reads only the first level of every texture.
+  `RL_PLUME_VSYNC=0` or `1` overrides `[Display] vsync`.
+- `RL_FORCE_INTERVAL=1` makes the game present at every vblank in a race too
+  (it asks for every second one): a first test of 60 frames a second.
+- `RL_TEST_OPEN_SETTINGS=<swap>` opens the settings screen at that swap, and
+  `RL_TEST_SAVE_SETTINGS=<name>=<value>` then sets that setting and saves: for
+  checks that need no key press.
 - `RL_DUMP_FRAME` (above) works with either renderer.
 
 `shaders/blit.hlsl` is the renderer's one shader of its own; after editing it,

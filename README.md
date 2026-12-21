@@ -50,5 +50,8 @@ The port's own code is under the [BSD 3-Clause licence](LICENSE).
 
 Third-party code in this repository keeps its own licence: the ReXGlue SDK
 (`thirdparty/rexglue-sdk`), plume (`thirdparty/plume`, MIT), smol-v
-(`thirdparty/smol-v`, MIT or public domain), and the changes to XenosRecomp in
+(`thirdparty/smol-v`, MIT or public domain), the Roboto Medium font embedded
+for the settings screen (`src/rl_overlay_font.h`, Apache License 2.0,
+Copyright 2011 Google Inc., https://github.com/googlefonts/roboto), and the
+changes to XenosRecomp in
 `tools/xenosrecomp-rally.patch` (XenosRecomp is MIT).

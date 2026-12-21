@@ -9,8 +9,14 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <functional>
+#include <memory>
 
 struct PPCContext;
+namespace rex::ui {
+class ImGuiDrawer;
+class ImmediateDrawer;
+}  // namespace rex::ui
 
 namespace rl_plume {
 
@@ -20,12 +26,23 @@ bool Enabled();
 
 // The application's window, to present into. Windows only for now.
 void SetHostWindow(void* native_handle);
+// [Display] vsync: present without tearing. Takes effect when the swap chain is made.
+void SetVsync(bool on);
 
 // Called for every hooked D3D entry point, before and after the game's own code.
 void Pre(size_t index, const PPCContext& ctx, const uint8_t* base);
 void Post(size_t index, const PPCContext& ctx, const uint8_t* base);
 // At the entry of the library routine that sends constant blocks to the GPU.
 void ConstantsSent(const PPCContext& ctx, const uint8_t* base);
+
+// The SDK's overlay (the F4 settings screen and other dialogs). The GPU plugin
+// declines presentation, so the SDK makes no drawer of its own: the app makes
+// an ImGuiDrawer, gives it the back end made here, and hands it over. The hook
+// runs on the game's thread inside every swap, just before the overlay is
+// drawn: the place to open and close dialogs. It must not call back in here.
+void SetImGuiDrawer(rex::ui::ImGuiDrawer* drawer);
+std::unique_ptr<rex::ui::ImmediateDrawer> CreateImmediateDrawer();
+void SetOverlayPreDraw(std::function<void()> fn);
 
 void Shutdown();
 

@@ -181,7 +181,55 @@ updater, the set-up window, and the release forms. For the renderer it means:
 - shared code moves to a common place (the planned plume core) rather than
   being copied a second time.
 
-None of it is built here yet.
+Built so far, each taken from daytona_recomp:
+
+- **The overlay pass** (`rl_plume.cpp`, "the overlay"): the SDK's ImGui
+  drawer draws through the renderer onto the window's image after the game's
+  picture. The app owns the drawer (`src/main.cpp`), since the GPU plugin
+  declines presentation. F4 opens the SDK's settings screen, with the pads
+  taken from the game while it is open, in Daytona's font (Roboto, sized for
+  the window). Overlay textures are never uploaded while the pass records
+  (Daytona's rule, from a Steam Deck fault).
+- **rally.ini** (`src/rl_settings.cpp`): Daytona's sections and keys for what
+  this port has: `[Display]` resolution, fullscreen, monitor, vsync,
+  startup_hint; `[Storage]` cache_path, user_data_path, game_path;
+  `[Diagnostics]` log_level, log_max_files, log_max_file_size_mb. Written at
+  the first run; "Save to config" in the settings screen writes each setting
+  back into its section and keeps the comments.
+- **vsync** as Daytona has it: no tearing and no wait for the display
+  (D3D12 present wait; Vulkan mailbox).
+
+Still to come, in Daytona's order: the settings rows and labels of its own
+(most name game hooks Rally does not have), the achievements list and
+notice, the start-up hint, internal resolution, frame rate, aspect ratio, the
+updater and the set-up window.
+
+**Frame rate, first test.** `RL_FORCE_INTERVAL=1` writes a presentation
+interval of 1 into the device at every swap. A race then draws 59 to 60
+frames a second on the open stretches of Tropical and about 51 in the jungle
+on this PC (the renderer's time on the game's thread, 9 to 10 ms a frame, is
+the limit, not the game), the race clock still keeps real time (the world is
+stepped by its own 16 ms timer and loses 1 or 2 ticks in 313) and the picture
+is right in stills. Not judged: effects that move by a fixed amount
+a frame (one such routine, `sub_826C39A0`, was found by reading), and the
+feel. No patch of this kind exists for the game in the Xenia patch
+collection (looked 2026-12-21). So a 60 fps mode needs the renderer's frame
+lower still for the heavy stretches, then a check of the effects by eye.
+
+**Where the renderer's time goes** (a race frame on the game's thread, about
+2,900 draws): 9 to 10 ms, of which vertices 2.5 (it was 6: the instanced grass
+is about 210,000 vertices a frame, written by the game into a 21 MB buffer it
+never locks, so they are converted every frame; a converter for their format
+and making vertices in ordinary memory before copying them to upload memory
+took 3 ms off), constants 1.5 to 1.8 (two 4 KB buffers a draw, about 23 MB
+of upload memory a frame: sizing them by what each shader reads is the next
+step), textures 1.3, recording 1.5, lookups 0.9, indices 0.7. `RL_PLUME_LOG_CONVERTED=1` lists the buffers behind the converting draws. The larger step
+would be to record on the game's thread and draw on another.
+
+**A long run.** Seven minutes of one race to "time over" and the result
+screen with its replay: process memory flat at 1.25 GB, kept buffers 18 to
+33 MB, guest textures about 92 MB, 580 to 615 heap slots in use (textures
+are let go and slots handed out again as the game moves on), no errors.
 
 ## What can be reused from daytona_recomp
 
@@ -299,7 +347,33 @@ Each step is checked against the emulated renderer before the next starts.
      are let go, and heap slots are handed out again; a resolve whose picture
      changes size takes a new slot; only the samplers a shader reads are
      looked at (the shader file records them); a frame is still finished when
-     the window is minimised; a window resize waits for the frames in flight.*
+     the window is minimised; a window resize waits for the frames in flight.
+   - **Vulkan** (`RL_PLUME_BACKEND=vulkan`, on Windows) draws the same
+     pictures. The game's shaders are compiled for it with Y turned over, so
+     only the renderer's own copy shader needs a viewport of negative height.
+     Each frame set has its own pair of semaphores, so frames overlap there
+     too. Converting vertices costs more than twice as much there (about 14
+     ms a race frame against 6): not looked into.
+   - **Mip levels** of 2D and cube textures, laid out by the console's rules
+     (the SDK's texture code is the reference): level 0 at the base address,
+     the rest at the mip address at power-of-two sizes, the smallest sharing
+     one image at fixed places. Samplers carry the game's mip filter, lowest
+     level, bias, anisotropy and border colour. A level of a block format
+     that is not whole blocks across is left out. `RL_PLUME_NO_MIPS=1` reads
+     level 0 only.
+   - **Border colour.** The ground outside the car's shadow map was dark: the
+     game samples the shadow map with a white border and got black.
+   - **Alpha to mask.** Chain-link fences and nets set alpha to mask and no
+     alpha test: on the console alpha picks how many samples of a pixel are
+     written. With one sample a pixel that is a cut at one half; without it
+     the gaps were as solid as the wires (a black wall in Canyon and Alpine).
+   - **Stages.** Tropical, Canyon and Alpine (Quick Race; Lakeside is locked)
+     each compared with the emulated renderer over three points of a lap.
+   Not done: multisampling. Host multisampled targets are the right way (a
+   supersampled frame would double the pixel positions the game's shaders
+   read), but the depth and stencil target is read back through an 8888 view
+   drawn with a stencil test, which needs a plan for a multisampled depth
+   target first. The internal resolution setting will cover most of it.*
    Indexed
    draws from guest vertex and index buffers,
    locked buffers uploaded on unlock, depth, cull, alpha test, one 1280x720

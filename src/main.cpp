@@ -7,16 +7,69 @@
 // not meant to be the product.
 
 #include "rally_init.h"
+#include "rl_overlay_font.h"
 #include "rl_plume.h"
+#include "rl_settings.h"
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
+#include <rex/input/input_system.h>
 #include <rex/logging/api.h>
 #include <rex/rex_app.h>
+#include <rex/runtime.h>
+#include <rex/ui/imgui_drawer.h>
+#include <rex/ui/immediate_drawer.h>
+#include <rex/ui/keybinds.h>
+#include <rex/ui/overlay/settings_overlay.h>
 
+#include <imgui.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <memory>
 #include <string>
+
+namespace {
+// The overlay's drawer, for the "are the pads taken by a dialog" question the
+// input system asks from the game's threads.
+std::atomic<rex::ui::ImGuiDrawer*> g_pad_claim_drawer{nullptr};
+
+// The overlay's font, as in daytona_recomp: the SDK's own is a 10 px pixel font
+// stretched through a linear filter, soft at every size and the same size on a
+// 720p window and a 4K one. Roboto Medium (rl_overlay_font.h, embedded) is
+// baked at a ladder of sizes and picked for the window's height each frame, so
+// it is drawn 1:1 at the size it was made at and grows with the window.
+constexpr float kOverlayFontSizes[] = {15.0f, 18.0f, 22.0f, 27.0f, 33.0f, 40.0f, 50.0f};
+ImFont* g_overlay_fonts[std::size(kOverlayFontSizes)] = {};
+
+void AddOverlayFonts(ImFontAtlas* atlas) {
+  static const ImWchar kRanges[] = {0x0020, 0x00FF, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C,
+                                    0x201D, 0x2022, 0x2022, 0x2026, 0x2026, 0};
+  for (size_t i = 0; i < std::size(kOverlayFontSizes); ++i) {
+    ImFontConfig config;
+    config.OversampleH = 2;
+    config.OversampleV = 1;
+    std::snprintf(config.Name, sizeof(config.Name), "Roboto Medium %.0fpx (overlay)", kOverlayFontSizes[i]);
+    g_overlay_fonts[i] = atlas->AddFontFromMemoryCompressedTTF(
+        rl_overlay_font_compressed_data, int(rl_overlay_font_compressed_size), kOverlayFontSizes[i], &config,
+        kRanges);
+  }
+}
+
+// 25.7 px wanted at 1080 lines: the 22 px font; 34 at 1440: 33; 17 at 720: 15.
+// The largest size that does not exceed the wish, the smallest when even that
+// is too big; nullptr before the atlas is built (the SDK's own font then).
+ImFont* PickOverlayFont(float display_height) {
+  const float want = display_height / 42.0f;
+  ImFont* best = nullptr;
+  for (size_t i = 0; i < std::size(kOverlayFontSizes); ++i) {
+    if (g_overlay_fonts[i] != nullptr && (best == nullptr || kOverlayFontSizes[i] <= want)) best = g_overlay_fonts[i];
+  }
+  return best;
+}
+}  // namespace
 
 #define RALLY_STR2(x) #x
 #define RALLY_STR(x) RALLY_STR2(x)
@@ -25,6 +78,17 @@ class RallyApp : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
 
+  ~RallyApp() override {
+    // The renderer lets go of the overlay before its objects are destroyed
+    // (both calls wait for a swap in progress).
+    if (overlay_imgui_ != nullptr) {
+      rl_plume::SetOverlayPreDraw(nullptr);
+      rl_plume::SetImGuiDrawer(nullptr);
+      g_pad_claim_drawer.store(nullptr);
+      rex::ui::UnregisterBind("bind_settings");
+    }
+  }
+
   static std::unique_ptr<rex::ui::WindowedApp> Create(rex::ui::WindowedAppContext& ctx) {
     return std::unique_ptr<RallyApp>(new RallyApp(ctx, "rally", PPCImageConfig));
   }
@@ -32,13 +96,8 @@ class RallyApp : public rex::ReXApp {
  protected:
   void OnConfigurePaths(rex::PathConfig& paths) override {
     const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
-    paths.cache_root = exe_dir / "cache";
-    // A 1280x720 window with the whole picture shown, not the SDK's fullscreen
-    // with a cropped safe area. Defaults only: the command line and a config
-    // file still win.
-    rex::cvar::SetDefault("fullscreen", "false");
-    rex::cvar::SetDefault("window_width", "1280");
-    rex::cvar::SetDefault("window_height", "720");
+    // The whole picture shown, not the SDK's cropped safe area. A default
+    // only: the command line and the settings file still win.
     rex::cvar::SetDefault("present_safe_area_x", "100");
     rex::cvar::SetDefault("present_safe_area_y", "100");
     // The game writes the loading movie's frames past the end of their buffer:
@@ -57,9 +116,86 @@ class RallyApp : public rex::ReXApp {
     // so a packaged copy runs on a plain double-click, as the sibling ports do.
     // An explicit --game_data_root still wins (a build-folder run passes
     // --game_data_root=extracted).
+    //
+    // rally.ini beside the executable (made at the first run): the window's
+    // size and mode, vsync, the folders, the log. Its [Storage] game_path
+    // comes between the two.
+    rl_settings::ConfigurePaths(exe_dir, paths);
     if (paths.game_data_root.empty()) {
       paths.game_data_root = exe_dir / "assets";
     }
+    config_path_copy_ = paths.config_path;
+  }
+
+  // The settings screen's "Save to config": back into rally.ini, each setting
+  // in its own section.
+  bool OnSaveSettings() override { return rl_settings::Save(config_path_copy_); }
+
+  // The overlay under the native renderer. With --gpu_plugin=plume the GPU
+  // plugin declines presentation, so the SDK makes neither an ImGui drawer nor
+  // the F4 key: the app owns both, as in daytona_recomp, and rl_plume draws.
+  // (Under the emulated renderer the SDK has its own overlay and this is not
+  // used.)
+  void OnPostSetup() override {
+    rl_settings::OnPostSetup();
+    if (!rl_plume::Enabled() || imgui_drawer() != nullptr || window() == nullptr) return;
+    overlay_immediate_ = rl_plume::CreateImmediateDrawer();
+    overlay_imgui_ = std::make_unique<rex::ui::ImGuiDrawer>(window(), 64, &AddOverlayFonts);
+    rex::ui::SetSettingsOverlayFontPicker(&PickOverlayFont);
+    overlay_imgui_->SetImmediateDrawer(overlay_immediate_.get());
+    rl_plume::SetImGuiDrawer(overlay_imgui_.get());
+
+    // While a dialog is up the pads move through it, and the game sees none.
+    if (rex::Runtime* rt = runtime()) {
+      if (auto* input = static_cast<rex::input::InputSystem*>(rt->input_system())) {
+        g_pad_claim_drawer.store(overlay_imgui_.get());
+        input->SetGamepadsClaimedCallback([] {
+          const rex::ui::ImGuiDrawer* drawer = g_pad_claim_drawer.load();
+          return drawer != nullptr && drawer->HasGamepadNavigation();
+        });
+      }
+    }
+
+    // F4 only counts a request (this runs on the window's thread); the dialog
+    // is made and destroyed on the game's thread, in the hook below, where it
+    // cannot race the draw that walks the dialog list.
+    rex::ui::RegisterBind("bind_settings", "F4", "Toggle settings overlay",
+                          [this] { overlay_toggle_requests_.fetch_add(1); });
+    // RL_TEST_OPEN_SETTINGS=<swap>: open the settings screen at that swap, for
+    // a check that needs no key press.
+    const char* test = std::getenv("RL_TEST_OPEN_SETTINGS");
+    const uint64_t test_swap = test != nullptr ? std::strtoull(test, nullptr, 10) : 0;
+    rl_plume::SetOverlayPreDraw([this, test_swap] {
+      if (test_swap != 0 && ++overlay_swaps_ == test_swap) overlay_toggle_requests_.fetch_add(1);
+      // RL_TEST_SAVE_SETTINGS=<name>=<value>: a second later set that setting
+      // and save, as the screen's "Save to config" would.
+      if (test_swap != 0 && overlay_swaps_ == test_swap + 60) {
+        if (const char* change = std::getenv("RL_TEST_SAVE_SETTINGS")) {
+          const std::string text = change;
+          const size_t eq = text.find('=');
+          if (eq != std::string::npos) rex::cvar::SetFlagByName(text.substr(0, eq), text.substr(eq + 1));
+          std::string why;
+          const bool saved = rl_settings::Save(config_path_copy_, &why);
+          REXLOG_WARN("rally: test save of '{}': {}", text, saved ? "saved" : "not saved: " + why);
+        }
+      }
+      const int toggles = overlay_toggle_requests_.exchange(0);
+      if ((toggles & 1) == 0) return;   // an even count cancels out
+      if (overlay_settings_ != nullptr) {
+        overlay_settings_.reset();
+        return;
+      }
+      overlay_settings_ = std::make_unique<rex::ui::SettingsDialog>(overlay_imgui_.get(), config_path_copy_);
+      overlay_settings_->SetSaveHandler([this] {
+        std::string why;
+        const bool saved = rl_settings::Save(config_path_copy_, &why);
+        if (overlay_settings_ != nullptr) {
+          overlay_settings_->SetSaveNotice(saved ? "Saved" : "Not saved: " + why, !saved);
+        }
+      });
+      // B on a pad with nothing left to back out of: close, at the next swap.
+      overlay_settings_->SetCloseHandler([this] { overlay_toggle_requests_.fetch_add(1); });
+    });
   }
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
@@ -75,6 +211,7 @@ class RallyApp : public rex::ReXApp {
     // --gpu_plugin=plume: the native renderer, being built. That plugin keeps
     // the game running and draws nothing; src/rl_plume.cpp draws.
     rl_plume::SetEnabled(config.gpu_plugin == "plume");
+    rl_settings::LogWarnings();   // what rally.ini said that was not understood
   }
 
   void OnPreLaunchModule() override {
@@ -84,6 +221,15 @@ class RallyApp : public rex::ReXApp {
       if (rl_plume::Enabled()) rl_plume::SetHostWindow(wnd->GetNativeWindowHandle());
     }
   }
+
+ private:
+  std::filesystem::path config_path_copy_;   // where the settings screen saves (rally.ini beside the exe)
+  // Destroyed in reverse order: the dialog, then the drawer, then its back end.
+  std::unique_ptr<rex::ui::ImmediateDrawer> overlay_immediate_;
+  std::unique_ptr<rex::ui::ImGuiDrawer> overlay_imgui_;
+  std::unique_ptr<rex::ui::SettingsDialog> overlay_settings_;
+  std::atomic<int> overlay_toggle_requests_{0};
+  uint64_t overlay_swaps_ = 0;
 };
 
 REX_DEFINE_APP(rally, RallyApp::Create)
