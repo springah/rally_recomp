@@ -10,3 +10,6 @@
 # The AppImage start script and desktop entry run on Linux.
 dist/AppRun text eol=lf
 *.desktop text eol=lf
+
+# Patches are applied with git apply: keep their bytes as they are.
+*.patch -text
