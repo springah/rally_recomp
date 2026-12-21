@@ -399,7 +399,16 @@ Each step is checked against the emulated renderer before the next starts.
    container hash. The file is made from the game's data and is not in the
    repository. Still to do for a release: the same on the player's machine.*
    The shaders are game data, so they are translated on the player's machine.
-   Needs the translator and DXC built into, or shipped beside, the executable.
+   *Done on Windows (2026-12-22): the translator is built in and the compiler
+   is loaded from beside the executable; a shader the file lacks is built on
+   worker threads the first time the game creates it, a draw that needs one
+   waits for it, and the file is written when they are done (BUILDING.md).
+   A first run with no file: 1,056 shaders in 5.4 s for D3D12, 3.8 s for
+   Vulkan, on ten threads. Still to do: the same on Linux (the compiler is a
+   shared object there), shipping the two compiler libraries with a release
+   and their licence texts, a place for the file that is writable when the
+   game is installed somewhere read-only, and something on screen while a
+   first run builds.*
 3. **Front end first.** *Done: boot screens, title and menus match the
    emulated renderer's pictures (compared at the same moments; the menu movies
    dissolve between clips, so compare more than one frame).* What it took, all

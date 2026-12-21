@@ -180,6 +180,7 @@ void MaybeShader(uint32_t ea, const uint8_t* base, const char* sym) {
     if (total < 64 || total > (1u << 20)) return;
     const uint64_t hash = Fnv1a(raw, static_cast<size_t>(total));
     t_pending_hash = hash;
+    rl_plume::ShaderCreated(hash, raw, static_cast<size_t>(total));
     std::lock_guard<std::mutex> lock(g_shader_mutex);
     if (!g_shaders_seen.insert(hash).second) return;
     (is_vertex ? g_vs_unique : g_ps_unique) += 1;

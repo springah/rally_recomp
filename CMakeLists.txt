@@ -90,6 +90,7 @@ set(RALLY_SOURCES
     src/rl_plume.cpp
     src/rl_settings.cpp
     src/rl_settings_rows.cpp
+    src/rl_shader_build.cpp
     src/rl_frame_rate.cpp
     src/rl_profile.cpp
     src/rl_guest_mem.cpp
@@ -143,6 +144,25 @@ rexglue_setup_target(rally GPU_PLUGINS xenos plume)
 
 # The native renderer's own libraries.
 target_link_libraries(rally PRIVATE plume smolv)
+
+# XenosRecomp's shader translator (MIT, thirdparty/xenosrecomp/README.md), built
+# in so the game's shaders can be translated on the player's machine
+# (src/rl_shader_build.cpp). Its sources expect a precompiled header.
+add_library(xenosrecomp STATIC thirdparty/xenosrecomp/shader_recompiler.cpp)
+target_include_directories(xenosrecomp PUBLIC thirdparty/xenosrecomp)
+target_precompile_headers(xenosrecomp PRIVATE thirdparty/xenosrecomp/pch.h)
+target_link_libraries(xenosrecomp PUBLIC fmt::fmt)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang")
+    target_compile_options(xenosrecomp PRIVATE -Wno-switch -Wno-unused-variable -Wno-null-arithmetic -fms-extensions)
+endif()
+# The text every translated shader starts with, as a string for the game.
+file(READ thirdparty/xenosrecomp/shader_common.h RL_SHADER_COMMON_TEXT)
+file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/rl_shader_common_text.inc"
+     CONTENT "R\"RLSC(${RL_SHADER_COMMON_TEXT})RLSC\"\n" @ONLY)
+# dxcapi.h: the shader compiler's interface. The library itself (dxcompiler.dll
+# with dxil.dll) is loaded at run time from beside the executable if it is there.
+target_include_directories(rally PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" thirdparty/dxc/inc)
+target_link_libraries(rally PRIVATE xenosrecomp)
 if(UNIX AND NOT APPLE)
     # plume's Vulkan backend calls into X11 without declaring it.
     find_package(X11 REQUIRED)

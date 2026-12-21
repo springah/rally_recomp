@@ -37,6 +37,11 @@ void SetInternalResolutionScale(int scale);
 // Anisotropic filtering: -1 what the game asks for, 0 none, else 2 to 16 for
 // every filtered texture with mip levels. Read when the renderer starts.
 void SetAnisotropicFiltering(int level);
+
+// The game made a shader from this container (any thread). One that
+// rally_shaders.bin does not have is translated and compiled on the renderer's
+// builder threads, if the shader compiler is beside the executable.
+void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size);
 int InternalResolutionScale();
 
 // Called for every hooked D3D entry point, before and after the game's own code.

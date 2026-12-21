@@ -35,6 +35,7 @@
 #include "rl_device.h"
 #include "rl_frame_rate.h"
 #include "rl_profile.h"
+#include "rl_shader_build.h"
 #include "rl_guest_mem.h"
 #include "rl_imgui_blobs.h"
 #include "rl_shadow.h"   // rl_d3d9_trace's lookups
@@ -51,6 +52,8 @@
 #include <atomic>
 #include <bit>
 #include <chrono>
+#include <condition_variable>
+#include <deque>
 #include <cfloat>
 #include <cmath>
 #include <cstdlib>
@@ -65,6 +68,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <thread>
 #include <tuple>
 #include <unordered_map>
 #include <vector>
@@ -280,7 +284,14 @@ const Indices& Idx() {
     return x;
 }
 
-// ---------------------------------------------------------------- the shader file
+// ---------------------------------------------------------------- the shaders
+//
+// A translated shader is kept in rally_shaders.bin beside the executable, by
+// the hash of the game's container. The file is made from the game's own data,
+// so it is not shipped: a shader the file does not have is translated and
+// compiled here the first time the game creates it (rl_shader_build.cpp), on
+// threads of its own, and the file is written again when they are done.
+// scripts/build_shader_cache.py makes the same file ahead of time.
 
 #pragma pack(push, 1)
 struct FileHeader {
@@ -302,38 +313,327 @@ struct FileElement {
 static_assert(sizeof(FileHeader) == 32 && sizeof(FileEntry) == 40 && sizeof(FileVariant) == 12 &&
               sizeof(FileElement) == 8);
 
-std::vector<uint8_t> g_shader_file;
-const FileEntry* g_file_entries = nullptr;
-const FileVariant* g_file_variants = nullptr;
-const FileElement* g_file_elements = nullptr;
-std::unordered_map<uint64_t, const FileEntry*> g_entry_by_hash;
+// One shader, as the file has it. A record is never changed once it is made: a
+// shader that gains its other form (DXIL after SPIR-V) gets a new record.
+struct ShaderRecord {
+    uint64_t hash = 0;
+    uint32_t flags = 0, spec_mask = 0;
+    std::vector<uint8_t> spirv;                                    // smol-v, or plain with kFlagPlainSpirv
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> dxil;   // one for each value of the switches
+    std::vector<FileElement> elements;
+};
+constexpr uint32_t kFlagPlainSpirv = 8;
 
-void LoadShaderFile() {
-    const std::filesystem::path path = rex::filesystem::GetExecutableFolder() / "rally_shaders.bin";
+// The game thread's view (under g_mutex): the records it has taken so far.
+std::unordered_map<uint64_t, const ShaderRecord*> g_entry_by_hash;
+
+// Shared with the builder threads, under g_shaders_mutex. The builders never
+// take the renderer's g_mutex, so a draw may wait for one while holding it.
+std::mutex g_shaders_mutex;
+std::condition_variable g_shaders_cv;
+std::vector<std::unique_ptr<ShaderRecord>> g_all_records;         // every record made, kept until shutdown
+std::unordered_map<uint64_t, const ShaderRecord*> g_latest;       // the newest record of each shader
+std::vector<const ShaderRecord*> g_arrived;                       // not yet taken by the game thread
+std::unordered_map<uint64_t, std::vector<uint8_t>> g_containers;  // what the game has created, by hash
+std::deque<uint64_t> g_build_queue;
+std::set<uint64_t> g_build_queued, g_building, g_build_failed;
+uint64_t g_wanted_now = 0;   // a draw is waiting for this one: it goes first
+bool g_file_loaded = false, g_builders_started = false, g_builders_stop = false, g_shaders_dirty = false;
+std::vector<std::thread> g_builders;
+uint32_t g_built_count = 0, g_build_total = 0;
+std::chrono::steady_clock::time_point g_build_began;
+
+std::filesystem::path ShaderFilePath() { return rex::filesystem::GetExecutableFolder() / "rally_shaders.bin"; }
+
+bool HasFormFor(const ShaderRecord& r, bool spirv) { return spirv ? !r.spirv.empty() : !r.dxil.empty(); }
+
+// Holding g_shaders_mutex.
+void AddRecordLocked(std::unique_ptr<ShaderRecord> record) {
+    g_latest[record->hash] = record.get();
+    g_arrived.push_back(record.get());
+    g_all_records.push_back(std::move(record));
+}
+
+// Holding g_shaders_mutex. Reads rally_shaders.bin into records, once.
+void LoadShaderFileLocked() {
+    if (g_file_loaded) return;
+    g_file_loaded = true;
+    const std::filesystem::path path = ShaderFilePath();
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     if (!in) {
-        REXLOG_WARN("rl_plume: {} is missing; nothing can be drawn. scripts/build_shader_cache.py makes it "
-                    "from the shaders a run with RL_DUMP_SHADERS=1 writes.", path.string());
+        REXLOG_WARN("rl_plume: {} is not there yet", path.string());
         return;
     }
     const std::streamsize size = in.tellg();
     in.seekg(0);
-    g_shader_file.resize(size_t(size));
-    in.read(reinterpret_cast<char*>(g_shader_file.data()), size);
-    const auto* h = reinterpret_cast<const FileHeader*>(g_shader_file.data());
+    std::vector<uint8_t> file(size_t(std::max<std::streamsize>(size, 0)));
+    in.read(reinterpret_cast<char*>(file.data()), size);
+    const auto* h = reinterpret_cast<const FileHeader*>(file.data());
     const uint64_t tables = sizeof(FileHeader) + uint64_t(sizeof(FileEntry)) * (size >= 32 ? h->entry_count : 0) +
                             uint64_t(sizeof(FileVariant)) * (size >= 32 ? h->variant_count : 0) +
                             uint64_t(sizeof(FileElement)) * (size >= 32 ? h->element_count : 0);
     if (size < 32 || std::memcmp(h->magic, "RLSC", 4) != 0 || h->version != 1 || tables > uint64_t(size)) {
-        REXLOG_WARN("rl_plume: {} is not a shader file this build reads", path.string());
-        g_shader_file.clear();
+        REXLOG_WARN("rl_plume: {} is not a shader file this build reads; it will be made again", path.string());
         return;
     }
-    g_file_entries = reinterpret_cast<const FileEntry*>(g_shader_file.data() + sizeof(FileHeader));
-    g_file_variants = reinterpret_cast<const FileVariant*>(g_file_entries + h->entry_count);
-    g_file_elements = reinterpret_cast<const FileElement*>(g_file_variants + h->variant_count);
-    for (uint32_t i = 0; i < h->entry_count; ++i) g_entry_by_hash[g_file_entries[i].hash] = &g_file_entries[i];
-    REXLOG_WARN("rl_plume: {} translated shaders loaded ({} KB)", h->entry_count, size / 1024);
+    const auto* entries = reinterpret_cast<const FileEntry*>(file.data() + sizeof(FileHeader));
+    const auto* variants = reinterpret_cast<const FileVariant*>(entries + h->entry_count);
+    const auto* elements = reinterpret_cast<const FileElement*>(variants + h->variant_count);
+    auto inside = [&](uint64_t offset, uint64_t bytes) { return offset + bytes <= uint64_t(size); };
+    uint32_t taken = 0;
+    for (uint32_t i = 0; i < h->entry_count; ++i) {
+        const FileEntry& e = entries[i];
+        if (uint64_t(e.first_variant) + e.variant_count > h->variant_count ||
+            uint64_t(e.first_element) + e.element_count > h->element_count || !inside(e.spirv_offset, e.spirv_size)) {
+            continue;
+        }
+        auto record = std::make_unique<ShaderRecord>();
+        record->hash = e.hash;
+        record->flags = e.flags;
+        record->spec_mask = e.spec_mask;
+        record->spirv.assign(file.data() + e.spirv_offset, file.data() + e.spirv_offset + e.spirv_size);
+        bool whole = true;
+        for (uint32_t k = 0; k < e.variant_count; ++k) {
+            const FileVariant& v = variants[e.first_variant + k];
+            if (!inside(v.dxil_offset, v.dxil_size)) {
+                whole = false;
+                break;
+            }
+            record->dxil.emplace_back(
+                v.spec, std::vector<uint8_t>(file.data() + v.dxil_offset, file.data() + v.dxil_offset + v.dxil_size));
+        }
+        if (!whole) continue;
+        record->elements.assign(elements + e.first_element, elements + e.first_element + e.element_count);
+        AddRecordLocked(std::move(record));
+        ++taken;
+    }
+    REXLOG_WARN("rl_plume: {} translated shaders loaded ({} KB)", taken, size / 1024);
+}
+
+// Writes the file from these records (the newest of each shader), through a
+// temporary file so a crash part of the way leaves the old one.
+void SaveShaderFile(std::vector<const ShaderRecord*> records) {
+    std::sort(records.begin(), records.end(), [](const ShaderRecord* a, const ShaderRecord* b) { return a->hash < b->hash; });
+    uint32_t variant_count = 0, element_count = 0;
+    for (const ShaderRecord* r : records) {
+        variant_count += uint32_t(r->dxil.size());
+        element_count += uint32_t(r->elements.size());
+    }
+    std::vector<FileEntry> entries;
+    std::vector<FileVariant> variants;
+    std::vector<FileElement> elements;
+    std::vector<uint8_t> data;
+    const uint64_t data_start = sizeof(FileHeader) + sizeof(FileEntry) * records.size() +
+                                sizeof(FileVariant) * uint64_t(variant_count) + sizeof(FileElement) * uint64_t(element_count);
+    auto put = [&](const std::vector<uint8_t>& blob) {
+        const uint64_t offset = data_start + data.size();
+        data.insert(data.end(), blob.begin(), blob.end());
+        while (data.size() % 4 != 0) data.push_back(0);
+        return uint32_t(offset);
+    };
+    for (const ShaderRecord* r : records) {
+        FileEntry e{};
+        e.hash = r->hash;
+        e.flags = r->flags;
+        e.spec_mask = r->spec_mask;
+        e.spirv_offset = put(r->spirv);
+        e.spirv_size = uint32_t(r->spirv.size());
+        e.first_variant = uint32_t(variants.size());
+        e.variant_count = uint32_t(r->dxil.size());
+        for (const auto& [spec, blob] : r->dxil) variants.push_back(FileVariant{spec, put(blob), uint32_t(blob.size())});
+        e.first_element = uint32_t(elements.size());
+        e.element_count = uint32_t(r->elements.size());
+        elements.insert(elements.end(), r->elements.begin(), r->elements.end());
+        entries.push_back(e);
+    }
+    if (data_start + data.size() > 0xFFFFFFFFull) return;   // the offsets are 32 bits
+    FileHeader h{};
+    std::memcpy(h.magic, "RLSC", 4);
+    h.version = 1;
+    h.entry_count = uint32_t(entries.size());
+    h.variant_count = uint32_t(variants.size());
+    h.element_count = uint32_t(elements.size());
+    const std::filesystem::path path = ShaderFilePath();
+    std::filesystem::path temporary = path;
+    temporary += ".tmp";
+    {
+        std::ofstream out(temporary, std::ios::binary | std::ios::trunc);
+        if (!out) {
+            REXLOG_WARN("rl_plume: {} could not be written", temporary.string());
+            return;
+        }
+        out.write(reinterpret_cast<const char*>(&h), sizeof(h));
+        out.write(reinterpret_cast<const char*>(entries.data()), std::streamsize(entries.size() * sizeof(FileEntry)));
+        out.write(reinterpret_cast<const char*>(variants.data()), std::streamsize(variants.size() * sizeof(FileVariant)));
+        out.write(reinterpret_cast<const char*>(elements.data()), std::streamsize(elements.size() * sizeof(FileElement)));
+        out.write(reinterpret_cast<const char*>(data.data()), std::streamsize(data.size()));
+        if (!out) {
+            REXLOG_WARN("rl_plume: {} could not be written", temporary.string());
+            return;
+        }
+    }
+    std::error_code ec;
+    std::filesystem::rename(temporary, path, ec);
+    if (ec) {
+        REXLOG_WARN("rl_plume: {} could not be put in place: {}", path.string(), ec.message());
+        return;
+    }
+    REXLOG_WARN("rl_plume: {} shaders written to {} ({} KB)", records.size(), path.string(),
+                (data_start + data.size()) / 1024);
+}
+
+// Holding g_shaders_mutex. Puts the shader in the queue when it can and must be
+// built: the game has created it, the renderer knows which form it needs, the
+// compiler is here, and the newest record does not have that form.
+void QueueIfNeededLocked(uint64_t hash) {
+    if (!g_builders_started || !rl_shader_build::Available()) return;
+    if (g_containers.find(hash) == g_containers.end()) return;
+    if (g_build_queued.count(hash) != 0 || g_building.count(hash) != 0 || g_build_failed.count(hash) != 0) return;
+    const bool spirv = g_shader_format == plume::RenderShaderFormat::SPIRV;
+    const auto it = g_latest.find(hash);
+    if (it != g_latest.end() && HasFormFor(*it->second, spirv)) return;
+    if (g_build_queue.empty() && g_building.empty()) {
+        g_build_began = std::chrono::steady_clock::now();
+        g_built_count = g_build_total = 0;
+    }
+    g_build_queue.push_back(hash);
+    g_build_queued.insert(hash);
+    ++g_build_total;
+    g_shaders_cv.notify_all();
+}
+
+void BuilderThread() {
+    std::unique_lock<std::mutex> lock(g_shaders_mutex);
+    for (;;) {
+        g_shaders_cv.wait(lock, [] { return g_builders_stop || !g_build_queue.empty(); });
+        if (g_builders_stop) return;
+        // The one a draw is waiting for first, else the oldest.
+        uint64_t hash = g_build_queue.front();
+        if (g_wanted_now != 0 && g_build_queued.count(g_wanted_now) != 0) hash = g_wanted_now;
+        g_build_queue.erase(std::find(g_build_queue.begin(), g_build_queue.end(), hash));
+        g_build_queued.erase(hash);
+        g_building.insert(hash);
+        const std::vector<uint8_t> container = g_containers[hash];
+        const bool spirv = g_shader_format == plume::RenderShaderFormat::SPIRV;
+        lock.unlock();
+
+        rl_shader_build::Built built;
+        std::string error;
+        const bool ok = rl_shader_build::Build(container.data(), container.size(), spirv, !spirv, built, error);
+        // SPIR-V is kept smol-v encoded, as the script's file has it (a third of the size).
+        smolv::ByteArray encoded;
+        const bool smol = ok && spirv &&
+                          smolv::Encode(built.spirv.data(), built.spirv.size(), encoded, smolv::kEncodeFlagStripDebugInfo);
+
+        lock.lock();
+        if (ok) {
+            auto record = std::make_unique<ShaderRecord>();
+            record->hash = hash;
+            record->flags = built.flags;
+            record->spec_mask = built.spec_mask;
+            record->dxil = std::move(built.dxil);
+            for (const rl_shader_build::Element& e : built.elements) {
+                record->elements.push_back(FileElement{e.usage, e.usage_index, e.instruction, e.swizzle, 0});
+            }
+            if (spirv && smol) {
+                record->spirv.assign(encoded.begin(), encoded.end());
+            } else if (spirv) {
+                record->spirv = std::move(built.spirv);
+                record->flags |= kFlagPlainSpirv;
+            }
+            // The other form, if an older record has it.
+            if (const auto old = g_latest.find(hash); old != g_latest.end()) {
+                if (spirv) {
+                    record->dxil = old->second->dxil;
+                } else {
+                    record->spirv = old->second->spirv;
+                    record->flags |= old->second->flags & kFlagPlainSpirv;
+                }
+            }
+            AddRecordLocked(std::move(record));
+            g_shaders_dirty = true;
+            ++g_built_count;
+        } else {
+            g_build_failed.insert(hash);
+            REXLOG_WARN("rl_plume: shader {:016x} could not be built: {}", hash, error);
+        }
+        g_building.erase(hash);
+        g_shaders_cv.notify_all();
+        if (g_build_queue.empty() && g_building.empty() && g_shaders_dirty) {
+            // All done for now: keep them for the next start.
+            g_shaders_dirty = false;
+            std::vector<const ShaderRecord*> records;
+            for (const auto& [h, r] : g_latest) records.push_back(r);
+            const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - g_build_began).count();
+            REXLOG_WARN("rl_plume: {} shaders built in {:.1f} s ({} could not be)", g_built_count, seconds,
+                        g_build_failed.size());
+            lock.unlock();
+            SaveShaderFile(std::move(records));
+            lock.lock();
+        }
+    }
+}
+
+// Once the renderer knows which form of shader it needs.
+void StartShaderBuilders() {
+    std::lock_guard<std::mutex> lock(g_shaders_mutex);
+    LoadShaderFileLocked();
+    if (g_builders_started) return;
+    g_builders_started = true;
+    if (!rl_shader_build::Available()) {
+        REXLOG_WARN("rl_plume: no shader compiler beside the executable (dxcompiler.dll and dxil.dll): a shader that "
+                    "rally_shaders.bin does not have cannot be made here");
+        return;
+    }
+    for (const auto& [hash, bytes] : g_containers) QueueIfNeededLocked(hash);
+    const uint32_t threads = std::clamp(std::thread::hardware_concurrency(), 3u, 14u) - 2u;
+    for (uint32_t i = 0; i < threads; ++i) g_builders.emplace_back(BuilderThread);
+    if (!g_build_queue.empty()) {
+        REXLOG_WARN("rl_plume: building {} shaders that rally_shaders.bin does not have, on {} threads",
+                    g_build_queue.size(), threads);
+    }
+}
+
+void StopShaderBuilders() {
+    std::vector<const ShaderRecord*> records;
+    {
+        std::lock_guard<std::mutex> lock(g_shaders_mutex);
+        g_builders_stop = true;
+        g_shaders_cv.notify_all();
+    }
+    for (std::thread& t : g_builders) {
+        if (t.joinable()) t.join();
+    }
+    g_builders.clear();
+    {
+        std::lock_guard<std::mutex> lock(g_shaders_mutex);
+        if (g_shaders_dirty) {
+            g_shaders_dirty = false;
+            for (const auto& [h, r] : g_latest) records.push_back(r);
+        }
+    }
+    if (!records.empty()) SaveShaderFile(std::move(records));
+}
+
+// The record of a shader the game is drawing with, in the form this renderer
+// needs; null when there is none and none can be made. Waits for one that is
+// being built: the first frames of a first run stop here until theirs are done.
+const ShaderRecord* FindShaderRecord(uint64_t hash) {
+    const bool spirv = g_shader_format == plume::RenderShaderFormat::SPIRV;
+    auto it = g_entry_by_hash.find(hash);
+    if (it != g_entry_by_hash.end() && HasFormFor(*it->second, spirv)) return it->second;
+    std::unique_lock<std::mutex> lock(g_shaders_mutex);
+    QueueIfNeededLocked(hash);
+    if (g_build_queued.count(hash) != 0 || g_building.count(hash) != 0) {
+        g_wanted_now = hash;
+        g_shaders_cv.notify_all();
+        g_shaders_cv.wait(lock, [hash] { return g_build_queued.count(hash) == 0 && g_building.count(hash) == 0; });
+        g_wanted_now = 0;
+    }
+    for (const ShaderRecord* r : g_arrived) g_entry_by_hash[r->hash] = r;
+    g_arrived.clear();
+    it = g_entry_by_hash.find(hash);
+    return it != g_entry_by_hash.end() && HasFormFor(*it->second, spirv) ? it->second : nullptr;
 }
 
 struct HostShader {
@@ -344,7 +644,7 @@ struct HostShader {
 // is always 0: Vulkan takes the spec constants when the pipeline is made.
 std::map<std::pair<uint64_t, uint32_t>, HostShader> g_host_shaders;
 
-plume::RenderShader* GetShader(const FileEntry& e, uint32_t spec) {
+plume::RenderShader* GetShader(const ShaderRecord& e, uint32_t spec) {
     const bool spirv = g_shader_format == plume::RenderShaderFormat::SPIRV;
     const uint32_t key_spec = spirv ? 0u : (spec & e.spec_mask);
     const auto key = std::make_pair(e.hash, key_spec);
@@ -354,20 +654,22 @@ plume::RenderShader* GetShader(const FileEntry& e, uint32_t spec) {
     HostShader made;
     const uint8_t* data = nullptr;
     uint64_t size = 0;
-    if (spirv) {
-        const uint8_t* smol = g_shader_file.data() + e.spirv_offset;
-        const size_t decoded = smolv::GetDecodedBufferSize(smol, e.spirv_size);
+    if (spirv && (e.flags & kFlagPlainSpirv) != 0) {
+        made.spirv = e.spirv;
+        data = made.spirv.data();
+        size = made.spirv.size();
+    } else if (spirv) {
+        const size_t decoded = smolv::GetDecodedBufferSize(e.spirv.data(), e.spirv.size());
         made.spirv.resize(decoded);
-        if (decoded != 0 && smolv::Decode(smol, e.spirv_size, made.spirv.data(), decoded)) {
+        if (decoded != 0 && smolv::Decode(e.spirv.data(), e.spirv.size(), made.spirv.data(), decoded)) {
             data = made.spirv.data();
             size = decoded;
         }
     } else {
-        for (uint32_t i = 0; i < e.variant_count; ++i) {
-            const FileVariant& v = g_file_variants[e.first_variant + i];
-            if (v.spec == key_spec) {
-                data = g_shader_file.data() + v.dxil_offset;
-                size = v.dxil_size;
+        for (const auto& [value, blob] : e.dxil) {
+            if (value == key_spec) {
+                data = blob.data();
+                size = blob.size();
             }
         }
     }
@@ -853,7 +1155,7 @@ bool InitLocked() {
         REXLOG_WARN("rl_plume: frame set-up failed");
         return false;
     }
-    LoadShaderFile();
+    StartShaderBuilders();
     g_init_ok = true;
     return true;
 }
@@ -2373,7 +2675,7 @@ struct VertexLayout {
 };
 std::unordered_map<uint64_t, VertexLayout> g_layouts;
 
-const VertexLayout& GetLayout(const FileEntry& vs, const Decl& decl) {
+const VertexLayout& GetLayout(const ShaderRecord& vs, const Decl& decl) {
     const uint64_t words[2] = {vs.hash, decl.content_hash};
     const uint64_t h = Fnv(words, sizeof(words));
     auto it = g_layouts.find(h);
@@ -2381,8 +2683,8 @@ const VertexLayout& GetLayout(const FileEntry& vs, const Decl& decl) {
     VertexLayout& out = g_layouts[h];
     out.id = h;
     bool packed = false, unpacked_bits = false;
-    for (uint32_t i = 0; i < vs.element_count; ++i) {
-        const FileElement& fe = g_file_elements[vs.first_element + i];
+    for (uint32_t i = 0; i < vs.elements.size(); ++i) {
+        const FileElement& fe = vs.elements[i];
         const DeclElement* found = nullptr;
         for (const DeclElement& de : decl.elements) {
             if (de.usage == fe.usage && de.usage_index == fe.usage_index) found = &de;
@@ -2444,7 +2746,7 @@ const VertexLayout& GetLayout(const FileEntry& vs, const Decl& decl) {
         std::string text;
         for (size_t i = 0; i < out.plan.size(); ++i) {
             const ElementPlan& e = out.plan[i];
-            const FileElement& fe = g_file_elements[vs.first_element + i];
+            const FileElement& fe = vs.elements[i];
             text += fmt::format(" [{}{} stream {} +{} type {:08X} {} shader order {:03X}]", SemanticName(fe.usage),
                                 fe.usage_index, out.streams[e.slot], e.src_offset, e.type,
                                 e.kind == kFeedCopy ? "as it is" : e.kind == kFeedFloats ? "to floats" : "to float bits",
@@ -2466,7 +2768,7 @@ struct PipelineKey {
     uint32_t vs_spec, ps_spec, strip, blend, depth, stencil, mask, color_format, has_depth, cull;
 };
 
-plume::RenderPipeline* GetPipeline(const PipelineKey& key, const FileEntry& vs, const FileEntry& ps,
+plume::RenderPipeline* GetPipeline(const PipelineKey& key, const ShaderRecord& vs, const ShaderRecord& ps,
                                    const VertexLayout& layout) {
     Pipeline& out = g_pipelines[Fnv(&key, sizeof(key))];
     if (out.tried) return out.pipeline.get();
@@ -3050,15 +3352,16 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     const uint64_t vs_hash = rl_d3d9_trace::ShaderHashOfObject(vs_object);
     const uint64_t ps_hash = rl_d3d9_trace::ShaderHashOfObject(ps_object);
     if (vs_hash == 0 || ps_hash == 0) return kNoShaderObject;
-    auto vs_it = g_entry_by_hash.find(vs_hash), ps_it = g_entry_by_hash.find(ps_hash);
-    if (vs_it == g_entry_by_hash.end() || ps_it == g_entry_by_hash.end()) {
-        SayOnce(fmt::format("shader {:016x} is not in rally_shaders.bin",
-                            vs_it == g_entry_by_hash.end() ? vs_hash : ps_hash));
+    const ShaderRecord* vs_rec = FindShaderRecord(vs_hash);
+    const ShaderRecord* ps_rec = FindShaderRecord(ps_hash);
+    if (vs_rec == nullptr || ps_rec == nullptr) {
+        SayOnce(fmt::format("shader {:016x} is not in rally_shaders.bin and could not be made",
+                            vs_rec == nullptr ? vs_hash : ps_hash));
         return kNoTranslatedShader;
     }
     auto decl_it = g_decls.find(LoadBE32(device + dev::kDecl));
     if (decl_it == g_decls.end()) return kNoDeclaration;
-    const VertexLayout& layout = GetLayout(*vs_it->second, decl_it->second);
+    const VertexLayout& layout = GetLayout(*vs_rec, decl_it->second);
     if (!layout.ok) return kVertexLayout;
     if (rebuilt && layout.streams.size() != 1) {
         SayOnce("a fan, rectangle or quad list from more than one stream");
@@ -3106,7 +3409,7 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // winding is this code's, not the game's) and with RL_PLUME_NO_CULL=1.
     static const bool no_cull = std::getenv("RL_PLUME_NO_CULL") != nullptr;
     key.cull = (rebuilt || no_cull) ? 0u : (LoadBE32(device + dev::kModeCntl) & 7u);
-    plume::RenderPipeline* pipeline = GetPipeline(key, *vs_it->second, *ps_it->second, layout);
+    plume::RenderPipeline* pipeline = GetPipeline(key, *vs_rec, *ps_rec, layout);
     if (pipeline == nullptr) return kPipelineFailed;
 
     if (!OpenFrame()) return kNoMemory;
@@ -3345,9 +3648,9 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         return (flags & 4) != 0 ? std::max(1u, (flags >> 24) & 0x7Fu) * 64u : 4096u;
     };
     const UploadSpan cb_vs =
-        StageConstantBuffer(device + dev::kVsFloatConstants, 0, constant_bytes(vs_it->second->flags));
+        StageConstantBuffer(device + dev::kVsFloatConstants, 0, constant_bytes(vs_rec->flags));
     const UploadSpan cb_ps =
-        StageConstantBuffer(device + dev::kPsFloatConstants, 1, constant_bytes(ps_it->second->flags));
+        StageConstantBuffer(device + dev::kPsFloatConstants, 1, constant_bytes(ps_rec->flags));
     const UploadSpan cb_shared = ArenaTake(1024, 256);
     if (!cb_vs || !cb_ps || !cb_shared) return kNoMemory;
 
@@ -3424,7 +3727,7 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // a texture.
     uint32_t sampled = 0xFFFF;
     {
-        const uint32_t vs_flags = vs_it->second->flags, ps_flags = ps_it->second->flags;
+        const uint32_t vs_flags = vs_rec->flags, ps_flags = ps_rec->flags;
         if ((vs_flags & 2) != 0 && (ps_flags & 2) != 0) sampled = ((vs_flags | ps_flags) >> 8) & 0xFFFF;
     }
     for (uint32_t s = 0; s < 16; ++s) {
@@ -4428,6 +4731,13 @@ void SetOverlayPreDraw(std::function<void()> fn) {
 
 void SetVsync(bool on) { g_vsync_request.store(on); }
 
+void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size) {
+    if (!Enabled() || container == nullptr || size == 0) return;
+    std::lock_guard<std::mutex> lock(g_shaders_mutex);
+    if (g_containers.find(hash) == g_containers.end()) g_containers[hash].assign(container, container + size);
+    QueueIfNeededLocked(hash);
+}
+
 void SetAnisotropicFiltering(int level) { g_aniso_request.store(level); }
 void SetInternalResolutionScale(int scale) { g_scale_request.store(scale); }
 int InternalResolutionScale() { return int(g_scale); }
@@ -4597,6 +4907,7 @@ void Post(size_t index, const PPCContext& ctx, const uint8_t* /*base*/) {
 }
 
 void Shutdown() {
+    StopShaderBuilders();   // before the lock: a draw may be waiting for one of them while holding it
     std::lock_guard<std::mutex> lock(g_mutex);
     for (uint32_t i = 0; i < 2; ++i) {
         if (g_queue != nullptr && g_fence_pending[i]) g_queue->waitForCommandFence(g_fences[i].get());

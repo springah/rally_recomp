@@ -49,7 +49,11 @@ to SEGA in any way.
 The port's own code is under the [BSD 3-Clause licence](LICENSE).
 
 Third-party code in this repository keeps its own licence: the ReXGlue SDK
-(`thirdparty/rexglue-sdk`), plume (`thirdparty/plume`, MIT), smol-v
+(`thirdparty/rexglue-sdk`), plume (`thirdparty/plume`, MIT), the shader
+translator of XenosRecomp (`thirdparty/xenosrecomp`, MIT, Copyright 2025
+hedge-dev and contributors), the DirectX Shader Compiler's interface headers
+(`thirdparty/dxc/inc`, University of Illinois Open Source License, Copyright
+Microsoft Corporation), smol-v
 (`thirdparty/smol-v`, MIT or public domain), the Roboto Medium font embedded
 for the settings screen (`src/rl_overlay_font.h`, Apache License 2.0,
 Copyright 2011 Google Inc., https://github.com/googlefonts/roboto), and the

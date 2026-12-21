@@ -122,10 +122,27 @@ The game is drawn by the SDK's emulated GPU unless `--gpu_plugin=plume` is on
 the command line. With it the emulated GPU does not run and `src/rl_plume.cpp`
 draws: the boot screens, the title, the menus and a race. See `docs/NOTES_native_renderer_plan.md`.
 
-It needs the game's shaders translated once, on the machine that has the game:
+It needs the game's shaders translated, on the machine that has the game. The
+game does that itself: XenosRecomp's translator is built in
+(`thirdparty/xenosrecomp`, `src/rl_shader_build.cpp`), and with the DirectX
+shader compiler's two libraries beside the executable (`dxcompiler.dll` and
+`dxil.dll`, from a DirectXShaderCompiler release or from
+`thirdparty/dxc-bin/bin/x64` of a XenosRecomp checkout) a shader that
+`rally_shaders.bin` does not have is translated and compiled the first time the
+game creates it, on threads of its own, and the file is written beside the
+executable when they are done. The game creates all 1,056 of its shaders as it
+starts: a first run builds them in about five seconds on a twelve-thread
+processor, while the boot screens show. Only the form the renderer in use needs
+is built (DXIL for D3D12, SPIR-V for Vulkan); the other is added by the first
+run that needs it. Without the two libraries the game draws only what the file
+already has. Windows only so far.
+
+The same file can be made ahead of time, which is how the translator is
+worked on:
 
 1. Build XenosRecomp (https://github.com/hedge-dev/XenosRecomp, commit
    `990d03b`) with `tools/xenosrecomp-rally.patch` applied (`git apply`).
+   `thirdparty/xenosrecomp` is the same translator: keep the two the same.
 2. Run the game once with `RL_DUMP_SHADERS=1` set, up to the title screen. It
    writes `rl_shaders/` beside the executable.
 3. Make the shader file beside the executable:
@@ -134,6 +151,9 @@ It needs the game's shaders translated once, on the machine that has the game:
 python scripts/build_shader_cache.py out/build/win-amd64-release/rl_shaders <XenosRecomp folder> \
     out/build/win-amd64-release/rally_shaders.bin <a scratch folder>
 ```
+
+A file built by the game and one built by the script hold the same entries
+(checked: flags, switches, vertex inputs and DXIL sizes of all 1,056).
 
 `rally_shaders.bin` is made from the game's data: do not commit or share it.
 

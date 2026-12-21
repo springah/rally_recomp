@@ -1,0 +1,41 @@
+// SEGA Rally Online Arcade -- translating one of the game's shaders on the
+// player's machine. See rl_shader_build.cpp.
+
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace rl_shader_build {
+
+struct Element {
+    uint8_t usage = 0, usage_index = 0;
+    uint16_t instruction = 0, swizzle = 0xFFFF;
+};
+
+// What the renderer keeps for one shader: the same things an entry of
+// rally_shaders.bin holds.
+struct Built {
+    // Bit 0: a vertex shader. Bit 1: bits 8-23 say which samplers it reads.
+    // Bit 2: bits 24-30 say how many blocks of four float constants it reads.
+    uint32_t flags = 0;
+    uint32_t spec_mask = 0;
+    std::vector<uint8_t> spirv;                                    // plain SPIR-V; empty when not asked for
+    std::vector<std::pair<uint32_t, std::vector<uint8_t>>> dxil;   // one for each value of the switches
+    std::vector<Element> elements;                                 // a vertex shader's inputs
+};
+
+// Whether shaders can be built here: the compiler's library (dxcompiler.dll,
+// with dxil.dll, beside the executable) is there and loads. Asked once.
+bool Available();
+
+// Translates the container (the bytes the game hands to
+// D3DDevice_CreateVertexShader / _CreatePixelShader) and compiles it: SPIR-V
+// for Vulkan, DXIL for D3D12, or both. May be called from several threads at
+// once. False with `error` set when the shader cannot be made.
+bool Build(const uint8_t* container, size_t size, bool want_spirv, bool want_dxil, Built& out, std::string& error);
+
+}  // namespace rl_shader_build
