@@ -17,11 +17,19 @@ and says so.
 - All 1,150 distinct shaders translate and compile with a patched XenosRecomp
   (three fixes: the vertex point-size export, pixel shader bool constant
   addresses, and exec blocks gated by a bool constant).
-- The native renderer has its first pictures (`--gpu_plugin=plume`,
-  `src/rl_plume.cpp`): the legal screen, the title and the menus' backgrounds
-  and panels, drawn through plume on D3D12 from the game's own D3D calls with
-  no emulated GPU running. The title matches the emulated renderer's picture.
-  Menu text and everything in a race are still missing; see "Order of work".
+- The native renderer (`--gpu_plugin=plume`, `src/rl_plume.cpp`) draws the
+  boot screens, the title and the menus the same as the emulated renderer, and
+  a race with its HUD, through plume on D3D12 from the game's own D3D calls
+  with no emulated GPU running. The race picture is not right yet (over-bright
+  final composite, some geometry wrong) and is too slow (about 35 frames a
+  second where the game wants 60); see "Order of work".
+- **The game is a 60 frames a second game.** Measured: it sets presentation
+  interval 1, and its race clock counts a sixtieth of a second per frame (10
+  real seconds at about 35 frames a second moved the timer 5.8 seconds). The
+  native path gives 60 at the title and in the menus. The emulated renderer
+  manages about 50 there and 30 in a race, so everything seen on it was slower
+  than the real game. `RL_PACING_LOG=1` prints the game's own pacing values at
+  Swap under either renderer.
 
 ## What the game asks of a renderer (measured, one race on Tropical, 7,200 frames)
 
@@ -179,23 +187,46 @@ Each step is checked against the emulated renderer before the next starts.
    repository. Still to do for a release: the same on the player's machine.*
    The shaders are game data, so they are translated on the player's machine.
    Needs the translator and DXC built into, or shipped beside, the executable.
-3. **Front end first.** *Started. Working: the GPU plugin from daytona_recomp
-   (the game runs on it unchanged: vblank, register window, command ring), a
-   plume device and a swap chain on the application's window, draws made with
-   `DrawVerticesUP` inside the tiling bracket, vertex layouts from the
-   declaration the game passed to `CreateVertexDeclaration`, DXT and 8888
-   textures (tiled and linear) read through the device's fetch constants,
-   blend, depth, viewport, float constants from the device structure, the
-   half-pixel offset. Measured on a scripted run: every draw of the boot
-   screens is drawn (2 a frame); at the title 2 of 28 a frame, in the menus 11
-   to 30 of about 43 to 73, in a race 3 of about 1,975; the rest are outside
-   the tiling bracket, or come from vertex and index buffers, and are skipped. The renderer's log lists what it met
-   and cannot do yet (each once, "not done yet: ..."): vertex inputs whose
-   shader reads them in a component order of its own, texture formats 2 and
-   25, primitive type 8, a window that is not the frame's size.* Title screen
-   and menus through the native path: 2D draws, DXT and 8888 textures, alpha
-   blend, immediate-mode draws. A small shader set and no render-to-texture.
-4. **The 3D scene, plain.** Indexed draws from guest vertex and index buffers,
+3. **Front end first.** *Done: boot screens, title and menus match the
+   emulated renderer's pictures (compared at the same moments; the menu movies
+   dissolve between clips, so compare more than one frame).* What it took, all
+   measured on this game:
+   - Every surface the game draws to names the same place in the console's
+     video memory, and the game relies on that: it draws through one surface
+     object and carries on through another. A host target stands for a place, a
+     size, a format and a multisampling, not for a surface object.
+   - A resolve is a copy into a host image kept by the destination texture's
+     physical address; a sampler that later names that address gets the image.
+     The picture shown at Swap is the image of the texture passed to Swap.
+   - The 16_16 targets are resolved with an exponent bias of -5 (a texel reads
+     as a 32nd of what was drawn); that resolve is drawn with the renderer's
+     own copy shader (`shaders/blit.hlsl`), which also scales the picture into
+     the window.
+   - The game reads resolved depth through a second texture on the same memory
+     declared 8888 and puts its stencil byte into the picture's alpha; the
+     renderer builds that view (`DepthBytesView`).
+   - The colour-grading table is a 16x16x16 volume texture the game rewrites;
+     its slices are 32 rows apart in memory although it is not tiled.
+   - Rectangle lists, fans and quad lists are rebuilt as triangle lists.
+4. **The 3D scene, plain.** *Started: a race is drawn (about 1,980 draws a
+   frame, HUD included). Draws from the game's vertex and index buffers read
+   the streams through the device's vertex fetch constants and the index
+   buffer through its object; each draw converts the vertices it names (no
+   cache yet). The constants the game writes straight into the command stream
+   are read at the next draw and laid over the device's. Still wrong or
+   missing: the final composite is over-bright (the main scene pass itself is
+   right), one shader pair fails to build, texture format 54, render target
+   format 2, the stencil test, culling, multisampling, scissor. Time on the
+   game's thread in a race frame: about 16 ms, 10 of it converting vertices,
+   plus 10 ms waiting for the GPU; both have to come down for 60. What the
+   race's final composite needs (read from its translated shader,
+   `ps 6f16966356aff737`): a real stencil buffer. The game marks objects with
+   stencil values while it draws (about 100 draws a frame write 0 or 0xFE),
+   carries the stencil byte into the picture's alpha through the 8888 view of
+   resolved depth, and the composite blurs for camera motion only where that
+   byte is not zero, weighting by it. The host depth target has no stencil
+   yet, so every pixel is blurred, the car included.* Indexed
+   draws from guest vertex and index buffers,
    locked buffers uploaded on unlock, depth, cull, alpha test, one 1280x720
    target with host MSAA in place of the three tiles (the tiling brackets are
    swallowed and `GetDeviceState` answered as the game expects).

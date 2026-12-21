@@ -111,8 +111,8 @@ whole game compiles again).
 
 The game is drawn by the SDK's emulated GPU unless `--gpu_plugin=plume` is on
 the command line. With it the emulated GPU does not run and `src/rl_plume.cpp`
-draws what it can so far: the boot screens, the title, parts of the menus. See
-`docs/NOTES_native_renderer_plan.md`.
+draws: the boot screens, the title and the menus as they should be, and a race
+that is not right yet. See `docs/NOTES_native_renderer_plan.md`.
 
 It needs the game's shaders translated once, on the machine that has the game:
 
@@ -131,6 +131,22 @@ python scripts/build_shader_cache.py out/build/win-amd64-release/rl_shaders <Xen
 
 `RL_PLUME_BACKEND=vulkan` runs the native renderer on Vulkan instead of D3D12
 on Windows (a test switch; not tried yet).
+
+Switches for looking into the native renderer (environment variables):
+
+- `RL_PLUME_DUMP_PASSES=<frame>` writes what every resolve of that frame left
+  in its destination to `rl_frames/pass_*.ppm`: where in a frame a picture
+  goes wrong.
+- `RL_PLUME_DUMP_TEXTURE=<width>x<height>` writes the first few textures of
+  that size as the renderer reads them.
+- `RL_PLUME_TRACE_PS=<pixel shader hash>` logs what the first draws with that
+  shader sample and their first constants.
+- `RL_PACING_LOG=1` logs the game's own frame pacing values at Swap (works
+  with the emulated renderer too).
+- `RL_DUMP_FRAME` (above) works with either renderer.
+
+`shaders/blit.hlsl` is the renderer's one shader of its own; after editing it,
+`python scripts/gen_blit_blobs.py <dxc.exe>` rewrites `src/rl_blit_blobs.h`.
 
 ## Run
 

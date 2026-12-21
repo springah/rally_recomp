@@ -5,15 +5,19 @@
 //   - the game's shaders, translated ahead of time (scripts/build_shader_cache.py
 //     writes rally_shaders.bin beside the executable) and looked up by the hash
 //     of the container the game hands to CreateVertexShader / CreatePixelShader;
-//   - draws made with DrawVerticesUP inside the game's tiling bracket (its main
-//     pass), with the state read from the D3D device structure at the call:
-//     shaders, vertex declaration, blend, depth, viewport, float constants and
-//     the textures in the fetch constants;
-//   - one frame target the size of the console's frame, copied to the window at
-//     every Swap.
-// Not here yet: draws from vertex and index buffers, render targets other than
-// the main pass, resolves, the constants the game writes straight into the
-// command stream, culling, scissor, stencil, mip levels, queries.
+//   - draws: DrawVerticesUP, DrawVertices and DrawIndexedVertices (triangle
+//     lists, strips and fans, rectangle and quad lists), with the state read
+//     from the D3D device structure at the call: shaders, vertex declaration
+//     and streams, index buffer, blend, depth, viewport, the textures in the
+//     fetch constants, and the float constants, including the ones the game
+//     writes straight into the command stream;
+//   - render targets, one for each place and shape in the console's video
+//     memory the game draws to, and resolves as copies into host textures that
+//     later draws sample;
+//   - the picture the game resolves into its front buffer, drawn into the
+//     window at every Swap.
+// Not here yet: multisampling, culling, scissor, stencil, mip levels, cube
+// textures, queries, depth-only passes.
 //
 // The way plume is driven (which objects come from the queue, the semaphores a
 // Vulkan acquire and present need, a swap chain that is born empty, the binding
@@ -23,6 +27,7 @@
 
 #include "rl_plume.h"
 
+#include "rl_blit_blobs.h"
 #include "rl_device.h"
 #include "rl_guest_mem.h"
 #include "rl_shadow.h"   // rl_d3d9_trace's lookups
@@ -34,12 +39,16 @@
 #include <algorithm>
 #include <array>
 #include <atomic>
+#include <chrono>
+#include <cmath>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <string>
 #include <string_view>
@@ -74,9 +83,6 @@ namespace dev = rl_device;
 
 constexpr plume::RenderFormat kColorFormat = plume::RenderFormat::B8G8R8A8_UNORM;
 constexpr plume::RenderFormat kDepthFormat = plume::RenderFormat::D32_FLOAT;
-// The console's frame. The game draws its main pass as three tiles of a
-// 1280x256 surface; the device structure's viewport is that of the whole frame.
-constexpr uint32_t kFrameW = 1280, kFrameH = 720;
 // Sizes of the descriptor arrays the translated shaders declare.
 constexpr uint32_t kTextureHeapSize = 4096;
 constexpr uint32_t kSamplerHeapSize = 64;
@@ -113,6 +119,19 @@ void SayOnce(const std::string& what) {
 
 // ---------------------------------------------------------------- state
 
+// Where a frame's time goes, added up between reports.
+enum Timed : uint32_t { kTimeDraw, kTimeLookup, kTimeTargets, kTimeIndices, kTimeVertices, kTimeConstants, kTimeTextures,
+                        kTimeRecord, kTimeSwapSubmit, kTimeSwapWait, kTimePresent, kTimedCount };
+const char* const kTimedNames[kTimedCount] = {"draws", "lookups", "targets", "indices", "vertices", "constants", "textures",
+                                              "recording", "submit", "waiting for the GPU", "present"};
+double g_ms[kTimedCount] = {};
+struct ScopedTime {
+    explicit ScopedTime(Timed what) : what_(what), t0_(std::chrono::steady_clock::now()) {}
+    ~ScopedTime() { g_ms[what_] += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0_).count(); }
+    Timed what_;
+    std::chrono::steady_clock::time_point t0_;
+};
+
 std::atomic<bool> g_enabled{false};
 std::mutex g_mutex;
 
@@ -138,15 +157,17 @@ bool g_swapchain_warned = false;
 HWND g_window = nullptr;
 #endif
 
-// The frame target.
-std::unique_ptr<plume::RenderTexture> g_color;
-std::unique_ptr<plume::RenderTexture> g_depth;
-std::unique_ptr<plume::RenderFramebuffer> g_frame_fb;
 bool g_frame_open = false;   // g_cmd is between begin() and end()
 bool g_in_tiling = false;    // between the game's BeginTiling and EndTiling
+uint32_t g_tiling_w = 0, g_tiling_h = 0;   // the frame the bracket's tiles cover
+// Textures replaced while a frame that may still use them is being recorded.
+std::vector<std::unique_ptr<plume::RenderTexture>> g_retired;
+std::vector<std::unique_ptr<plume::RenderDescriptorSet>> g_retired_sets;
 
 std::unique_ptr<plume::RenderPipelineLayout> g_pipeline_layout;
-std::unique_ptr<plume::RenderDescriptorSet> g_texture_set;
+std::unique_ptr<plume::RenderDescriptorSet> g_texture_set;     // 2D textures
+std::unique_ptr<plume::RenderDescriptorSet> g_texture3d_set;   // volume textures
+std::unique_ptr<plume::RenderDescriptorSet> g_cube_set;        // cube textures
 std::unique_ptr<plume::RenderDescriptorSet> g_sampler_set;
 bool g_resources_tried = false;
 bool g_resources_ok = false;
@@ -157,8 +178,7 @@ uint64_t g_presents = 0;
 // What happened to the draws since the last report.
 enum Outcome : uint32_t {
     kDrawn,
-    kOutsideMainPass,
-    kFromBuffers,
+    kNoTarget,
     kNoShaderObject,
     kNoTranslatedShader,
     kNoDeclaration,
@@ -170,8 +190,7 @@ enum Outcome : uint32_t {
 };
 const char* const kOutcomeNames[kOutcomeCount] = {
     "drawn",
-    "outside the main pass",
-    "from vertex or index buffers",
+    "no render target",
     "no shader object",
     "shader not in rally_shaders.bin",
     "no vertex declaration",
@@ -184,7 +203,8 @@ uint64_t g_outcomes[kOutcomeCount] = {};
 
 struct Indices {
     int swap = -1, draw_up = -1, draw = -1, draw_indexed = -1, clear_f = -1;
-    int begin_tiling = -1, end_tiling = -1, create_decl = -1;
+    int begin_tiling = -1, end_tiling = -1, create_decl = -1, resolve = -1;
+    int vs_float = -1, ps_float = -1, direct_f4 = -1;
 };
 const Indices& Idx() {
     static const Indices x = [] {
@@ -198,6 +218,10 @@ const Indices& Idx() {
         i.begin_tiling = IndexOfName("D3DDevice_BeginTiling");
         i.end_tiling = IndexOfName("D3DDevice_EndTiling");
         i.create_decl = IndexOfName("D3DDevice_CreateVertexDeclaration");
+        i.resolve = IndexOfName("D3DDevice_Resolve");
+        i.vs_float = IndexOfName("D3DDevice_SetVertexShaderConstantFN");
+        i.ps_float = IndexOfName("D3DDevice_SetPixelShaderConstantFN");
+        i.direct_f4 = IndexOfName("D3DDevice_GpuBeginShaderConstantF4");
         return i;
     }();
     return x;
@@ -357,39 +381,165 @@ uint32_t VertexFormatBytes(uint32_t gpu_format) {
     }
 }
 
-// The host format for a declaration type, or UNKNOWN. The bytes handed to the
-// GPU are the guest's with the type's endian swap applied, so a component
-// order that is not memory order has to be a format: D3DCOLOR is the one case
-// so far (the swapped dword read as B8G8R8A8 is the order its swizzle asks for).
-plume::RenderFormat HostVertexFormat(uint32_t type) {
+// How one input of the vertex shader is fed from an element of the declaration.
+//
+// Component order: the translated shader applies the order its own fetch
+// instruction was compiled with, and the console's library adds the
+// declaration type's on top when it binds the two. So the type's order is the
+// host's job. Where the bytes can go to the GPU as they are (swapped to host
+// order) it is done by the choice of format; otherwise the element is turned
+// into four floats here, in that order.
+//
+// XenosRecomp declares normals, tangents and binormals as four unsigned
+// integers: the bits of floats, or one packed word that the shader unpacks when
+// its "packed normal" switch is on. Blend indices are four unsigned integers.
+enum FeedKind : uint32_t {
+    kFeedCopy,         // the guest's bytes in host order
+    kFeedFloats,       // four floats made here
+    kFeedFloatBits,    // four floats made here, declared as integers (see above)
+};
+struct VertexFeed {
+    plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
+    FeedKind kind = kFeedCopy;
+    uint32_t src_bytes = 0, dst_bytes = 0;
+    uint32_t float_components = 0;   // floats at the start of the host element, for a rectangle's fourth corner
+    bool packed_normal = false;
+};
+
+uint32_t SwizzleOrder(uint32_t x, uint32_t y, uint32_t z, uint32_t w) { return x | (y << 3) | (z << 6) | (w << 9); }
+
+bool DescribeFeed(uint32_t type, uint8_t usage, VertexFeed& out) {
     using F = plume::RenderFormat;
     const uint32_t format = type & 0x3F;
     const bool is_signed = ((type >> 8) & 1) != 0;
     const bool integer = ((type >> 9) & 1) != 0;
     const uint32_t swizzle = (type >> 10) & 0xFFF;
-    constexpr uint32_t kSwizzleARGB = 2u | (1u << 3) | (0u << 6) | (3u << 9);
-    constexpr uint32_t kSwizzleABGR = 0u | (1u << 3) | (2u << 6) | (3u << 9);
+    const bool bits = usage == 3 || usage == 6 || usage == 7;   // normal, tangent, binormal
+    out = VertexFeed();
+    out.src_bytes = VertexFormatBytes(format);
+    if (out.src_bytes == 0) return false;
+    out.dst_bytes = out.src_bytes;
+
+    if (usage == 2) {   // blend indices: integers as they are
+        if (format != 6 || !integer || swizzle != SwizzleOrder(0, 1, 2, 3)) return false;
+        out.format = is_signed ? F::R8G8B8A8_SINT : F::R8G8B8A8_UINT;
+        return true;
+    }
+    if (bits && format == 16 && !integer && is_signed && swizzle == SwizzleOrder(0, 1, 2, 5)) {
+        out.format = F::R32_UINT;   // 10_11_11, unpacked by the shader
+        out.packed_normal = true;
+        return true;
+    }
+    // The forms that go to the GPU as they are.
     switch (format) {
-        case 36: return F::R32_FLOAT;
-        case 37: return F::R32G32_FLOAT;
-        case 57: return F::R32G32B32_FLOAT;
-        case 38: return F::R32G32B32A32_FLOAT;
-        case 31: return F::R16G16_FLOAT;
-        case 32: return F::R16G16B16A16_FLOAT;
+        case 36: if (swizzle == SwizzleOrder(0, 4, 4, 5)) { out.format = bits ? F::R32_UINT : F::R32_FLOAT; out.float_components = bits ? 0 : 1; return true; } break;
+        case 37: if (swizzle == SwizzleOrder(0, 1, 4, 5)) { out.format = bits ? F::R32G32_UINT : F::R32G32_FLOAT; out.float_components = bits ? 0 : 2; return true; } break;
+        case 57: if (swizzle == SwizzleOrder(0, 1, 2, 5)) { out.format = bits ? F::R32G32B32_UINT : F::R32G32B32_FLOAT; out.float_components = bits ? 0 : 3; return true; } break;
+        case 38: if (swizzle == SwizzleOrder(0, 1, 2, 3)) { out.format = bits ? F::R32G32B32A32_UINT : F::R32G32B32A32_FLOAT; out.float_components = bits ? 0 : 4; return true; } break;
+        case 31: if (!bits && swizzle == SwizzleOrder(0, 1, 4, 5)) { out.format = F::R16G16_FLOAT; return true; } break;
+        case 32: if (!bits && swizzle == SwizzleOrder(0, 1, 2, 3)) { out.format = F::R16G16B16A16_FLOAT; return true; } break;
         case 6:
-            // An integer format read into a float register needs converting on
-            // the CPU; only the fraction forms are done.
-            if (integer || is_signed) return F::UNKNOWN;
-            if (swizzle == kSwizzleARGB) return F::B8G8R8A8_UNORM;
-            if (swizzle == kSwizzleABGR) return F::R8G8B8A8_UNORM;
-            return F::UNKNOWN;
+            if (bits || integer) break;
+            // D3DCOLOR: the swapped dword read as B8G8R8A8 is the order its type asks for.
+            if (!is_signed && swizzle == SwizzleOrder(2, 1, 0, 3)) { out.format = F::B8G8R8A8_UNORM; return true; }
+            if (swizzle == SwizzleOrder(0, 1, 2, 3)) { out.format = is_signed ? F::R8G8B8A8_SNORM : F::R8G8B8A8_UNORM; return true; }
+            break;
         case 25:
-            if (integer) return F::UNKNOWN;
-            return is_signed ? F::R16G16_SNORM : F::R16G16_UNORM;
+            if (bits || integer || swizzle != SwizzleOrder(0, 1, 4, 5)) break;
+            out.format = is_signed ? F::R16G16_SNORM : F::R16G16_UNORM;
+            return true;
         case 26:
-            if (integer) return F::UNKNOWN;
-            return is_signed ? F::R16G16B16A16_SNORM : F::R16G16B16A16_UNORM;
-        default: return F::UNKNOWN;
+            if (bits || integer || swizzle != SwizzleOrder(0, 1, 2, 3)) break;
+            out.format = is_signed ? F::R16G16B16A16_SNORM : F::R16G16B16A16_UNORM;
+            return true;
+        default: break;
+    }
+    // Everything else becomes four floats.
+    switch (format) {
+        case 6: case 7: case 16: case 17: case 25: case 26: case 31: case 32: case 36: case 37: case 38: case 57: break;
+        default: return false;
+    }
+    out.kind = bits ? kFeedFloatBits : kFeedFloats;
+    out.format = bits ? F::R32G32B32A32_UINT : F::R32G32B32A32_FLOAT;
+    out.dst_bytes = 16;
+    out.float_components = bits ? 0 : 4;
+    return true;
+}
+
+float HalfToFloat(uint16_t h) {
+    const uint32_t sign = (h >> 15) & 1, exponent = (h >> 10) & 0x1F, mantissa = h & 0x3FF;
+    float value;
+    if (exponent == 0) {
+        value = std::ldexp(float(mantissa), -24);
+    } else if (exponent == 31) {
+        value = mantissa == 0 ? INFINITY : NAN;
+    } else {
+        value = std::ldexp(float(mantissa | 0x400), int(exponent) - 25);
+    }
+    return sign ? -value : value;
+}
+
+// A field of `bits` bits read as the type says: a whole number, or a fraction
+// of the largest value it can hold.
+float FieldToFloat(uint32_t raw, uint32_t bits, bool is_signed, bool integer) {
+    if (is_signed) {
+        const int32_t v = int32_t(raw << (32 - bits)) >> (32 - bits);
+        if (integer) return float(v);
+        return std::max(float(v) / float((1u << (bits - 1)) - 1), -1.0f);
+    }
+    return integer ? float(raw) : float(raw) / float(bits == 32 ? 0xFFFFFFFFu : (1u << bits) - 1);
+}
+
+// The four floats of an element: its components as the format gives them, in
+// the order the type asks for. `p` is the element in host byte order.
+void ElementToFloats(const uint8_t* p, uint32_t type, float out[4]) {
+    const uint32_t format = type & 0x3F;
+    const bool is_signed = ((type >> 8) & 1) != 0;
+    const bool integer = ((type >> 9) & 1) != 0;
+    float c[4] = {0.0f, 0.0f, 0.0f, 1.0f};
+    uint32_t word = 0;
+    uint16_t half[4] = {};
+    switch (format) {
+        case 36: std::memcpy(c, p, 4); break;
+        case 37: std::memcpy(c, p, 8); break;
+        case 57: std::memcpy(c, p, 12); break;
+        case 38: std::memcpy(c, p, 16); break;
+        case 31: case 32:
+            std::memcpy(half, p, format == 31 ? 4 : 8);
+            for (uint32_t i = 0; i < (format == 31 ? 2u : 4u); ++i) c[i] = HalfToFloat(half[i]);
+            break;
+        case 6:
+            for (uint32_t i = 0; i < 4; ++i) c[i] = FieldToFloat(p[i], 8, is_signed, integer);
+            break;
+        case 25: case 26:
+            std::memcpy(half, p, format == 25 ? 4 : 8);
+            for (uint32_t i = 0; i < (format == 25 ? 2u : 4u); ++i) c[i] = FieldToFloat(half[i], 16, is_signed, integer);
+            break;
+        case 7:    // 2_10_10_10: x in the low ten bits
+            std::memcpy(&word, p, 4);
+            c[0] = FieldToFloat(word & 0x3FF, 10, is_signed, integer);
+            c[1] = FieldToFloat((word >> 10) & 0x3FF, 10, is_signed, integer);
+            c[2] = FieldToFloat((word >> 20) & 0x3FF, 10, is_signed, integer);
+            c[3] = FieldToFloat(word >> 30, 2, is_signed, integer);
+            break;
+        case 16:   // 10_11_11: x in the low eleven bits
+            std::memcpy(&word, p, 4);
+            c[0] = FieldToFloat(word & 0x7FF, 11, is_signed, integer);
+            c[1] = FieldToFloat((word >> 11) & 0x7FF, 11, is_signed, integer);
+            c[2] = FieldToFloat(word >> 22, 10, is_signed, integer);
+            break;
+        case 17:   // 11_11_10: x in the low ten bits
+            std::memcpy(&word, p, 4);
+            c[0] = FieldToFloat(word & 0x3FF, 10, is_signed, integer);
+            c[1] = FieldToFloat((word >> 10) & 0x7FF, 11, is_signed, integer);
+            c[2] = FieldToFloat(word >> 21, 11, is_signed, integer);
+            break;
+        default: break;
+    }
+    const uint32_t swizzle = (type >> 10) & 0xFFF;
+    for (uint32_t lane = 0; lane < 4; ++lane) {
+        const uint32_t sel = (swizzle >> (3 * lane)) & 0x7;
+        out[lane] = sel < 4 ? c[sel] : sel == 4 ? 0.0f : sel == 5 ? 1.0f : c[lane];
     }
 }
 
@@ -648,7 +798,8 @@ UploadSpan ArenaTake(uint64_t bytes, uint64_t align) {
         }
         ArenaChunk fresh;
         const uint64_t size = std::max<uint64_t>(kArenaChunkBytes, bytes + align);
-        plume::RenderBufferFlags flags = plume::RenderBufferFlag::VERTEX | plume::RenderBufferFlag::CONSTANT;
+        plume::RenderBufferFlags flags = plume::RenderBufferFlag::VERTEX | plume::RenderBufferFlag::INDEX |
+                                         plume::RenderBufferFlag::CONSTANT;
         // On Vulkan the shaders reach their constants through buffer addresses.
         if (g_shader_format == plume::RenderShaderFormat::SPIRV) flags |= plume::RenderBufferFlag::DEVICE_ADDRESSABLE;
         fresh.buffer = g_device->createBuffer(plume::RenderBufferDesc::UploadBuffer(size, flags));
@@ -665,19 +816,64 @@ void ArenaRewind() {
     g_arena_used = 0;
 }
 
+// ---------------------------------------------------------------- host images
+
+// A texture the renderer draws into or copies into: a render target, or the
+// host side of a texture the game resolves into. Its layout is followed here so
+// that a barrier is recorded only when it changes.
+struct HostImage {
+    std::unique_ptr<plume::RenderTexture> texture;
+    uint32_t width = 0, height = 0;
+    plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
+    plume::RenderTextureLayout layout = plume::RenderTextureLayout::UNKNOWN;
+    uint32_t slot = 0;    // its slot in the texture heap, for a resolved texture
+    bool fresh = true;    // nothing has been drawn or cleared into it yet
+    bool is_depth = false;
+    bool renderable = false;   // a resolved texture made so that it can be drawn into
+    uint64_t generation = 0;   // counts the resolves into it
+    uint32_t stencil = 0;      // a depth image: the value its stencil was last cleared to
+    std::unique_ptr<plume::RenderDescriptorSet> blit_set;   // itself, as the copy shader's source
+};
+
+const plume::RenderFramebuffer* g_bound_fb = nullptr;
+bool g_fb_dirty = true;   // a barrier or a copy came since the framebuffer was set
+
+void Transition(HostImage& image, plume::RenderTextureLayout layout) {
+    if (image.layout == layout) return;
+    const plume::RenderTextureBarrier barrier(image.texture.get(), layout);
+    const bool copy =
+        layout == plume::RenderTextureLayout::COPY_SOURCE || layout == plume::RenderTextureLayout::COPY_DEST;
+    g_cmd->barriers(copy ? plume::RenderBarrierStage::COPY : plume::RenderBarrierStage::GRAPHICS, nullptr, 0,
+                    &barrier, 1);
+    image.layout = layout;
+    g_fb_dirty = true;
+}
+
+// Start recording the frame, if it is not being recorded already.
+bool OpenFrame() {
+    if (g_frame_open) return true;
+    if (!InitLocked()) return false;
+    g_cmd->begin();
+    g_frame_open = true;
+    g_bound_fb = nullptr;
+    g_fb_dirty = true;
+    return true;
+}
+
 // ---------------------------------------------------------------- textures
 
 // A texture fetch constant: six dwords of the device structure per sampler.
 struct DecodedTexture {
     uint32_t base_address = 0;   // physical
-    uint32_t width = 0, height = 0;
+    uint32_t width = 0, height = 0, depth = 1;
+    uint32_t dimension = 1;      // 1 = 2D, 2 = 3D, 3 = cube
     uint32_t format = 0;
     uint32_t pitch = 0;          // in units of 32 texels
     bool tiled = false;
     uint32_t endianness = 0;
     uint32_t swizzle = 0;
     uint32_t mag_filter = 1, min_filter = 1;
-    uint32_t clamp_x = 0, clamp_y = 0;
+    uint32_t clamp_x = 0, clamp_y = 0, clamp_z = 0;
     bool valid = false;
 };
 
@@ -690,16 +886,23 @@ DecodedTexture DecodeTextureFetch(const uint8_t* p) {
     out.tiled = ((d[0] >> 31) & 0x1) != 0;
     out.clamp_x = (d[0] >> 10) & 0x7;
     out.clamp_y = (d[0] >> 13) & 0x7;
+    out.clamp_z = (d[0] >> 16) & 0x7;
     out.format = d[1] & 0x3F;
     out.endianness = (d[1] >> 6) & 0x3;
     out.base_address = ((d[1] >> 12) & 0xFFFFF) << 12;
-    out.width = (d[2] & 0x1FFF) + 1;
-    out.height = ((d[2] >> 13) & 0x1FFF) + 1;
+    out.dimension = (d[5] >> 9) & 0x3;
+    if (out.dimension == 2) {
+        out.width = (d[2] & 0x7FF) + 1;
+        out.height = ((d[2] >> 11) & 0x7FF) + 1;
+        out.depth = ((d[2] >> 22) & 0x3FF) + 1;
+    } else {
+        out.width = (d[2] & 0x1FFF) + 1;
+        out.height = ((d[2] >> 13) & 0x1FFF) + 1;
+    }
     out.swizzle = (d[3] >> 1) & 0xFFF;
     out.mag_filter = (d[3] >> 19) & 0x3;
     out.min_filter = (d[3] >> 21) & 0x3;
-    const uint32_t dimension = (d[5] >> 9) & 0x3;   // 1 = 2D
-    out.valid = type == 2 && dimension == 1 && out.base_address != 0;
+    out.valid = type == 2 && out.base_address != 0;
     return out;
 }
 
@@ -713,6 +916,30 @@ int32_t TiledOffset2D(int32_t x, int32_t y, uint32_t pitch, uint32_t bytes_per_b
     const int32_t offset = macro + ((micro & ~0xF) << 1) + (micro & 0xF) + ((y & 1) << 4);
     return ((offset & ~0x1FF) << 3) + ((y & 16) << 7) + ((offset & 0x1C0) << 2) +
            (((((y & 8) >> 2) + (x >> 3)) & 3) << 6) + (offset & 0x3F);
+}
+
+// The same for a tiled volume texture (the SDK's GetTiledOffset3D, which was
+// reconstructed from the console library's TileVolume).
+int32_t TiledOffset3D(int32_t x, int32_t y, int32_t z, uint32_t pitch, uint32_t height,
+                      uint32_t bytes_per_block_log2) {
+    pitch = (pitch + 31u) & ~31u;
+    height = (height + 31u) & ~31u;
+    const int32_t macro_outer = ((y >> 4) + (z >> 2) * int32_t(height >> 4)) * int32_t(pitch >> 5);
+    const int32_t macro = ((((x >> 5) + macro_outer) << (bytes_per_block_log2 + 6)) & 0xFFFFFFF) << 1;
+    const int32_t micro = (((x & 7) + ((y & 6) << 2)) << (bytes_per_block_log2 + 6)) >> 6;
+    const int32_t offset_outer = ((y >> 3) + (z >> 2)) & 1;
+    const int32_t offset1 = offset_outer + ((((x >> 3) + (offset_outer << 1)) & 3) << 1);
+    const int32_t offset2 = ((macro + (micro & ~15)) << 1) + (micro & 15) +
+                            ((z & 3) << (bytes_per_block_log2 + 6)) + ((y & 1) << 4);
+    int32_t address = (offset1 & 1) << 3;
+    address += (offset2 >> 6) & 7;
+    address <<= 3;
+    address += offset1 & ~1;
+    address <<= 2;
+    address += offset2 & ~511;
+    address <<= 3;
+    address += offset2 & 63;
+    return address;
 }
 
 // The bytes a tiled texture of this many blocks occupies: the address range the
@@ -757,101 +984,131 @@ const uint8_t* PhysicalMemory(const uint8_t* base, uint32_t phys, uint32_t size)
     return va != 0 ? rl_guest_mem::HostPointerUnchecked(base, va) : nullptr;
 }
 
-struct TextureUpload {
-    std::vector<uint8_t> data;
+// How a 2D texture's bytes lie in guest memory, and what they become.
+struct TextureSource {
     plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
-    uint32_t row_bytes = 0;   // bytes in one row of blocks
-    uint32_t rows = 0;        // rows of blocks
-    uint32_t block = 1;       // texels along a block's edge
-    uint32_t block_bytes = 4;
+    uint32_t block = 1;         // texels along a block's edge
+    uint32_t block_bytes = 4;   // bytes of a block in guest memory
+    uint32_t block_log2 = 2;
+    uint32_t host_block_bytes = 4;
+    uint32_t src_blocks = 0;    // blocks in a row of the source
+    uint32_t dst_blocks = 0;    // blocks in a row of the texture
+    uint32_t rows = 0;          // rows of blocks
+    uint32_t bytes = 0;         // guest memory it spans
 };
 
-bool ReadTexture(const DecodedTexture& t, const uint8_t* base, TextureUpload& out) {
-    constexpr uint32_t kFormat_8_8_8_8 = 6, kFormat_DXT1 = 18, kFormat_DXT2_3 = 19, kFormat_DXT4_5 = 20;
-    if (t.format == kFormat_DXT1 || t.format == kFormat_DXT2_3 || t.format == kFormat_DXT4_5) {
-        out.block_bytes = t.format == kFormat_DXT1 ? 8u : 16u;
-        out.format = t.format == kFormat_DXT1     ? plume::RenderFormat::BC1_UNORM
-                     : t.format == kFormat_DXT2_3 ? plume::RenderFormat::BC2_UNORM
-                                                  : plume::RenderFormat::BC3_UNORM;
-        out.block = 4;
-        const uint32_t src_blocks = (std::max(t.pitch * 32u, t.width) + 3u) / 4u;
-        const uint32_t dst_blocks = (t.width + 3u) / 4u;
-        out.rows = (t.height + 3u) / 4u;
-        out.row_bytes = dst_blocks * out.block_bytes;
-        const uint32_t block_log2 = out.block_bytes == 8u ? 3u : 4u;
-        const uint32_t needed = t.tiled ? TiledSourceBytes(src_blocks, out.rows, src_blocks, block_log2)
-                                        : src_blocks * out.block_bytes * out.rows;
-        const uint8_t* src = PhysicalMemory(base, t.base_address, needed);
-        if (src == nullptr) return false;
-        out.data.assign(size_t(out.row_bytes) * out.rows, 0);
-        for (uint32_t by = 0; by < out.rows; ++by) {
-            uint8_t* dst_row = out.data.data() + size_t(by) * out.row_bytes;
-            if (!t.tiled) {
-                std::memcpy(dst_row, src + size_t(by) * src_blocks * out.block_bytes, out.row_bytes);
+bool DescribeSource(const DecodedTexture& t, TextureSource& s) {
+    constexpr uint32_t kFormat_8 = 2, kFormat_8_8_8_8 = 6, kFormat_DXT1 = 18, kFormat_DXT2_3 = 19, kFormat_DXT4_5 = 20;
+    switch (t.format) {
+        case kFormat_DXT1: s.format = plume::RenderFormat::BC1_UNORM; s.block = 4; s.block_bytes = 8; s.block_log2 = 3; break;
+        case kFormat_DXT2_3: s.format = plume::RenderFormat::BC2_UNORM; s.block = 4; s.block_bytes = 16; s.block_log2 = 4; break;
+        case kFormat_DXT4_5: s.format = plume::RenderFormat::BC3_UNORM; s.block = 4; s.block_bytes = 16; s.block_log2 = 4; break;
+        case kFormat_8_8_8_8: s.format = plume::RenderFormat::R8G8B8A8_UNORM; break;
+        // One byte a texel; its component order spreads it over four.
+        case kFormat_8: s.format = plume::RenderFormat::R8G8B8A8_UNORM; s.block_bytes = 1; s.block_log2 = 0; break;
+        default: return false;
+    }
+    s.host_block_bytes = s.block == 4 ? s.block_bytes : 4;
+    s.src_blocks = (std::max(t.pitch * 32u, t.width) + s.block - 1) / s.block;
+    s.dst_blocks = (t.width + s.block - 1) / s.block;
+    s.rows = (t.height + s.block - 1) / s.block;
+    s.bytes = t.tiled ? TiledSourceBytes(s.src_blocks, s.rows, s.src_blocks, s.block_log2)
+                      : s.src_blocks * s.block_bytes * s.rows;
+    return true;
+}
+
+// The texture as rows of host blocks, from its guest bytes.
+void ReadTexture(const DecodedTexture& t, const TextureSource& s, const uint8_t* src, std::vector<uint8_t>& out) {
+    const uint32_t row_bytes = s.dst_blocks * s.host_block_bytes;
+    out.assign(size_t(row_bytes) * s.rows, 0);
+    for (uint32_t y = 0; y < s.rows; ++y) {
+        uint8_t* dst_row = out.data() + size_t(y) * row_bytes;
+        for (uint32_t x = 0; x < s.dst_blocks; ++x) {
+            const uint32_t off = t.tiled ? uint32_t(TiledOffset2D(int32_t(x), int32_t(y), s.src_blocks, s.block_log2))
+                                         : (y * s.src_blocks + x) * s.block_bytes;
+            if (off + s.block_bytes > s.bytes) continue;
+            uint8_t* d = dst_row + size_t(x) * s.host_block_bytes;
+            if (s.block == 4) {
+                std::memcpy(d, src + off, s.block_bytes);
                 continue;
             }
-            for (uint32_t bx = 0; bx < dst_blocks; ++bx) {
-                const uint32_t off = uint32_t(TiledOffset2D(int32_t(bx), int32_t(by), src_blocks, block_log2));
-                if (off + out.block_bytes > needed) continue;
-                std::memcpy(dst_row + size_t(bx) * out.block_bytes, src + off, out.block_bytes);
+            uint8_t px[4] = {0, 0, 0, 0};
+            std::memcpy(px, src + off, s.block_bytes);
+            if (s.block_bytes == 4) {
+                ApplyEndianSwap(px, 4, t.endianness);
+            } else {
+                px[1] = px[2] = px[3] = px[0];
             }
-        }
-        ApplyEndianSwap(out.data.data(), out.data.size(), t.endianness);
-        return true;
-    }
-    if (t.format != kFormat_8_8_8_8) return false;
-    out.format = plume::RenderFormat::R8G8B8A8_UNORM;
-    out.block = 1;
-    out.block_bytes = 4;
-    out.row_bytes = t.width * 4u;
-    out.rows = t.height;
-    const uint32_t src_pitch = std::max(t.pitch * 32u, t.width);
-    const uint32_t needed = t.tiled ? TiledSourceBytes(src_pitch, t.height, src_pitch, 2u) : src_pitch * t.height * 4u;
-    const uint8_t* src = PhysicalMemory(base, t.base_address, needed);
-    if (src == nullptr) return false;
-    out.data.assign(size_t(t.width) * t.height * 4, 0);
-    for (uint32_t y = 0; y < t.height; ++y) {
-        for (uint32_t x = 0; x < t.width; ++x) {
-            const uint32_t src_off = t.tiled ? uint32_t(TiledOffset2D(int32_t(x), int32_t(y), src_pitch, 2))
-                                             : (y * src_pitch + x) * 4u;
-            if (src_off + 4 > needed) continue;
-            uint8_t px[4];
-            std::memcpy(px, src + src_off, 4);
-            ApplyEndianSwap(px, 4, t.endianness);
-            uint8_t* d = out.data.data() + (size_t(y) * t.width + x) * 4;
             for (uint32_t lane = 0; lane < 4; ++lane) {
                 const uint32_t sel = SwizzleLane(t.swizzle, lane);
                 d[lane] = sel < 4 ? px[sel] : sel == 4 ? uint8_t(0) : sel == 5 ? uint8_t(255) : px[lane];
             }
         }
     }
-    return true;
+    if (s.block == 4) ApplyEndianSwap(out.data(), out.size(), t.endianness);
 }
 
-std::vector<std::unique_ptr<plume::RenderTexture>> g_textures;   // by heap slot
-std::unordered_map<uint64_t, uint32_t> g_texture_slot;          // fetch constant -> heap slot
-std::vector<std::unique_ptr<plume::RenderSampler>> g_samplers;   // by heap slot
-std::unordered_map<uint32_t, uint32_t> g_sampler_slot;
+// A hash of some of a texture's bytes, to see that the game has rewritten it
+// (a movie frame) without reading all of it.
+uint64_t Probe(const uint8_t* src, uint32_t bytes) {
+    constexpr uint32_t kWindows = 48, kWindowBytes = 16;
+    const uint32_t window = std::min(kWindowBytes, bytes);
+    const uint32_t span = bytes - window;
+    uint64_t h = 1469598103934665603ull;
+    for (uint32_t w = 0; w < kWindows; ++w) {
+        h = Fnv(src + uint64_t(span) * w / (kWindows - 1), window, h);
+        if (span == 0) break;
+    }
+    return h;
+}
 
-bool UploadTexture(plume::RenderTexture* texture, uint32_t width, uint32_t height, const TextureUpload& up) {
+struct CachedTexture {
+    std::unique_ptr<plume::RenderTexture> texture;
+    uint32_t slot = 0;
+    uint64_t probe = 0;
+    uint64_t seen_frame = UINT64_MAX;
+    bool unusable = false;
+};
+std::unordered_map<uint64_t, CachedTexture> g_texture_cache;      // 2D, by fetch constant
+std::unordered_map<uint64_t, CachedTexture> g_texture3d_cache;    // 3D, by fetch constant
+std::unordered_map<uint32_t, HostImage> g_resolved;               // by physical address
+// A resolved depth buffer seen through a texture that views its memory as 8888
+// (see DepthBytesView), by address and component order.
+struct DepthView {
+    HostImage image;
+    uint64_t built = UINT64_MAX;   // the generation of the depth image it was made from
+};
+std::map<std::pair<uint32_t, uint32_t>, DepthView> g_depth_views;
+uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t);
+std::unique_ptr<plume::RenderTexture> g_default_2d, g_default_3d, g_default_cube;
+uint32_t g_next_texture_slot = 1, g_next_texture3d_slot = 1;      // slot 0 of each heap is the default
+std::vector<std::unique_ptr<plume::RenderSampler>> g_samplers;    // by heap slot
+std::unordered_map<uint32_t, uint32_t> g_sampler_slot;
+uint64_t g_texture_uploads = 0;
+
+// Copy rows of texels (or blocks) into a texture, now. `depth` slices follow
+// one another in `data`.
+bool UploadTexture(plume::RenderTexture* texture, plume::RenderFormat format, uint32_t width, uint32_t height,
+                   uint32_t depth, const uint8_t* data, uint32_t row_bytes, uint32_t rows, uint32_t texels_per_row_byte_num,
+                   uint32_t texels_per_row_byte_den) {
     // Rows in the staging buffer are padded to the 256 bytes D3D12 asks for.
-    const uint32_t padded = (up.row_bytes + 255u) & ~255u;
-    auto staging = g_device->createBuffer(plume::RenderBufferDesc::UploadBuffer(uint64_t(padded) * up.rows));
+    const uint32_t padded = (row_bytes + 255u) & ~255u;
+    auto staging = g_device->createBuffer(plume::RenderBufferDesc::UploadBuffer(uint64_t(padded) * rows * depth));
     if (staging == nullptr) return false;
     auto* dst = static_cast<uint8_t*>(staging->map());
     if (dst == nullptr) return false;
-    for (uint32_t y = 0; y < up.rows; ++y) {
-        std::memcpy(dst + size_t(y) * padded, up.data.data() + size_t(y) * up.row_bytes, up.row_bytes);
+    for (uint32_t y = 0; y < rows * depth; ++y) {
+        std::memcpy(dst + size_t(y) * padded, data + size_t(y) * row_bytes, row_bytes);
     }
     staging->unmap();
-    const uint32_t footprint_texels = (padded / up.block_bytes) * up.block;
+    const uint32_t footprint_texels = padded * texels_per_row_byte_num / texels_per_row_byte_den;
 
     g_upload_cmd->begin();
     const plume::RenderTextureBarrier to_dst(texture, plume::RenderTextureLayout::COPY_DEST);
     g_upload_cmd->barriers(plume::RenderBarrierStage::COPY, nullptr, 0, &to_dst, 1);
     g_upload_cmd->copyTextureRegion(
         plume::RenderTextureCopyLocation::Subresource(texture),
-        plume::RenderTextureCopyLocation::PlacedFootprint(staging.get(), up.format, width, height, 1,
+        plume::RenderTextureCopyLocation::PlacedFootprint(staging.get(), format, width, height, depth,
                                                           footprint_texels));
     const plume::RenderTextureBarrier to_read(texture, plume::RenderTextureLayout::SHADER_READ);
     g_upload_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_read, 1);
@@ -859,39 +1116,150 @@ bool UploadTexture(plume::RenderTexture* texture, uint32_t width, uint32_t heigh
     const plume::RenderCommandList* lists[] = {g_upload_cmd.get()};
     g_queue->executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, g_upload_fence.get());
     g_queue->waitForCommandFence(g_upload_fence.get());
+    ++g_texture_uploads;
     return true;
 }
 
-// The heap slot of the texture a fetch constant names; 0 (a white texel) when
-// it cannot be read. A texture is uploaded once: a later change of its bytes is
-// not seen yet.
-uint32_t EnsureTexture(const DecodedTexture& t, const uint8_t* base) {
-    const uint32_t words[8] = {t.base_address, t.width, t.height, t.format, t.pitch, t.tiled, t.endianness, t.swizzle};
-    const uint64_t key = Fnv(words, sizeof(words));
-    auto it = g_texture_slot.find(key);
-    if (it != g_texture_slot.end()) return it->second;
+uint64_t TextureKey(const DecodedTexture& t) {
+    const uint32_t words[9] = {t.base_address, t.width, t.height, t.depth, t.format, t.pitch, t.tiled, t.endianness,
+                               t.swizzle};
+    return Fnv(words, sizeof(words));
+}
 
-    uint32_t slot = 0;
-    TextureUpload up;
-    if (g_textures.size() >= kTextureHeapSize) {
-        SayOnce("more textures than the heap holds");
-    } else if (!ReadTexture(t, base, up)) {
-        SayOnce(fmt::format("texture format {} ({}x{}, {})", t.format, t.width, t.height,
-                            t.tiled ? "tiled" : "linear"));
-    } else {
-        auto texture = g_device->createTexture(plume::RenderTextureDesc::Texture2D(t.width, t.height, 1, up.format));
-        if (texture != nullptr && UploadTexture(texture.get(), t.width, t.height, up)) {
-            slot = uint32_t(g_textures.size());
-            g_texture_set->setTexture(slot, texture.get(), plume::RenderTextureLayout::SHADER_READ);
-            g_textures.push_back(std::move(texture));
-            if (slot <= 24) {
-                REXLOG_WARN("rl_plume: texture {:08X} {}x{} format {} {} in heap slot {}", t.base_address, t.width,
-                            t.height, t.format, t.tiled ? "tiled" : "linear", slot);
+// The heap slot of the 2D texture a fetch constant names; 0 (a white texel)
+// when it cannot be read. A texture the game resolved into is the host image of
+// that resolve; any other is read from guest memory, and read again when a
+// sample of its bytes has changed since the frame before.
+uint32_t EnsureTexture2D(const DecodedTexture& t, const uint8_t* base) {
+    auto resolved = g_resolved.find(t.base_address);
+    if (resolved != g_resolved.end() && resolved->second.width == t.width && resolved->second.height == t.height) {
+        if (resolved->second.format == plume::RenderFormat::R32_FLOAT && t.format == 6) {
+            return DepthBytesView(resolved->second, t);
+        }
+        Transition(resolved->second, plume::RenderTextureLayout::SHADER_READ);
+        return resolved->second.slot;
+    }
+    CachedTexture& entry = g_texture_cache[TextureKey(t)];
+    if (entry.unusable || entry.seen_frame == g_swaps) return entry.slot;
+    entry.seen_frame = g_swaps;
+
+    TextureSource s;
+    if (!DescribeSource(t, s) || t.width > 8192 || t.height > 8192) {
+        SayOnce(fmt::format("texture format {} ({}x{}, {})", t.format, t.width, t.height, t.tiled ? "tiled" : "linear"));
+        entry.unusable = true;
+        return entry.slot;
+    }
+    const uint8_t* src = PhysicalMemory(base, t.base_address, s.bytes);
+    if (src == nullptr) return entry.slot;
+    const uint64_t probe = Probe(src, s.bytes);
+    if (entry.texture != nullptr && probe == entry.probe) return entry.slot;
+
+    if (entry.texture == nullptr) {
+        if (g_next_texture_slot >= kTextureHeapSize) {
+            SayOnce("more textures than the heap holds");
+            entry.unusable = true;
+            return entry.slot;
+        }
+        entry.texture = g_device->createTexture(plume::RenderTextureDesc::Texture2D(t.width, t.height, 1, s.format));
+        if (entry.texture == nullptr) {
+            entry.unusable = true;
+            return entry.slot;
+        }
+    }
+    std::vector<uint8_t> data;
+    ReadTexture(t, s, src, data);
+    // RL_PLUME_DUMP_TEXTURE=<width>x<height>: write the first few textures of
+    // that size the renderer reads (8888 forms only) as rl_frames/texture_*.ppm.
+    static const std::string dump_size = [] {
+        const char* p = std::getenv("RL_PLUME_DUMP_TEXTURE");
+        return std::string(p != nullptr ? p : "");
+    }();
+    static uint32_t dumped = 0;
+    if (!dump_size.empty() && dumped < 6 && s.block == 1 && dump_size == fmt::format("{}x{}", t.width, t.height)) {
+        std::error_code ec;
+        std::filesystem::create_directories(rex::filesystem::GetExecutableFolder() / "rl_frames", ec);
+        const auto path = rex::filesystem::GetExecutableFolder() / "rl_frames" /
+                          fmt::format("texture_{}_{:08X}_frame{}.ppm", dumped++, t.base_address, g_swaps);
+        std::ofstream out(path, std::ios::binary);
+        out << "P6\n" << t.width << " " << t.height << "\n255\n";
+        for (size_t i = 0; i + 4 <= data.size(); i += 4) out.write(reinterpret_cast<const char*>(data.data() + i), 3);
+        REXLOG_WARN("rl_plume: wrote {} ({} {}, pitch {}, endian {}, order {:03X})", path.string(),
+                    t.tiled ? "tiled" : "linear", t.format, t.pitch, t.endianness, t.swizzle);
+    }
+    if (!UploadTexture(entry.texture.get(), s.format, t.width, t.height, 1, data.data(), s.dst_blocks * s.host_block_bytes,
+                       s.rows, s.block, s.host_block_bytes)) {
+        return entry.slot;
+    }
+    entry.probe = probe;
+    if (entry.slot == 0) {
+        entry.slot = g_next_texture_slot++;
+        g_texture_set->setTexture(entry.slot, entry.texture.get(), plume::RenderTextureLayout::SHADER_READ);
+        if (entry.slot <= 24) {
+            REXLOG_WARN("rl_plume: texture {:08X} {}x{} format {} {} in heap slot {}", t.base_address, t.width, t.height,
+                        t.format, t.tiled ? "tiled" : "linear", entry.slot);
+        }
+    }
+    return entry.slot;
+}
+
+// The same for a volume texture (8888 only so far). The game's colour-grading
+// table is one, and it rewrites it, so these are checked every frame too.
+uint32_t EnsureTexture3D(const DecodedTexture& t, const uint8_t* base) {
+    CachedTexture& entry = g_texture3d_cache[TextureKey(t)];
+    if (entry.unusable || entry.seen_frame == g_swaps) return entry.slot;
+    entry.seen_frame = g_swaps;
+    if (t.format != 6 || t.width > 256 || t.height > 256 || t.depth > 256 || g_next_texture3d_slot >= kTextureHeapSize) {
+        SayOnce(fmt::format("volume texture format {} ({}x{}x{})", t.format, t.width, t.height, t.depth));
+        entry.unusable = true;
+        return entry.slot;
+    }
+    // Rows are the fetch constant's pitch apart, and slices a whole number of
+    // 32-row tiles apart, also in a texture that is not tiled.
+    const uint32_t pitch = (std::max(t.pitch * 32u, t.width) + 31u) & ~31u;
+    const uint32_t slice_rows = (t.height + 31u) & ~31u;
+    const uint32_t bytes = pitch * slice_rows * (t.tiled ? ((t.depth + 3u) & ~3u) : t.depth) * 4u;
+    const uint8_t* src = PhysicalMemory(base, t.base_address, bytes);
+    if (src == nullptr) return entry.slot;   // its memory may not be there yet
+    const uint64_t probe = Fnv(src, bytes);
+    if (entry.texture != nullptr && probe == entry.probe) return entry.slot;
+
+    std::vector<uint8_t> data(size_t(t.width) * t.height * t.depth * 4, 0);
+    for (uint32_t z = 0; z < t.depth; ++z) {
+        for (uint32_t y = 0; y < t.height; ++y) {
+            for (uint32_t x = 0; x < t.width; ++x) {
+                const uint32_t off = t.tiled ? uint32_t(TiledOffset3D(int32_t(x), int32_t(y), int32_t(z), pitch, t.height, 2))
+                                             : ((z * slice_rows + y) * pitch + x) * 4u;
+                if (off + 4 > bytes) continue;
+                uint8_t px[4];
+                std::memcpy(px, src + off, 4);
+                ApplyEndianSwap(px, 4, t.endianness);
+                uint8_t* d = data.data() + ((size_t(z) * t.height + y) * t.width + x) * 4;
+                for (uint32_t lane = 0; lane < 4; ++lane) {
+                    const uint32_t sel = SwizzleLane(t.swizzle, lane);
+                    d[lane] = sel < 4 ? px[sel] : sel == 4 ? uint8_t(0) : sel == 5 ? uint8_t(255) : px[lane];
+                }
             }
         }
     }
-    g_texture_slot[key] = slot;
-    return slot;
+    const plume::RenderFormat format = plume::RenderFormat::R8G8B8A8_UNORM;
+    if (entry.texture == nullptr) {
+        entry.texture = g_device->createTexture(plume::RenderTextureDesc::Texture3D(t.width, t.height, t.depth, 1, format));
+        if (entry.texture == nullptr) {
+            entry.unusable = true;
+            return entry.slot;
+        }
+    }
+    if (!UploadTexture(entry.texture.get(), format, t.width, t.height, t.depth, data.data(), t.width * 4, t.height, 1, 4)) {
+        return entry.slot;
+    }
+    entry.probe = probe;
+    if (entry.slot == 0) {
+        entry.slot = g_next_texture3d_slot++;
+        g_texture3d_set->setTexture(entry.slot, entry.texture.get(), plume::RenderTextureLayout::SHADER_READ);
+        REXLOG_WARN("rl_plume: volume texture {:08X} {}x{}x{} {} in heap slot {}", t.base_address, t.width, t.height,
+                    t.depth, t.tiled ? "tiled" : "linear", entry.slot);
+    }
+    return entry.slot;
 }
 
 plume::RenderTextureAddressMode AddressModeFromClamp(uint32_t clamp) {
@@ -909,7 +1277,7 @@ plume::RenderTextureAddressMode AddressModeFromClamp(uint32_t clamp) {
 uint32_t EnsureSampler(const DecodedTexture& t) {
     const uint32_t mag_point = t.mag_filter == 0 ? 1u : 0u;
     const uint32_t min_point = t.min_filter == 0 ? 1u : 0u;
-    const uint32_t key = mag_point | (min_point << 1) | (t.clamp_x << 2) | (t.clamp_y << 5);
+    const uint32_t key = mag_point | (min_point << 1) | (t.clamp_x << 2) | (t.clamp_y << 5) | (t.clamp_z << 8);
     auto it = g_sampler_slot.find(key);
     if (it != g_sampler_slot.end()) return it->second;
     if (g_samplers.size() >= kSamplerHeapSize) return 0;
@@ -919,7 +1287,7 @@ uint32_t EnsureSampler(const DecodedTexture& t) {
     desc.mipmapMode = plume::RenderMipmapMode::NEAREST;
     desc.addressU = AddressModeFromClamp(t.clamp_x);
     desc.addressV = AddressModeFromClamp(t.clamp_y);
-    desc.addressW = desc.addressU;
+    desc.addressW = AddressModeFromClamp(t.clamp_z);
     auto sampler = g_device->createSampler(desc);
     if (sampler == nullptr) return 0;
     const uint32_t slot = uint32_t(g_samplers.size());
@@ -929,7 +1297,7 @@ uint32_t EnsureSampler(const DecodedTexture& t) {
     return slot;
 }
 
-// ---------------------------------------------------------------- layout, heaps, frame target
+// ---------------------------------------------------------------- layout and heaps
 
 bool EnsureResources() {
     if (g_resources_tried) return g_resources_ok;
@@ -965,94 +1333,382 @@ bool EnsureResources() {
     builder.end();
     g_pipeline_layout = builder.create(g_device.get());
     g_texture_set = textures.create(g_device.get());
+    g_texture3d_set = textures.create(g_device.get());
+    g_cube_set = textures.create(g_device.get());
     g_sampler_set = samplers.create(g_device.get());
-    if (g_pipeline_layout == nullptr || g_texture_set == nullptr || g_sampler_set == nullptr) {
+    if (g_pipeline_layout == nullptr || g_texture_set == nullptr || g_texture3d_set == nullptr ||
+        g_cube_set == nullptr || g_sampler_set == nullptr) {
         REXLOG_WARN("rl_plume: the pipeline layout or the descriptor heaps could not be made");
         return false;
     }
 
-    // Heap slot 0 of each: a white texel and a plain sampler, for a sampler the
+    // Slot 0 of each heap: white, and a plain sampler, for a sampler the
     // renderer could not resolve.
-    {
-        TextureUpload white;
-        white.data.assign(4, 255);
-        white.format = plume::RenderFormat::R8G8B8A8_UNORM;
-        white.row_bytes = 4;
-        white.rows = 1;
-        auto texture = g_device->createTexture(plume::RenderTextureDesc::Texture2D(1, 1, 1, white.format));
-        if (texture == nullptr || !UploadTexture(texture.get(), 1, 1, white)) return false;
-        g_texture_set->setTexture(0, texture.get(), plume::RenderTextureLayout::SHADER_READ);
-        g_textures.push_back(std::move(texture));
-        auto sampler = g_device->createSampler(plume::RenderSamplerDesc());
-        if (sampler == nullptr) return false;
-        g_sampler_set->setSampler(0, sampler.get());
-        g_samplers.push_back(std::move(sampler));
-    }
-
-    g_color = g_device->createTexture(plume::RenderTextureDesc::ColorTarget(kFrameW, kFrameH, kColorFormat));
-    g_depth = g_device->createTexture(plume::RenderTextureDesc::DepthTarget(kFrameW, kFrameH, kDepthFormat));
-    if (g_color == nullptr || g_depth == nullptr) {
-        REXLOG_WARN("rl_plume: the frame target could not be made");
+    const plume::RenderFormat rgba = plume::RenderFormat::R8G8B8A8_UNORM;
+    const uint8_t white[4 * 6] = {255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255,
+                                  255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255, 255};
+    g_default_2d = g_device->createTexture(plume::RenderTextureDesc::Texture2D(1, 1, 1, rgba));
+    g_default_3d = g_device->createTexture(plume::RenderTextureDesc::Texture3D(1, 1, 1, 1, rgba));
+    g_default_cube = g_device->createTexture(plume::RenderTextureDesc::Texture(
+        plume::RenderTextureDimension::TEXTURE_2D, 1, 1, 1, 1, 6, rgba, plume::RenderTextureFlag::CUBE));
+    if (g_default_2d == nullptr || g_default_3d == nullptr || g_default_cube == nullptr) return false;
+    if (!UploadTexture(g_default_2d.get(), rgba, 1, 1, 1, white, 4, 1, 1, 4) ||
+        !UploadTexture(g_default_3d.get(), rgba, 1, 1, 1, white, 4, 1, 1, 4)) {
         return false;
     }
-    const plume::RenderTexture* color = g_color.get();
-    g_frame_fb = g_device->createFramebuffer(plume::RenderFramebufferDesc(&color, 1, g_depth.get()));
-    if (g_frame_fb == nullptr) return false;
-    REXLOG_WARN("rl_plume: frame target {}x{}, pipeline layout and heaps ready", kFrameW, kFrameH);
+    {
+        // The cube is only made readable: nothing samples a cube yet.
+        g_upload_cmd->begin();
+        const plume::RenderTextureBarrier to_read(g_default_cube.get(), plume::RenderTextureLayout::SHADER_READ);
+        g_upload_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_read, 1);
+        g_upload_cmd->end();
+        const plume::RenderCommandList* lists[] = {g_upload_cmd.get()};
+        g_queue->executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, g_upload_fence.get());
+        g_queue->waitForCommandFence(g_upload_fence.get());
+    }
+    g_texture_set->setTexture(0, g_default_2d.get(), plume::RenderTextureLayout::SHADER_READ);
+    g_texture3d_set->setTexture(0, g_default_3d.get(), plume::RenderTextureLayout::SHADER_READ);
+    g_cube_set->setTexture(0, g_default_cube.get(), plume::RenderTextureLayout::SHADER_READ);
+    auto sampler = g_device->createSampler(plume::RenderSamplerDesc());
+    if (sampler == nullptr) return false;
+    g_sampler_set->setSampler(0, sampler.get());
+    g_samplers.push_back(std::move(sampler));
+
+    REXLOG_WARN("rl_plume: pipeline layout and heaps ready");
     g_resources_ok = true;
     return true;
 }
 
-bool g_frame_target_cleared = false;
+// ---------------------------------------------------------------- render targets
 
-// Start recording the frame, if it is not being recorded already.
-bool OpenFrame() {
-    if (g_frame_open) return true;
-    if (!InitLocked() || !EnsureResources()) return false;
-    g_cmd->begin();
-    const plume::RenderTextureBarrier to_write[] = {
-        plume::RenderTextureBarrier(g_color.get(), plume::RenderTextureLayout::COLOR_WRITE),
-        plume::RenderTextureBarrier(g_depth.get(), plume::RenderTextureLayout::DEPTH_WRITE),
-    };
-    g_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, to_write, 2);
-    g_cmd->setFramebuffer(g_frame_fb.get());
-    if (!g_frame_target_cleared) {
-        // The console's frame persists from one Swap to the next, so only the
-        // game's own clears clear it; this one is for the target's first use.
-        g_frame_target_cleared = true;
-        g_cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
-        g_cmd->clearDepthStencil(true, false, 1.0f, 0);
+// The console's render targets all live in one block of video memory, and a
+// surface is a view of it: a place in that memory, a width, a format. The game
+// relies on that. It draws through one surface object and goes on through
+// another that names the same place (measured at the title: five surface
+// objects, one place), expecting to find what the first left there. So a host
+// target stands for a place and a shape, not for a surface object: surfaces
+// with the same place, size, format and multisampling share one.
+std::unordered_map<uint64_t, HostImage> g_targets;
+std::map<std::pair<const plume::RenderTexture*, const plume::RenderTexture*>, std::unique_ptr<plume::RenderFramebuffer>>
+    g_framebuffers;
+
+const plume::RenderFramebuffer* FramebufferFor(const plume::RenderTexture* color, const plume::RenderTexture* depth) {
+    auto& fb = g_framebuffers[std::make_pair(color, depth)];
+    if (fb == nullptr) fb = g_device->createFramebuffer(plume::RenderFramebufferDesc(&color, 1, depth));
+    return fb.get();
+}
+
+// A texture that is being replaced: the frame being recorded may still use it.
+void Retire(HostImage& image) {
+    g_framebuffers.erase(std::make_pair(static_cast<const plume::RenderTexture*>(image.texture.get()),
+                                        static_cast<const plume::RenderTexture*>(nullptr)));
+    g_retired.push_back(std::move(image.texture));
+    g_retired_sets.push_back(std::move(image.blit_set));
+}
+
+// The host format for a colour surface format (RB_COLOR_INFO bits 16-19).
+plume::RenderFormat HostColorFormat(uint32_t surface_format) {
+    using F = plume::RenderFormat;
+    switch (surface_format) {
+        case 0: case 1: return F::B8G8R8A8_UNORM;   // 8888, and 8888 with gamma (not converted)
+        case 4: case 6: return F::R16G16_FLOAT;     // 16_16 (see below), 16_16 float
+        case 5: case 7: return F::R16G16B16A16_FLOAT;
+        case 14: return F::R32_FLOAT;
+        default: return F::UNKNOWN;
     }
-    g_frame_open = true;
+}
+
+// The 16_16 and 16_16_16_16 surface formats hold -32 to 32 where a texture of
+// the same name holds -1 to 1, so the game resolves them with an exponent bias
+// of -5: a texel reads as a 32nd of what was drawn. The host target is a float
+// format that holds what was drawn, and the resolve does the scaling (Resolve).
+
+struct DrawTargets {
+    HostImage* color = nullptr;
+    HostImage* depth = nullptr;
+    uint32_t surface_format = 0;
+};
+
+HostImage* GetTarget(uint32_t place, uint32_t width, uint32_t height, uint32_t format, uint32_t msaa, bool depth) {
+    const uint32_t words[6] = {place, width, height, format, msaa, depth ? 1u : 0u};
+    const uint64_t key = Fnv(words, sizeof(words));
+    auto it = g_targets.find(key);
+    if (it != g_targets.end()) return it->second.texture != nullptr ? &it->second : nullptr;
+    HostImage& image = g_targets[key];
+    const plume::RenderFormat host = depth ? kDepthFormat : HostColorFormat(format);
+    if (host == plume::RenderFormat::UNKNOWN) {
+        SayOnce(fmt::format("render target format {}", format));
+        return nullptr;
+    }
+    if (width == 0 || height == 0 || width > 8192 || height > 8192 || g_targets.size() > 96) {
+        SayOnce(fmt::format("a render target of {}x{}", width, height));
+        return nullptr;
+    }
+    image.texture = g_device->createTexture(depth ? plume::RenderTextureDesc::DepthTarget(width, height, host)
+                                                  : plume::RenderTextureDesc::ColorTarget(width, height, host));
+    if (image.texture == nullptr) return nullptr;
+    image.width = width;
+    image.height = height;
+    image.format = host;
+    image.is_depth = depth;
+    REXLOG_WARN("rl_plume: {} target {}: place {:03X}, {}x{}, format {}, multisampling {}", depth ? "depth" : "colour",
+                g_targets.size(), place, width, height, format, msaa);
+    return &image;
+}
+
+// The targets the device structure says the next draw goes to.
+bool FindTargets(const uint8_t* device, const uint8_t* base, DrawTargets& out) {
+    const uint32_t surface = LoadBE32(device + dev::kTargets);
+    if (!GuestPtr(surface)) {
+        SayOnce("a pass with no colour target");
+        return false;
+    }
+    const uint8_t* object = rl_guest_mem::Resolve(base, surface, 0x28);
+    if (object == nullptr) return false;
+    const uint32_t size = LoadBE32(object + 0x24);
+    uint32_t width = (size >> 18) + 1, height = ((size >> 3) & 0x7FFFu) + 1;
+    // Inside a tiling bracket the surface is one tile high and the frame is
+    // drawn once for every tile; here it is drawn once, into the whole frame.
+    if (g_in_tiling && g_tiling_w != 0) {
+        width = g_tiling_w;
+        height = g_tiling_h;
+    }
+    const uint32_t surface_info = LoadBE32(device + dev::kSurfaceInfo);
+    const uint32_t color_info = LoadBE32(device + dev::kColorInfo), depth_info = LoadBE32(device + dev::kDepthInfo);
+    const uint32_t msaa = (surface_info >> 16) & 0x3;
+    out.surface_format = (color_info >> 16) & 0xF;
+    out.color = GetTarget(color_info & 0xFFF, width, height, out.surface_format, msaa, false);
+    if (out.color == nullptr) return false;
+    out.depth = nullptr;
+    if (GuestPtr(LoadBE32(device + dev::kDepth))) {
+        out.depth = GetTarget(depth_info & 0xFFF, width, height, (depth_info >> 16) & 1, msaa, true);
+    }
     return true;
 }
 
-// ---------------------------------------------------------------- pipelines
+// Make the targets current in the frame's command list.
+void BindTargets(const DrawTargets& t) {
+    Transition(*t.color, plume::RenderTextureLayout::COLOR_WRITE);
+    if (t.depth != nullptr) Transition(*t.depth, plume::RenderTextureLayout::DEPTH_WRITE);
+    const plume::RenderFramebuffer* fb =
+        FramebufferFor(t.color->texture.get(), t.depth != nullptr ? t.depth->texture.get() : nullptr);
+    if (fb != g_bound_fb || g_fb_dirty) {
+        g_cmd->setFramebuffer(fb);
+        g_bound_fb = fb;
+        g_fb_dirty = false;
+    }
+    // What a target holds before the game first clears or fills it is not
+    // defined on the console; here it is black, and depth is far.
+    if (t.color->fresh) {
+        t.color->fresh = false;
+        g_cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
+    }
+    if (t.depth != nullptr && t.depth->fresh) {
+        t.depth->fresh = false;
+        g_cmd->clearDepthStencil(true, false, 1.0f, 0);
+    }
+}
 
+// The physical address, size and format of a texture object's base level.
+bool TextureObject(uint32_t texture_ea, const uint8_t* base, DecodedTexture& out) {
+    if (!GuestPtr(texture_ea)) return false;
+    const uint8_t* fc = rl_guest_mem::Resolve(base, texture_ea + 0x1C, 24);
+    if (fc == nullptr) return false;
+    out = DecodeTextureFetch(fc);
+    // The object holds the address as the game mapped it. In the 0xE0000000
+    // view the physical address is one page above the offset.
+    const uint32_t va = out.base_address;
+    out.base_address = va >= 0xE0000000u ? (va & 0x1FFFFFFFu) + 0x1000u : (va & 0x1FFFFFFFu);
+    return out.valid && out.dimension == 1;
+}
+
+// ---------------------------------------------------------------- the copy shader
+
+std::unique_ptr<plume::RenderShader> g_blit_vs, g_blit_ps, g_blit_ps_depth_bytes;
+std::unique_ptr<plume::RenderPipelineLayout> g_blit_layout;
+std::unique_ptr<plume::RenderSampler> g_blit_point, g_blit_linear;
+std::unique_ptr<plume::RenderDescriptorSet> g_blit_point_set, g_blit_linear_set;
+std::map<std::pair<plume::RenderFormat, bool>, std::unique_ptr<plume::RenderPipeline>> g_blit_pipelines;
+bool g_blit_tried = false, g_blit_ok = false;
+
+plume::RenderDescriptorSetBuilder BlitTextureSet() {
+    plume::RenderDescriptorSetBuilder b;
+    b.begin();
+    b.addTexture(0);
+    b.end();
+    return b;
+}
+
+bool EnsureBlit() {
+    if (g_blit_tried) return g_blit_ok;
+    g_blit_tried = true;
+    const bool spirv = g_shader_format == plume::RenderShaderFormat::SPIRV;
+    g_blit_vs = spirv ? g_device->createShader(rl_blit_blobs::kVsSpirv, sizeof(rl_blit_blobs::kVsSpirv), "main_vs",
+                                               g_shader_format)
+                      : g_device->createShader(rl_blit_blobs::kVsDxil, sizeof(rl_blit_blobs::kVsDxil), "main_vs",
+                                               g_shader_format);
+    g_blit_ps = spirv ? g_device->createShader(rl_blit_blobs::kPsSpirv, sizeof(rl_blit_blobs::kPsSpirv), "main_ps",
+                                               g_shader_format)
+                      : g_device->createShader(rl_blit_blobs::kPsDxil, sizeof(rl_blit_blobs::kPsDxil), "main_ps",
+                                               g_shader_format);
+    g_blit_ps_depth_bytes =
+        spirv ? g_device->createShader(rl_blit_blobs::kPsDepthBytesSpirv, sizeof(rl_blit_blobs::kPsDepthBytesSpirv),
+                                       "main_ps_depth_bytes", g_shader_format)
+              : g_device->createShader(rl_blit_blobs::kPsDepthBytesDxil, sizeof(rl_blit_blobs::kPsDepthBytesDxil),
+                                       "main_ps_depth_bytes", g_shader_format);
+    plume::RenderPipelineLayoutBuilder lb;
+    lb.begin(false, false);
+    lb.addDescriptorSet(BlitTextureSet());   // space0: the source
+    plume::RenderDescriptorSetBuilder smp;
+    smp.begin();
+    smp.addSampler(0);
+    smp.end();
+    lb.addDescriptorSet(smp);                // space1: how it is filtered
+    lb.addPushConstant(0, 2, 8 * sizeof(float), plume::RenderShaderStageFlag::PIXEL);
+    lb.end();
+    g_blit_layout = lb.create(g_device.get());
+    plume::RenderSamplerDesc sd;
+    sd.addressU = sd.addressV = sd.addressW = plume::RenderTextureAddressMode::CLAMP;
+    sd.mipmapMode = plume::RenderMipmapMode::NEAREST;
+    g_blit_linear = g_device->createSampler(sd);
+    sd.minFilter = sd.magFilter = plume::RenderFilter::NEAREST;
+    g_blit_point = g_device->createSampler(sd);
+    g_blit_point_set = smp.create(g_device.get());
+    g_blit_linear_set = smp.create(g_device.get());
+    if (g_blit_vs == nullptr || g_blit_ps == nullptr || g_blit_ps_depth_bytes == nullptr || g_blit_layout == nullptr || g_blit_linear == nullptr ||
+        g_blit_point == nullptr || g_blit_point_set == nullptr || g_blit_linear_set == nullptr) {
+        REXLOG_WARN("rl_plume: the copy shader could not be set up");
+        return false;
+    }
+    g_blit_point_set->setSampler(0, g_blit_point.get());
+    g_blit_linear_set->setSampler(0, g_blit_linear.get());
+    g_blit_ok = true;
+    return true;
+}
+
+// Draw a rectangle of `source` over the viewport of the framebuffer, each texel
+// multiplied by `scale`; or, with `depth_bytes`, depth turned into the bytes of
+// a depth and stencil word (blit.hlsl). The framebuffer's texture is already
+// writable.
+bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFormat fb_format,
+          const plume::RenderViewport& viewport, const float uv_rect[4], float scale, bool linear,
+          bool depth_bytes = false, float stencil = 0.0f, uint32_t order = 0) {
+    if (!EnsureBlit() || fb == nullptr) return false;
+    auto& pipeline = g_blit_pipelines[std::make_pair(fb_format, depth_bytes)];
+    if (pipeline == nullptr) {
+        plume::RenderGraphicsPipelineDesc desc;
+        desc.pipelineLayout = g_blit_layout.get();
+        desc.vertexShader = g_blit_vs.get();
+        desc.pixelShader = depth_bytes ? g_blit_ps_depth_bytes.get() : g_blit_ps.get();
+        desc.renderTargetFormat[0] = fb_format;
+        desc.renderTargetBlend[0] = plume::RenderBlendDesc::Copy();
+        desc.renderTargetCount = 1;
+        desc.primitiveTopology = plume::RenderPrimitiveTopology::TRIANGLE_LIST;
+        pipeline = g_device->createGraphicsPipeline(desc);
+        if (pipeline == nullptr) {
+            REXLOG_WARN("rl_plume: the copy pipeline for format {} could not be made", static_cast<uint32_t>(fb_format));
+            return false;
+        }
+    }
+    if (source.blit_set == nullptr) {
+        source.blit_set = BlitTextureSet().create(g_device.get());
+        if (source.blit_set == nullptr) return false;
+        source.blit_set->setTexture(0, source.texture.get(), plume::RenderTextureLayout::SHADER_READ);
+    }
+    Transition(source, plume::RenderTextureLayout::SHADER_READ);
+    g_cmd->setFramebuffer(fb);
+    g_bound_fb = nullptr;
+    g_fb_dirty = true;
+    const float params[8] = {uv_rect[0], uv_rect[1], uv_rect[2], uv_rect[3],
+                             depth_bytes ? stencil : scale, depth_bytes ? float(order) : scale, scale, scale};
+    const plume::RenderRect scissor(int32_t(viewport.x), int32_t(viewport.y), int32_t(viewport.x + viewport.width),
+                                    int32_t(viewport.y + viewport.height));
+    g_cmd->setPipeline(pipeline.get());
+    g_cmd->setGraphicsPipelineLayout(g_blit_layout.get());
+    g_cmd->setGraphicsPushConstants(0, params, 0, sizeof(params));
+    g_cmd->setGraphicsDescriptorSet(source.blit_set.get(), 0);
+    g_cmd->setGraphicsDescriptorSet(linear ? g_blit_linear_set.get() : g_blit_point_set.get(), 1);
+    g_cmd->setViewports(&viewport, 1);
+    g_cmd->setScissors(&scissor, 1);
+    g_cmd->drawInstanced(3, 1, 0, 0);
+    return true;
+}
+
+// The game resolves depth into a 24_8 texture and also reads that memory
+// through a second texture that calls it 8888 (measured: the pass that carries
+// the stencil value on in the picture's alpha). The host image of the resolve
+// is one float; this makes, and keeps up to date, the 8888 the console would
+// see there, and gives its heap slot.
+uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t) {
+    DepthView& view = g_depth_views[std::make_pair(t.base_address, t.swizzle)];
+    HostImage& image = view.image;
+    const plume::RenderFormat format = plume::RenderFormat::R8G8B8A8_UNORM;
+    if (image.texture == nullptr || image.width != depth.width || image.height != depth.height) {
+        if (image.texture == nullptr) {
+            if (g_next_texture_slot >= kTextureHeapSize) return 0;
+            image.slot = g_next_texture_slot++;
+        } else {
+            Retire(image);
+        }
+        image.texture = g_device->createTexture(plume::RenderTextureDesc::ColorTarget(depth.width, depth.height, format));
+        if (image.texture == nullptr) return 0;
+        image.width = depth.width;
+        image.height = depth.height;
+        image.format = format;
+        image.layout = plume::RenderTextureLayout::UNKNOWN;
+        image.renderable = true;
+        g_texture_set->setTexture(image.slot, image.texture.get(), plume::RenderTextureLayout::SHADER_READ);
+        view.built = UINT64_MAX;
+        REXLOG_WARN("rl_plume: depth at {:08X} is also read as 8888 (component order {:03X}); heap slot {}",
+                    t.base_address, t.swizzle, image.slot);
+    }
+    if (view.built != depth.generation) {
+        Transition(image, plume::RenderTextureLayout::COLOR_WRITE);
+        const plume::RenderViewport viewport(0.0f, 0.0f, float(image.width), float(image.height));
+        const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+        if (Blit(depth, FramebufferFor(image.texture.get(), nullptr), format, viewport, whole, 1.0f, false, true,
+                 float(depth.stencil) / 255.0f, t.swizzle)) {
+            view.built = depth.generation;
+        }
+    }
+    Transition(image, plume::RenderTextureLayout::SHADER_READ);
+    return image.slot;
+}
+
+// ---------------------------------------------------------------- vertex layouts and pipelines
+
+// One element of the declaration that the vertex shader reads: where it is in
+// the guest's vertex and where it goes in the host's.
 struct ElementPlan {
-    uint32_t offset = 0, bytes = 0, endian = 0;
-};
-struct Pipeline {
-    std::unique_ptr<plume::RenderPipeline> pipeline;
-    std::vector<ElementPlan> plan;   // which bytes of a vertex to swap, and how
-    bool usable = false;
-};
-std::unordered_map<uint64_t, Pipeline> g_pipelines;
-
-struct PipelineKey {
-    uint64_t vs, ps, decl;
-    uint32_t vs_spec, ps_spec, stride, topology, blend, depth, mask;
+    uint32_t slot = 0;         // which of the layout's streams
+    uint32_t src_offset = 0, src_bytes = 0, endian = 0;
+    uint32_t dst_offset = 0;
+    uint32_t type = 0;         // the declaration type
+    FeedKind kind = kFeedCopy;
+    uint32_t float_components = 0;
+    bool position = false;
 };
 
-Pipeline& GetPipeline(const PipelineKey& key, const FileEntry& vs, const FileEntry& ps, const Decl& decl) {
-    const uint64_t h = Fnv(&key, sizeof(key));
-    auto it = g_pipelines.find(h);
-    if (it != g_pipelines.end()) return it->second;
-    Pipeline& out = g_pipelines[h];
-
-    // One input per input of the vertex shader, found in the declaration by
-    // usage. Only stream 0 so far: that is all a DrawVerticesUP has.
+// How a vertex shader is fed from a declaration. The host vertex holds only
+// what the shader reads, packed, one buffer for each stream of the guest's.
+struct VertexLayout {
+    bool ok = false;
+    uint32_t vs_spec = 0;
+    std::vector<ElementPlan> plan;
+    std::vector<uint32_t> streams;        // guest stream number of each slot
+    std::vector<uint32_t> host_strides;   // bytes of a host vertex in each slot
     std::vector<plume::RenderInputElement> elements;
+    std::vector<plume::RenderInputSlot> slots;
+};
+std::unordered_map<uint64_t, VertexLayout> g_layouts;
+
+const VertexLayout& GetLayout(const FileEntry& vs, const Decl& decl) {
+    const uint64_t words[2] = {vs.hash, decl.content_hash};
+    const uint64_t h = Fnv(words, sizeof(words));
+    auto it = g_layouts.find(h);
+    if (it != g_layouts.end()) return it->second;
+    VertexLayout& out = g_layouts[h];
+    bool packed = false, unpacked_bits = false;
     for (uint32_t i = 0; i < vs.element_count; ++i) {
         const FileElement& fe = g_file_elements[vs.first_element + i];
         const DeclElement* found = nullptr;
@@ -1064,53 +1720,92 @@ Pipeline& GetPipeline(const PipelineKey& key, const FileEntry& vs, const FileEnt
                                 SemanticName(fe.usage), fe.usage_index));
             return out;
         }
-        if (found->stream != 0) {
-            SayOnce("a vertex input on a stream other than 0");
-            return out;
-        }
-        const plume::RenderFormat format = HostVertexFormat(found->type);
-        const uint32_t bytes = VertexFormatBytes(found->type & 0x3F);
-        if (format == plume::RenderFormat::UNKNOWN || bytes == 0 || found->offset + bytes > key.stride) {
+        VertexFeed feed;
+        if (!DescribeFeed(found->type, fe.usage, feed)) {
             SayOnce(fmt::format("vertex declaration type {:08X} for {}{}", found->type, SemanticName(fe.usage),
                                 fe.usage_index));
             return out;
         }
-        // The translated shader reads each input in the component order its
-        // fetch instruction had when it was compiled. When that is not memory
-        // order the bytes would have to be reordered here.
-        for (uint32_t lane = 0; lane < 4; ++lane) {
-            const uint32_t sel = SwizzleLane(fe.swizzle, lane);
-            if (fe.swizzle != 0xFFFF && sel < 4 && sel != lane) {
-                SayOnce(fmt::format("vertex shader {:016x} reads {}{} in a component order of its own ({:03X})",
-                                    vs.hash, SemanticName(fe.usage), fe.usage_index, fe.swizzle));
-                break;
-            }
+        const bool bits_usage = fe.usage == 3 || fe.usage == 6 || fe.usage == 7;
+        packed = packed || feed.packed_normal;
+        unpacked_bits = unpacked_bits || (bits_usage && !feed.packed_normal);
+        uint32_t slot = UINT32_MAX;
+        for (uint32_t s = 0; s < out.streams.size(); ++s) {
+            if (out.streams[s] == found->stream) slot = s;
         }
-        elements.emplace_back(SemanticName(fe.usage), fe.usage_index, VulkanLocation(fe.usage, fe.usage_index), format,
-                              0, found->offset);
-        out.plan.push_back({found->offset, bytes, (found->type >> 6) & 0x3});
+        if (slot == UINT32_MAX) {
+            if (out.streams.size() >= 8 || found->stream >= 16) {
+                SayOnce("a vertex declaration with more than eight streams");
+                return out;
+            }
+            slot = uint32_t(out.streams.size());
+            out.streams.push_back(found->stream);
+            out.host_strides.push_back(0);
+        }
+        ElementPlan e;
+        e.slot = slot;
+        e.src_offset = found->offset;
+        e.src_bytes = feed.src_bytes;
+        e.endian = (found->type >> 6) & 0x3;
+        e.dst_offset = out.host_strides[slot];
+        e.type = found->type;
+        e.kind = feed.kind;
+        e.float_components = feed.float_components;
+        e.position = fe.usage == 0 && fe.usage_index == 0;
+        out.host_strides[slot] += (feed.dst_bytes + 3u) & ~3u;
+        out.plan.push_back(e);
+        out.elements.emplace_back(SemanticName(fe.usage), fe.usage_index, VulkanLocation(fe.usage, fe.usage_index),
+                                  feed.format, slot, e.dst_offset);
     }
+    // The shader's "packed normal" switch is one for all its normals, tangents
+    // and binormals.
+    if (packed && unpacked_bits) {
+        SayOnce(fmt::format("vertex shader {:016x} with packed and unpacked normals in one declaration", vs.hash));
+        return out;
+    }
+    out.vs_spec = packed ? kSpecR11G11B10Normal : 0u;
+    for (uint32_t s = 0; s < out.streams.size(); ++s) out.slots.emplace_back(s, out.host_strides[s]);
+    out.ok = !out.streams.empty();
+    return out;
+}
 
+struct Pipeline {
+    std::unique_ptr<plume::RenderPipeline> pipeline;
+    bool tried = false;
+};
+std::unordered_map<uint64_t, Pipeline> g_pipelines;
+
+struct PipelineKey {
+    uint64_t vs, ps, decl;
+    uint32_t vs_spec, ps_spec, strip, blend, depth, mask, color_format, has_depth;
+};
+
+plume::RenderPipeline* GetPipeline(const PipelineKey& key, const FileEntry& vs, const FileEntry& ps,
+                                   const VertexLayout& layout) {
+    Pipeline& out = g_pipelines[Fnv(&key, sizeof(key))];
+    if (out.tried) return out.pipeline.get();
+    out.tried = true;
     plume::RenderShader* vs_shader = GetShader(vs, key.vs_spec);
     plume::RenderShader* ps_shader = GetShader(ps, key.ps_spec);
-    if (vs_shader == nullptr || ps_shader == nullptr) return out;
+    if (vs_shader == nullptr || ps_shader == nullptr) return nullptr;
 
-    const plume::RenderInputSlot slot(0, key.stride);
     plume::RenderGraphicsPipelineDesc desc;
     desc.pipelineLayout = g_pipeline_layout.get();
     desc.vertexShader = vs_shader;
     desc.pixelShader = ps_shader;
-    desc.inputSlots = &slot;
-    desc.inputSlotsCount = 1;
-    desc.inputElements = elements.data();
-    desc.inputElementsCount = uint32_t(elements.size());
-    desc.renderTargetFormat[0] = kColorFormat;
+    desc.inputSlots = layout.slots.data();
+    desc.inputSlotsCount = uint32_t(layout.slots.size());
+    desc.inputElements = layout.elements.data();
+    desc.inputElementsCount = uint32_t(layout.elements.size());
+    desc.renderTargetFormat[0] = static_cast<plume::RenderFormat>(key.color_format);
     desc.renderTargetBlend[0] = BlendDescFromControl(key.blend, uint8_t(key.mask & 0xF));
     desc.renderTargetCount = 1;
-    desc.depthTargetFormat = kDepthFormat;
-    ApplyDepthControl(desc, key.depth);
-    desc.primitiveTopology = key.topology == 6 ? plume::RenderPrimitiveTopology::TRIANGLE_STRIP
-                                               : plume::RenderPrimitiveTopology::TRIANGLE_LIST;
+    if (key.has_depth != 0) {
+        desc.depthTargetFormat = kDepthFormat;
+        ApplyDepthControl(desc, key.depth);
+    }
+    desc.primitiveTopology = key.strip != 0 ? plume::RenderPrimitiveTopology::TRIANGLE_STRIP
+                                            : plume::RenderPrimitiveTopology::TRIANGLE_LIST;
     desc.cullMode = plume::RenderCullMode::NONE;   // culling is not done yet
     // Vulkan takes the shaders' switches here; the DXIL has them compiled in.
     const plume::RenderSpecConstant spec(0, (key.vs_spec & vs.spec_mask) | (key.ps_spec & ps.spec_mask));
@@ -1119,30 +1814,208 @@ Pipeline& GetPipeline(const PipelineKey& key, const FileEntry& vs, const FileEnt
         desc.specConstantsCount = 1;
     }
     out.pipeline = g_device->createGraphicsPipeline(desc);
-    out.usable = out.pipeline != nullptr;
-    if (!out.usable) {
+    if (out.pipeline == nullptr) {
         REXLOG_WARN("rl_plume: pipeline for {:016x} + {:016x} could not be made", vs.hash, ps.hash);
-    } else if (g_pipelines.size() <= 32) {
-        REXLOG_WARN("rl_plume: pipeline {}: vs {:016x} ps {:016x}, {} inputs, stride {}, blend {:08X}, depth {:08X}",
-                    g_pipelines.size(), vs.hash, ps.hash, elements.size(), key.stride, key.blend, key.depth);
+    } else if (g_pipelines.size() <= 24) {
+        REXLOG_WARN("rl_plume: pipeline {}: vs {:016x} ps {:016x}, {} inputs in {} streams, blend {:08X}, depth {}",
+                    g_pipelines.size(), vs.hash, ps.hash, layout.elements.size(), layout.streams.size(), key.blend,
+                    key.has_depth != 0 ? fmt::format("{:08X}", key.depth) : std::string("none"));
     }
-    return out;
+    return out.pipeline.get();
+}
+
+// ---------------------------------------------------------------- shader constants
+
+// Float constants reach the GPU two ways. The setter functions write the
+// device structure, which the library flushes at the next draw. And
+// D3DDevice_GpuBeginShaderConstantF4 hands the game a place in the command
+// stream to write a run of constants itself, which the device structure never
+// sees (the game's main way of setting per-object constants: several hundred
+// calls a frame in a race). The registers then hold whichever came last, so
+// the direct runs are kept here and laid over the device's copy until a setter
+// names the same register again.
+struct DirectRun {
+    uint32_t pixel = 0, start = 0, count = 0, address = 0;
+};
+std::vector<DirectRun> g_direct_pending;   // handed out since the last draw; read at the next
+float g_direct[2][256][4];
+bool g_direct_valid[2][256];
+uint32_t g_direct_live[2] = {0, 0};        // how many registers of each stage are laid over
+thread_local DirectRun t_direct;           // the arguments, kept from before the call for after it
+
+void ForgetDirect(uint32_t stage, uint32_t start, uint32_t count) {
+    if (g_direct_live[stage] == 0) return;
+    for (uint32_t r = start; r < start + count && r < 256; ++r) {
+        if (g_direct_valid[stage][r]) {
+            g_direct_valid[stage][r] = false;
+            g_direct_live[stage] -= 1;
+        }
+    }
+}
+
+// Read the runs the game has filled in since the last draw.
+void TakeDirectRuns(const uint8_t* base) {
+    for (const DirectRun& run : g_direct_pending) {
+        const uint32_t stage = run.pixel != 0 ? 1u : 0u;
+        if (run.start >= 256 || run.count == 0) continue;
+        const uint32_t count = std::min(run.count, 256u - run.start);
+        const uint8_t* p = rl_guest_mem::Resolve(base, run.address, count * 16);
+        if (p == nullptr) continue;
+        for (uint32_t i = 0; i < count; ++i) {
+            for (uint32_t k = 0; k < 4; ++k) g_direct[stage][run.start + i][k] = LoadBEFloat(p + 16 * i + 4 * k);
+            if (!g_direct_valid[stage][run.start + i]) {
+                g_direct_valid[stage][run.start + i] = true;
+                g_direct_live[stage] += 1;
+            }
+        }
+    }
+    g_direct_pending.clear();
+}
+
+// The 256 float constants of a stage, in host order, as a constant buffer of
+// the frame. Built in ordinary memory (upload memory is slow to read back) and
+// copied once; and when they are the same as the last draw's, that buffer is
+// used again.
+struct StageConstants {
+    alignas(16) uint8_t bytes[4096];
+    UploadSpan span;
+    uint64_t frame = UINT64_MAX;
+};
+StageConstants g_stage_constants[2];
+
+UploadSpan StageConstantBuffer(const uint8_t* device_constants, uint32_t stage) {
+    alignas(16) uint8_t local[4096];
+    for (uint32_t i = 0; i < 4096; i += 4) {
+        uint32_t v;
+        std::memcpy(&v, device_constants + i, 4);
+        v = (v >> 24) | ((v >> 8) & 0x0000FF00u) | ((v << 8) & 0x00FF0000u) | (v << 24);
+        std::memcpy(local + i, &v, 4);
+    }
+    if (g_direct_live[stage] != 0) {
+        for (uint32_t r = 0; r < 256; ++r) {
+            if (g_direct_valid[stage][r]) std::memcpy(local + 16 * r, g_direct[stage][r], 16);
+        }
+    }
+    StageConstants& kept = g_stage_constants[stage];
+    if (kept.frame == g_swaps && kept.span && std::memcmp(kept.bytes, local, 4096) == 0) return kept.span;
+    const UploadSpan span = ArenaTake(4096, 256);
+    if (!span) return span;
+    std::memcpy(span.cpu, local, 4096);
+    std::memcpy(kept.bytes, local, 4096);
+    kept.span = span;
+    kept.frame = g_swaps;
+    return span;
 }
 
 // ---------------------------------------------------------------- draws
 
-// D3DDevice_DrawVerticesUP(device, primitive type, vertex count, vertex data, stride).
-Outcome DrawUP(const PPCContext& ctx, const uint8_t* base) {
-    if (!g_in_tiling) return kOutsideMainPass;
-    const uint32_t primitive = ctx.r4.u32, count = ctx.r5.u32, data_ea = ctx.r6.u32, stride = ctx.r7.u32;
-    if (primitive != 4 && primitive != 6) {
+// A rectangle list gives three corners of each rectangle; neither host API has
+// one. The fourth corner is across the longest side of the triangle (its
+// diagonal), and each of its inputs continues the other three's. Writes two
+// triangles, six vertices, for every rectangle. `in` holds host vertices.
+bool ExpandRectangles(const uint8_t* in, uint32_t count, uint32_t stride, const std::vector<ElementPlan>& plan,
+                      uint8_t* out) {
+    const ElementPlan* position = nullptr;
+    for (const ElementPlan& e : plan) {
+        if (e.position && e.float_components >= 2) position = &e;
+    }
+    if (position == nullptr || stride > 256) return false;
+    for (uint32_t r = 0; r + 3 <= count; r += 3) {
+        const uint8_t* v[3] = {in + size_t(r) * stride, in + size_t(r + 1) * stride, in + size_t(r + 2) * stride};
+        float p[3][2];
+        for (uint32_t i = 0; i < 3; ++i) std::memcpy(p[i], v[i] + position->dst_offset, sizeof(p[i]));
+        auto dist = [&](uint32_t a, uint32_t b) {
+            const float dx = p[a][0] - p[b][0], dy = p[a][1] - p[b][1];
+            return dx * dx + dy * dy;
+        };
+        // `corner` is the vertex the diagonal does not touch.
+        const float d01 = dist(0, 1), d02 = dist(0, 2), d12 = dist(1, 2);
+        const uint32_t corner = (d12 >= d01 && d12 >= d02) ? 0u : (d02 >= d01 ? 1u : 2u);
+        const uint32_t a = (corner + 1) % 3, b = (corner + 2) % 3;
+        uint8_t fourth[256];
+        std::memcpy(fourth, v[corner], stride);
+        for (const ElementPlan& e : plan) {
+            for (uint32_t k = 0; k < e.float_components; ++k) {
+                float fa, fb, fc;
+                std::memcpy(&fa, v[a] + e.dst_offset + 4 * k, 4);
+                std::memcpy(&fb, v[b] + e.dst_offset + 4 * k, 4);
+                std::memcpy(&fc, v[corner] + e.dst_offset + 4 * k, 4);
+                const float f = fa + fb - fc;
+                std::memcpy(fourth + e.dst_offset + 4 * k, &f, 4);
+            }
+        }
+        uint8_t* o = out + size_t(r / 3) * 6 * stride;
+        const uint8_t* order[6] = {v[corner], v[a], v[b], v[a], fourth, v[b]};
+        for (uint32_t i = 0; i < 6; ++i) std::memcpy(o + size_t(i) * stride, order[i], stride);
+    }
+    return true;
+}
+
+// The guest vertices [first, first + count) of one stream, as host vertices.
+void ConvertVertices(const uint8_t* stream, uint32_t stream_stride, uint32_t first, uint32_t count,
+                     const VertexLayout& layout, uint32_t slot, uint8_t* out) {
+    const uint32_t host_stride = layout.host_strides[slot];
+    for (const ElementPlan& e : layout.plan) {
+        if (e.slot != slot) continue;
+        const uint8_t* src = stream + size_t(first) * stream_stride + e.src_offset;
+        uint8_t* dst = out + e.dst_offset;
+        if (e.kind == kFeedCopy && e.endian == 2 && (e.src_bytes & 3) == 0) {
+            // The common case: whole dwords, each swapped.
+            const uint32_t words = e.src_bytes / 4;
+            for (uint32_t v = 0; v < count; ++v, src += stream_stride, dst += host_stride) {
+                for (uint32_t w = 0; w < words; ++w) {
+                    uint32_t x;
+                    std::memcpy(&x, src + 4 * w, 4);
+                    x = (x >> 24) | ((x >> 8) & 0x0000FF00u) | ((x << 8) & 0x00FF0000u) | (x << 24);
+                    std::memcpy(dst + 4 * w, &x, 4);
+                }
+            }
+            continue;
+        }
+        for (uint32_t v = 0; v < count; ++v, src += stream_stride, dst += host_stride) {
+            uint8_t tmp[16];
+            std::memcpy(tmp, src, e.src_bytes);
+            ApplyEndianSwap(tmp, e.src_bytes, e.endian);
+            if (e.kind == kFeedCopy) {
+                std::memcpy(dst, tmp, e.src_bytes);
+            } else {
+                float f[4];
+                ElementToFloats(tmp, e.type, f);
+                std::memcpy(dst, f, 16);
+            }
+        }
+    }
+}
+
+// What a draw call asks for, whichever of the three functions it came through.
+struct DrawCall {
+    uint32_t primitive = 0;
+    bool indexed = false;
+    uint32_t first_vertex = 0, vertex_count = 0;   // not indexed
+    int32_t base_vertex = 0;                       // indexed
+    uint32_t start_index = 0, index_count = 0;
+    uint32_t up_data = 0, up_stride = 0;           // DrawVerticesUP: stream 0 is this memory
+};
+
+Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
+    ScopedTime whole(kTimeDraw);
+    std::optional<ScopedTime> part(std::in_place, kTimeLookup);
+    const uint32_t primitive = call.primitive;
+    // 4 triangle list, 5 triangle fan, 6 triangle strip, 8 rectangle list, 13 quad list.
+    if (primitive != 4 && primitive != 5 && primitive != 6 && primitive != 8 && primitive != 13) {
         SayOnce(fmt::format("primitive type {}", primitive));
         return kTopology;
     }
-    if (count == 0 || stride == 0 || count > 65536 || stride > 256) return kVertexLayout;
+    // Fans, rectangles and quads have no host form and become triangle lists.
+    const bool rebuilt = primitive == 5 || primitive == 8 || primitive == 13;
+    if (rebuilt && call.indexed) {
+        SayOnce(fmt::format("an indexed draw of primitive type {}", primitive));
+        return kTopology;
+    }
+    const uint32_t ask_count = call.indexed ? call.index_count : call.vertex_count;
+    if (ask_count == 0 || ask_count > (1u << 22)) return kVertexLayout;
     const uint8_t* device = rl_guest_mem::Resolve(base, ctx.r3.u32, 13000);
-    const uint8_t* vertices = rl_guest_mem::Resolve(base, data_ea, count * stride);
-    if (device == nullptr || vertices == nullptr) return kNoMemory;
+    if (device == nullptr) return kNoMemory;
 
     const uint32_t vs_object = LoadBE32(device + dev::kVs), ps_object = LoadBE32(device + dev::kPs);
     const uint64_t vs_hash = rl_d3d9_trace::ShaderHashOfObject(vs_object);
@@ -1156,6 +2029,18 @@ Outcome DrawUP(const PPCContext& ctx, const uint8_t* base) {
     }
     auto decl_it = g_decls.find(LoadBE32(device + dev::kDecl));
     if (decl_it == g_decls.end()) return kNoDeclaration;
+    const VertexLayout& layout = GetLayout(*vs_it->second, decl_it->second);
+    if (!layout.ok) return kVertexLayout;
+    if (rebuilt && layout.streams.size() != 1) {
+        SayOnce("a fan, rectangle or quad list from more than one stream");
+        return kVertexLayout;
+    }
+
+    if (!InitLocked() || !EnsureResources()) return kNoMemory;
+    part.emplace(kTimeTargets);
+    DrawTargets targets;
+    if (!FindTargets(device, base, targets)) return kNoTarget;
+    part.emplace(kTimeLookup);
 
     // RB_COLORCONTROL: the alpha test's comparison in bits 0-2, its enable in
     // bit 3. The translated shaders have one form of the test, "greater".
@@ -1170,31 +2055,146 @@ Outcome DrawUP(const PPCContext& ctx, const uint8_t* base) {
     key.vs = vs_hash;
     key.ps = ps_hash;
     key.decl = decl_it->second.content_hash;
-    key.vs_spec = 0;
+    key.vs_spec = layout.vs_spec;
     key.ps_spec = alpha_test ? kSpecAlphaTest : 0u;
-    key.stride = stride;
-    key.topology = primitive;
+    key.strip = primitive == 6 ? 1u : 0u;
     key.blend = LoadBE32(device + dev::kBlendControl0);
-    key.depth = LoadBE32(device + dev::kDepthControl);
+    key.depth = targets.depth != nullptr ? LoadBE32(device + dev::kDepthControl) : 0u;
+    if ((key.depth & 1u) != 0) SayOnce("the stencil test");
     key.mask = LoadBE32(device + dev::kColorMask) & 0xF;
-    Pipeline& pipeline = GetPipeline(key, *vs_it->second, *ps_it->second, decl_it->second);
-    if (!pipeline.usable) return pipeline.pipeline == nullptr && !pipeline.plan.empty() ? kPipelineFailed : kVertexLayout;
+    key.color_format = static_cast<uint32_t>(targets.color->format);
+    key.has_depth = targets.depth != nullptr ? 1u : 0u;
+    plume::RenderPipeline* pipeline = GetPipeline(key, *vs_it->second, *ps_it->second, layout);
+    if (pipeline == nullptr) return kPipelineFailed;
 
     if (!OpenFrame()) return kNoMemory;
 
-    // The vertices: the guest's bytes, each used element swapped to host order.
-    UploadSpan vb = ArenaTake(uint64_t(count) * stride, 16);
-    // The constants: 256 float4 for each stage, and the shared block.
-    UploadSpan cb_vs = ArenaTake(4096, 256), cb_ps = ArenaTake(4096, 256), cb_shared = ArenaTake(1024, 256);
-    if (!vb || !cb_vs || !cb_ps || !cb_shared) return kNoMemory;
-    std::memcpy(vb.cpu, vertices, size_t(count) * stride);
-    for (uint32_t v = 0; v < count; ++v) {
-        for (const ElementPlan& e : pipeline.plan) ApplyEndianSwap(vb.cpu + size_t(v) * stride + e.offset, e.bytes, e.endian);
+    // The indices, in host order, and the range of vertices they name.
+    part.emplace(kTimeIndices);
+    UploadSpan ib;
+    bool index32 = false;
+    uint32_t first_vertex = call.first_vertex, vertex_count = call.vertex_count;
+    int32_t host_base_vertex = 0;
+    if (call.indexed) {
+        // A D3DIndexBuffer: the common resource header, then its address and
+        // size. Bit 31 of the first word says 32-bit indices.
+        const uint8_t* object = rl_guest_mem::Resolve(base, LoadBE32(device + dev::kIndices), 0x20);
+        if (object == nullptr) return kNoMemory;
+        index32 = (LoadBE32(object) & 0x80000000u) != 0;
+        const uint32_t index_bytes = index32 ? 4u : 2u;
+        const uint32_t address = LoadBE32(object + 0x18), size = LoadBE32(object + 0x1C);
+        if (uint64_t(call.start_index + call.index_count) * index_bytes > size) return kNoMemory;
+        const uint8_t* src = rl_guest_mem::Resolve(base, address + call.start_index * index_bytes,
+                                                   call.index_count * index_bytes);
+        if (src == nullptr) return kNoMemory;
+        ib = ArenaTake(uint64_t(call.index_count) * index_bytes, 4);
+        if (!ib) return kNoMemory;
+        uint32_t lo = UINT32_MAX, hi = 0;
+        if (index32) {
+            auto* dst = reinterpret_cast<uint32_t*>(ib.cpu);
+            for (uint32_t i = 0; i < call.index_count; ++i) {
+                const uint32_t v = LoadBE32(src + 4 * i);
+                dst[i] = v;
+                if (v == 0xFFFFFFFFu) continue;   // a strip's restart
+                lo = std::min(lo, v);
+                hi = std::max(hi, v);
+            }
+        } else {
+            auto* dst = reinterpret_cast<uint16_t*>(ib.cpu);
+            for (uint32_t i = 0; i < call.index_count; ++i) {
+                const uint16_t v = LoadBE16(src + 2 * i);
+                dst[i] = v;
+                if (v == 0xFFFFu && primitive == 6) continue;
+                lo = std::min<uint32_t>(lo, v);
+                hi = std::max<uint32_t>(hi, v);
+            }
+        }
+        if (lo > hi) return kVertexLayout;
+        const int64_t first = int64_t(call.base_vertex) + lo;
+        if (first < 0) return kVertexLayout;
+        first_vertex = uint32_t(first);
+        vertex_count = hi - lo + 1;
+        host_base_vertex = -int32_t(lo);
     }
-    std::memcpy(cb_vs.cpu, device + dev::kVsFloatConstants, 4096);
-    ApplyEndianSwap(cb_vs.cpu, 4096, 2);
-    std::memcpy(cb_ps.cpu, device + dev::kPsFloatConstants, 4096);
-    ApplyEndianSwap(cb_ps.cpu, 4096, 2);
+    if (vertex_count == 0 || vertex_count > (1u << 22)) return kVertexLayout;
+
+    // The vertices of each stream, as host vertices.
+    part.emplace(kTimeVertices);
+    const uint32_t host_count = primitive == 8    ? (vertex_count / 3) * 6
+                                : primitive == 13 ? (vertex_count / 4) * 6
+                                : primitive == 5  ? (vertex_count >= 3 ? (vertex_count - 2) * 3 : 0)
+                                                  : vertex_count;
+    if (host_count == 0) return kVertexLayout;
+    plume::RenderVertexBufferView views[8];
+    static std::vector<uint8_t> scratch;
+    for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
+        const uint32_t stream = layout.streams[slot];
+        const uint32_t host_stride = layout.host_strides[slot];
+        const uint8_t* data = nullptr;
+        uint32_t stride = 0;
+        if (call.up_data != 0) {
+            if (stream != 0) {
+                SayOnce("a DrawVerticesUP whose shader reads a stream other than 0");
+                return kVertexLayout;
+            }
+            stride = call.up_stride;
+            data = rl_guest_mem::Resolve(base, call.up_data, (first_vertex + vertex_count) * stride);
+        } else {
+            // The stream's vertex fetch constant: address (with the stream's
+            // offset in it) and size in dwords. Its stride is beside it.
+            const uint8_t* fc = device + 1152 + 8 * (95 - stream);
+            const uint32_t d0 = LoadBE32(fc), d1 = LoadBE32(fc + 4);
+            stride = uint32_t(device[dev::kStrideDiv4 + stream]) * 4;
+            const uint32_t size = ((d1 >> 2) & 0xFFFFFFu) * 4;
+            if ((d0 & 3) != 3 || stride == 0 || uint64_t(first_vertex + vertex_count) * stride > size) {
+                SayOnce(fmt::format("a draw that reads past stream {} ({} vertices of {} bytes from {}, {} bytes there)",
+                                    stream, vertex_count, stride, first_vertex, size));
+                return kNoMemory;
+            }
+            data = PhysicalMemory(base, d0 & 0x1FFFFFFCu, size);
+        }
+        if (data == nullptr || stride == 0) return kNoMemory;
+        for (const ElementPlan& e : layout.plan) {
+            if (e.slot == slot && e.src_offset + e.src_bytes > stride) return kVertexLayout;
+        }
+        UploadSpan vb = ArenaTake(uint64_t(host_count) * host_stride, 16);
+        if (!vb) return kNoMemory;
+        if (!rebuilt) {
+            ConvertVertices(data, stride, first_vertex, vertex_count, layout, slot, vb.cpu);
+        } else {
+            scratch.resize(size_t(vertex_count) * host_stride);
+            ConvertVertices(data, stride, first_vertex, vertex_count, layout, slot, scratch.data());
+            if (primitive == 8) {
+                if (!ExpandRectangles(scratch.data(), vertex_count, host_stride, layout.plan, vb.cpu)) {
+                    SayOnce("a rectangle list whose position is not two or more floats");
+                    return kVertexLayout;
+                }
+            } else {
+                // A fan is (0, i, i + 1); a quad is (0, 1, 2) and (0, 2, 3).
+                uint8_t* o = vb.cpu;
+                auto put = [&](uint32_t index) {
+                    std::memcpy(o, scratch.data() + size_t(index) * host_stride, host_stride);
+                    o += host_stride;
+                };
+                if (primitive == 5) {
+                    for (uint32_t i = 1; i + 1 < vertex_count; ++i) { put(0); put(i); put(i + 1); }
+                } else {
+                    for (uint32_t q = 0; q + 4 <= vertex_count; q += 4) {
+                        put(q); put(q + 1); put(q + 2); put(q); put(q + 2); put(q + 3);
+                    }
+                }
+            }
+        }
+        views[slot] = plume::RenderVertexBufferView(vb.buffer->at(vb.offset), host_count * host_stride);
+    }
+
+    // The constants: 256 float4 for each stage, and the shared block.
+    part.emplace(kTimeConstants);
+    TakeDirectRuns(base);
+    const UploadSpan cb_vs = StageConstantBuffer(device + dev::kVsFloatConstants, 0);
+    const UploadSpan cb_ps = StageConstantBuffer(device + dev::kPsFloatConstants, 1);
+    const UploadSpan cb_shared = ArenaTake(1024, 256);
+    if (!cb_vs || !cb_ps || !cb_shared) return kNoMemory;
 
     // The viewport, from the scale and offset the device holds for it.
     const uint8_t* vp = device + dev::kViewportScaleOffset;
@@ -1205,19 +2205,52 @@ Outcome DrawUP(const PPCContext& ctx, const uint8_t* base) {
     plume::RenderViewport viewport(x_offset - half_w, y_offset - half_h, half_w * 2.0f, half_h * 2.0f, z_offset,
                                    z_offset + z_scale);
     if (!(viewport.width >= 1.0f) || !(viewport.height >= 1.0f)) {
-        viewport = plume::RenderViewport(0.0f, 0.0f, float(kFrameW), float(kFrameH));
+        viewport = plume::RenderViewport(0.0f, 0.0f, float(targets.color->width), float(targets.color->height));
     }
     if (LoadBE32(device + dev::kScissorEnable) != 0) SayOnce("the scissor rectangle");
+
+    // RL_PLUME_TRACE_PS=<pixel shader hash>: say what the first few draws with
+    // that shader sample and with which constants.
+    static const uint64_t trace_ps = [] {
+        const char* p = std::getenv("RL_PLUME_TRACE_PS");
+        return p != nullptr ? std::strtoull(p, nullptr, 16) : 0ull;
+    }();
+    static uint32_t traced = 0;
+    const bool trace = trace_ps != 0 && ps_hash == trace_ps && traced < 6;
+    if (trace) {
+        ++traced;
+        std::string text;
+        for (uint32_t c = 0; c < 8; ++c) {
+            const float* f = reinterpret_cast<const float*>(g_stage_constants[1].bytes + 16 * c);
+            text += fmt::format(" c{} {:g},{:g},{:g},{:g}", c, f[0], f[1], f[2], f[3]);
+        }
+        REXLOG_WARN("rl_plume: trace frame {} vs {:016x} target {}x{} format {} blend {:08X} ps constants:{}", g_swaps,
+                    vs_hash, targets.color->width, targets.color->height, targets.surface_format, key.blend, text);
+    }
 
     // The shared block (XenosRecomp's layout): heap slots of each sampler's 2D
     // texture in c0-c3, of its 3D texture in c4-c7, of its cube texture in
     // c8-c11, of its sampler in c12-c15; then the bool constants, the swapped
     // texture coordinates, the half-pixel offset and the alpha threshold.
+    part.emplace(kTimeTextures);
     uint32_t shared[64][4] = {};
     for (uint32_t s = 0; s < 16; ++s) {
         const DecodedTexture t = DecodeTextureFetch(device + dev::kTextureFetch + 24 * s);
+        if (trace && (LoadBE32(device + dev::kTextureFetch + 24 * s) & 3) == 2) {
+            auto r = g_resolved.find(t.base_address);
+            REXLOG_WARN("rl_plume: trace   sampler {}: {:08X} {}x{} format {} endian {} order {:03X} dimension {} {}", s,
+                        t.base_address, t.width, t.height, t.format, t.endianness, t.swizzle, t.dimension,
+                        r != g_resolved.end() ? fmt::format("resolved image {}x{}", r->second.width, r->second.height)
+                                              : std::string("from guest memory"));
+        }
         if (!t.valid) continue;
-        shared[s / 4][s % 4] = EnsureTexture(t, base);
+        if (t.dimension == 1) {
+            shared[s / 4][s % 4] = EnsureTexture2D(t, base);
+        } else if (t.dimension == 2) {
+            shared[4 + s / 4][s % 4] = EnsureTexture3D(t, base);
+        } else {
+            SayOnce("a cube texture");
+        }
         shared[12 + s / 4][s % 4] = EnsureSampler(t);
     }
     shared[16][0] = (LoadBE32(device + dev::kVsBools) & 0xFFFFu) | (LoadBE32(device + dev::kPsBools) << 16);
@@ -1232,7 +2265,11 @@ Outcome DrawUP(const PPCContext& ctx, const uint8_t* base) {
     std::memcpy(&shared[17][0], &alpha_ref, sizeof(alpha_ref));
     std::memcpy(cb_shared.cpu, shared, sizeof(shared));
 
-    g_cmd->setPipeline(pipeline.pipeline.get());
+    // After the textures: a resolved texture made readable is a barrier, and
+    // the targets are set again after one.
+    part.emplace(kTimeRecord);
+    BindTargets(targets);
+    g_cmd->setPipeline(pipeline);
     g_cmd->setGraphicsPipelineLayout(g_pipeline_layout.get());
     if (g_shader_format == plume::RenderShaderFormat::SPIRV) {
         const uint64_t addresses[3] = {
@@ -1247,25 +2284,41 @@ Outcome DrawUP(const PPCContext& ctx, const uint8_t* base) {
         g_cmd->setGraphicsRootDescriptor(cb_shared.buffer->at(cb_shared.offset), 2);
     }
     g_cmd->setGraphicsDescriptorSet(g_texture_set.get(), 0);
+    g_cmd->setGraphicsDescriptorSet(g_texture3d_set.get(), 1);
+    g_cmd->setGraphicsDescriptorSet(g_cube_set.get(), 2);
     g_cmd->setGraphicsDescriptorSet(g_sampler_set.get(), 3);
-    const plume::RenderRect scissor(0, 0, int32_t(kFrameW), int32_t(kFrameH));
+    const plume::RenderRect scissor(0, 0, int32_t(targets.color->width), int32_t(targets.color->height));
     g_cmd->setViewports(&viewport, 1);
     g_cmd->setScissors(&scissor, 1);
-    const plume::RenderVertexBufferView view(vb.buffer->at(vb.offset), count * stride);
-    const plume::RenderInputSlot slot(0, stride);
-    g_cmd->setVertexBuffers(0, &view, 1, &slot);
-    g_cmd->drawInstanced(count, 1, 0, 0);
+    g_cmd->setVertexBuffers(0, views, uint32_t(layout.streams.size()), layout.slots.data());
+    if (call.indexed) {
+        const plume::RenderIndexBufferView index_view(ib.buffer->at(ib.offset), call.index_count * (index32 ? 4u : 2u),
+                                                      index32 ? plume::RenderFormat::R32_UINT
+                                                              : plume::RenderFormat::R16_UINT);
+        g_cmd->setIndexBuffer(&index_view);
+        g_cmd->drawIndexedInstanced(call.index_count, 1, 0, host_base_vertex, 0);
+    } else {
+        g_cmd->drawInstanced(host_count, 1, 0, 0);
+    }
     return kDrawn;
 }
 
 // D3DDevice_ClearF(device, flags, rectangle, colour, z in f1, stencil). The low
 // four flag bits are the colour channels, 0x10 is depth, 0x20 is stencil.
 void ClearF(const PPCContext& ctx, const uint8_t* base) {
-    if (!g_in_tiling || !OpenFrame()) return;
+    const uint8_t* device = rl_guest_mem::Resolve(base, ctx.r3.u32, 13000);
+    DrawTargets targets;
+    if (device == nullptr || !InitLocked() || !EnsureResources() || !FindTargets(device, base, targets)) return;
+    if (!OpenFrame()) return;
+    // A clear fills the target, so there is nothing to make black first.
     const uint32_t flags = ctx.r4.u32;
+    const bool whole = !GuestPtr(ctx.r5.u32);
+    if (whole && (flags & 0xF) != 0) targets.color->fresh = false;
+    if (whole && (flags & 0x10) != 0 && targets.depth != nullptr) targets.depth->fresh = false;
+    BindTargets(targets);
     plume::RenderRect rect;
     const plume::RenderRect* rects = nullptr;
-    if (GuestPtr(ctx.r5.u32)) {
+    if (!whole) {
         if (const uint8_t* p = rl_guest_mem::Resolve(base, ctx.r5.u32, 16)) {
             rect = plume::RenderRect(int32_t(LoadBE32(p)), int32_t(LoadBE32(p + 4)), int32_t(LoadBE32(p + 8)),
                                      int32_t(LoadBE32(p + 12)));
@@ -1281,42 +2334,274 @@ void ClearF(const PPCContext& ctx, const uint8_t* base) {
         }
         g_cmd->clearColor(0, plume::RenderColor(c[0], c[1], c[2], c[3]), rects, rects != nullptr ? 1 : 0);
     }
-    if ((flags & 0x10) != 0) {
+    if ((flags & 0x10) != 0 && targets.depth != nullptr) {
         g_cmd->clearDepthStencil(true, false, float(ctx.f1.f64), 0, rects, rects != nullptr ? 1 : 0);
+    }
+    // The host depth target has no stencil; the value is kept for a texture
+    // that reads it (DepthBytesView).
+    if ((flags & 0x20) != 0 && targets.depth != nullptr) targets.depth->stencil = ctx.r8.u32 & 0xFF;
+}
+
+// RL_PLUME_DUMP_PASSES=<frame>: write what every resolve of that frame left in
+// its destination as rl_frames/pass_<frame>_<n>_<address>_<w>x<h>.ppm, to see
+// where in a frame a picture goes wrong. The copies are recorded with the
+// frame and read once it has run.
+struct PassDump {
+    std::unique_ptr<plume::RenderBuffer> buffer;
+    uint32_t width = 0, height = 0, row_texels = 0, address = 0, index = 0;
+    plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
+};
+std::vector<PassDump> g_pass_dumps;
+uint64_t DumpPassesFrame() {
+    static const uint64_t frame = [] {
+        const char* p = std::getenv("RL_PLUME_DUMP_PASSES");
+        return p != nullptr ? std::strtoull(p, nullptr, 10) : 0ull;
+    }();
+    return frame;
+}
+
+void RecordPassDump(HostImage& image, uint32_t address) {
+    if (DumpPassesFrame() == 0 || g_swaps != DumpPassesFrame() || g_pass_dumps.size() >= 96) return;
+    if (image.format != plume::RenderFormat::B8G8R8A8_UNORM && image.format != plume::RenderFormat::R8G8B8A8_UNORM &&
+        image.format != plume::RenderFormat::R32_FLOAT && image.format != plume::RenderFormat::R16G16_FLOAT) {
+        return;
+    }
+    PassDump d;
+    d.width = image.width;
+    d.height = image.height;
+    d.row_texels = (image.width + 63u) & ~63u;   // rows of a multiple of 256 bytes
+    d.address = address;
+    d.index = uint32_t(g_pass_dumps.size());
+    d.format = image.format;
+    d.buffer = g_device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(uint64_t(d.row_texels) * 4 * d.height));
+    if (d.buffer == nullptr) return;
+    Transition(image, plume::RenderTextureLayout::COPY_SOURCE);
+    g_cmd->copyTextureRegion(
+        plume::RenderTextureCopyLocation::PlacedFootprint(d.buffer.get(), image.format, d.width, d.height, 1, d.row_texels),
+        plume::RenderTextureCopyLocation::Subresource(image.texture.get()));
+    g_fb_dirty = true;
+    g_pass_dumps.push_back(std::move(d));
+}
+
+void WritePassDumps() {
+    for (PassDump& d : g_pass_dumps) {
+        const auto* p = static_cast<const uint8_t*>(d.buffer->map());
+        if (p == nullptr) continue;
+        std::error_code ec;
+        const auto dir = rex::filesystem::GetExecutableFolder() / "rl_frames";
+        std::filesystem::create_directories(dir, ec);
+        std::ofstream out(dir / fmt::format("pass_{}_{:02}_{:08X}_{}x{}.ppm", DumpPassesFrame(), d.index, d.address,
+                                            d.width, d.height),
+                          std::ios::binary);
+        out << "P6\n" << d.width << " " << d.height << "\n255\n";
+        std::vector<uint8_t> row(size_t(d.width) * 3);
+        auto to_byte = [](float v) { return uint8_t(std::clamp(v, 0.0f, 1.0f) * 255.0f + 0.5f); };
+        for (uint32_t y = 0; y < d.height; ++y) {
+            const uint8_t* src = p + size_t(y) * d.row_texels * 4;
+            for (uint32_t x = 0; x < d.width; ++x) {
+                const uint8_t* t = src + 4 * x;
+                uint8_t* o = row.data() + 3 * x;
+                if (d.format == plume::RenderFormat::B8G8R8A8_UNORM) {
+                    o[0] = t[2]; o[1] = t[1]; o[2] = t[0];
+                } else if (d.format == plume::RenderFormat::R8G8B8A8_UNORM) {
+                    o[0] = t[0]; o[1] = t[1]; o[2] = t[2];
+                } else if (d.format == plume::RenderFormat::R32_FLOAT) {
+                    float f;
+                    std::memcpy(&f, t, 4);
+                    o[0] = o[1] = o[2] = to_byte(f);
+                } else {
+                    uint16_t h[2];
+                    std::memcpy(h, t, 4);
+                    o[0] = to_byte(HalfToFloat(h[0]));
+                    o[1] = to_byte(HalfToFloat(h[1]));
+                    o[2] = 0;
+                }
+            }
+            out.write(reinterpret_cast<const char*>(row.data()), std::streamsize(row.size()));
+        }
+        d.buffer->unmap();
+    }
+    if (!g_pass_dumps.empty()) REXLOG_WARN("rl_plume: wrote {} pass pictures of frame {}", g_pass_dumps.size(), DumpPassesFrame());
+    g_pass_dumps.clear();
+}
+
+// D3DDevice_Resolve(device, flags, source rectangle, destination texture,
+// destination point, level, slice, clear colour, ...): copy what is in the
+// current target into a texture. Flags: bits 0-2 the source (0-3 a colour
+// target, 4 depth), 0x100 and 0x200 clear the colour and the depth target
+// afterwards. The copy goes into the host image kept for the destination's
+// address, which is what a later draw gets when a sampler names that address.
+void Resolve(const PPCContext& ctx, const uint8_t* base) {
+    const uint32_t flags = ctx.r4.u32;
+    const uint8_t* device = rl_guest_mem::Resolve(base, ctx.r3.u32, 13000);
+    DrawTargets targets;
+    DecodedTexture dest;
+    if (device == nullptr || !InitLocked() || !EnsureResources() || !FindTargets(device, base, targets)) return;
+    if (!TextureObject(ctx.r6.u32, base, dest)) {
+        SayOnce("a resolve into something that is not a 2D texture");
+        return;
+    }
+    const uint32_t source_select = flags & 0x7;
+    HostImage* source = source_select == 4 ? targets.depth : source_select == 0 ? targets.color : nullptr;
+    if (source == nullptr) {
+        SayOnce(fmt::format("a resolve from source {}", source_select));
+        return;
+    }
+    const bool from_depth = source->is_depth;
+    if (from_depth && g_shader_format == plume::RenderShaderFormat::SPIRV) {
+        SayOnce("a depth resolve on Vulkan");
+        return;
+    }
+    if (!OpenFrame()) return;
+
+    // An exponent bias (the top six flag bits, signed) multiplies what is
+    // copied by a power of two; a plain copy cannot, so that resolve is drawn.
+    const int32_t bias = int32_t(flags) >> 26;
+    const bool scaled = bias != 0 && !from_depth;
+    const plume::RenderFormat host_format = from_depth ? plume::RenderFormat::R32_FLOAT : source->format;
+    HostImage& image = g_resolved[dest.base_address];
+    if (image.texture == nullptr || image.width != dest.width || image.height != dest.height ||
+        image.format != host_format || (scaled && !image.renderable)) {
+        if (image.texture == nullptr) {
+            if (g_next_texture_slot >= kTextureHeapSize) return;
+            image.slot = g_next_texture_slot++;
+        } else {
+            Retire(image);
+        }
+        image.texture = g_device->createTexture(
+            scaled ? plume::RenderTextureDesc::ColorTarget(dest.width, dest.height, host_format)
+                   : plume::RenderTextureDesc::Texture2D(dest.width, dest.height, 1, host_format));
+        if (image.texture == nullptr) return;
+        image.renderable = scaled;
+        image.width = dest.width;
+        image.height = dest.height;
+        image.format = host_format;
+        image.layout = plume::RenderTextureLayout::UNKNOWN;
+        g_texture_set->setTexture(image.slot, image.texture.get(), plume::RenderTextureLayout::SHADER_READ);
+        if (g_resolved.size() <= 32) {
+            REXLOG_WARN("rl_plume: resolve destination {:08X} {}x{} format {} ({}) in heap slot {}", dest.base_address,
+                        dest.width, dest.height, dest.format, from_depth ? "from depth" : "from colour", image.slot);
+        }
+    }
+
+    // The source rectangle, and where its corner lands in the destination:
+    // the same place unless the game gives a point.
+    int32_t x0 = 0, y0 = 0, x1 = int32_t(source->width), y1 = int32_t(source->height);
+    if (GuestPtr(ctx.r5.u32)) {
+        if (const uint8_t* p = rl_guest_mem::Resolve(base, ctx.r5.u32, 16)) {
+            x0 = int32_t(LoadBE32(p));
+            y0 = int32_t(LoadBE32(p + 4));
+            x1 = int32_t(LoadBE32(p + 8));
+            y1 = int32_t(LoadBE32(p + 12));
+        }
+    }
+    int32_t dx = x0, dy = y0;
+    const bool has_point = GuestPtr(ctx.r7.u32);
+    if (has_point) {
+        if (const uint8_t* p = rl_guest_mem::Resolve(base, ctx.r7.u32, 8)) {
+            dx = int32_t(LoadBE32(p));
+            dy = int32_t(LoadBE32(p + 4));
+        }
+    }
+    static uint32_t said = 0;
+    if (said < 12) {
+        ++said;
+        REXLOG_WARN("rl_plume: resolve flags {:08X} rect {},{}..{},{} to {:08X} at {},{} ({})", flags, x0, y0, x1, y1,
+                    dest.base_address, dx, dy, has_point ? "point given" : "no point given");
+    }
+    x0 = std::clamp(x0, 0, int32_t(source->width));
+    x1 = std::clamp(x1, x0, int32_t(source->width));
+    y0 = std::clamp(y0, 0, int32_t(source->height));
+    y1 = std::clamp(y1, y0, int32_t(source->height));
+    if (dx < 0 || dy < 0 || dx >= int32_t(image.width) || dy >= int32_t(image.height)) return;
+    x1 = std::min(x1, x0 + int32_t(image.width) - dx);
+    y1 = std::min(y1, y0 + int32_t(image.height) - dy);
+    image.generation += 1;
+    if (from_depth) image.stencil = source->stencil;
+    if (x1 > x0 && y1 > y0 && scaled) {
+        Transition(image, plume::RenderTextureLayout::COLOR_WRITE);
+        const plume::RenderFramebuffer* fb = FramebufferFor(image.texture.get(), nullptr);
+        const plume::RenderViewport viewport(float(dx), float(dy), float(x1 - x0), float(y1 - y0));
+        const float uv_rect[4] = {float(x0) / float(source->width), float(y0) / float(source->height),
+                                  float(x1 - x0) / float(source->width), float(y1 - y0) / float(source->height)};
+        Blit(*source, fb, image.format, viewport, uv_rect, std::ldexp(1.0f, bias), false);
+        source->fresh = false;
+    } else if (x1 > x0 && y1 > y0) {
+        Transition(*source, plume::RenderTextureLayout::COPY_SOURCE);
+        Transition(image, plume::RenderTextureLayout::COPY_DEST);
+        const plume::RenderBox box(x0, y0, x1, y1);
+        g_cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(image.texture.get()),
+                                 plume::RenderTextureCopyLocation::Subresource(source->texture.get()), uint32_t(dx),
+                                 uint32_t(dy), 0, &box);
+        g_fb_dirty = true;
+        source->fresh = false;
+    }
+    RecordPassDump(image, dest.base_address);
+    if ((flags & 0x300) != 0) {
+        BindTargets(targets);
+        if ((flags & 0x100) != 0) {
+            float c[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+            if (GuestPtr(ctx.r10.u32)) {
+                if (const uint8_t* p = rl_guest_mem::Resolve(base, ctx.r10.u32, 16)) {
+                    for (uint32_t i = 0; i < 4; ++i) c[i] = LoadBEFloat(p + 4 * i);
+                }
+            }
+            g_cmd->clearColor(0, plume::RenderColor(c[0], c[1], c[2], c[3]));
+        }
+        if ((flags & 0x200) != 0 && targets.depth != nullptr) g_cmd->clearDepthStencil(true, false, float(ctx.f1.f64), 0);
     }
 }
 
-// The guest's Swap: finish the frame, copy the frame target into the window's
-// next image and present it.
-void SwapLocked() {
+// D3DDevice_BeginTiling(device, flags, count, tile rectangles, ...): the frame
+// the tiles cover is the size the bracket's draws are made at.
+void BeginTiling(const PPCContext& ctx, const uint8_t* base) {
+    g_in_tiling = true;
+    g_tiling_w = g_tiling_h = 0;
+    if (!GuestPtr(ctx.r6.u32)) return;
+    for (uint32_t k = 0; k < ctx.r5.u32 && k < 16; ++k) {
+        const uint8_t* p = rl_guest_mem::Resolve(base, ctx.r6.u32 + 16 * k, 16);
+        if (p == nullptr) break;
+        g_tiling_w = std::max(g_tiling_w, LoadBE32(p + 8));
+        g_tiling_h = std::max(g_tiling_h, LoadBE32(p + 12));
+    }
+    if (g_tiling_w > 8192 || g_tiling_h > 8192) g_tiling_w = g_tiling_h = 0;
+}
+
+// The guest's Swap(device, front buffer texture, ...): finish the frame, copy
+// the picture the game resolved into its front buffer to the window's next
+// image and present it.
+void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     ++g_swaps;
+    g_in_tiling = false;
     if (!InitLocked() || !EnsureResources() || !EnsureSwapchain()) return;
     uint32_t index = 0;
     const bool acquired = g_swapchain->acquireTexture(g_acquire_sem.get(), &index) &&
                           index < g_backbuffer_fbs.size() && g_swapchain->getTexture(index) != nullptr;
-    // With no clear and no draw this frame there is still a picture to show:
-    // the frame target holds the last one.
     if (!OpenFrame()) return;
     if (acquired) {
         plume::RenderTexture* backbuffer = g_swapchain->getTexture(index);
-        const uint32_t w = std::min(kFrameW, g_swapchain->getWidth()), h = std::min(kFrameH, g_swapchain->getHeight());
-        if (w != g_swapchain->getWidth() || h != g_swapchain->getHeight()) {
-            // The window is larger than the frame and there is no scaled copy
-            // yet: the frame goes in the corner of a black window.
-            SayOnce("a window that is not the frame's size (the picture is copied, not scaled)");
-            const plume::RenderTextureBarrier to_target(backbuffer, plume::RenderTextureLayout::COLOR_WRITE);
-            g_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_target, 1);
-            g_cmd->setFramebuffer(g_backbuffer_fbs[index].get());
-            g_cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+        HostImage* front = nullptr;
+        DecodedTexture front_texture;
+        if (TextureObject(ctx.r4.u32, base, front_texture)) {
+            auto it = g_resolved.find(front_texture.base_address);
+            if (it != g_resolved.end() && it->second.format == kColorFormat) front = &it->second;
         }
-        const plume::RenderTextureBarrier to_copy[] = {
-            plume::RenderTextureBarrier(g_color.get(), plume::RenderTextureLayout::COPY_SOURCE),
-            plume::RenderTextureBarrier(backbuffer, plume::RenderTextureLayout::COPY_DEST),
-        };
-        g_cmd->barriers(plume::RenderBarrierStage::COPY, nullptr, 0, to_copy, 2);
-        const plume::RenderBox box(0, 0, int32_t(w), int32_t(h));
-        g_cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(backbuffer),
-                                 plume::RenderTextureCopyLocation::Subresource(g_color.get()), 0, 0, 0, &box);
+        // The picture, as large as fits the window with its shape kept; black
+        // where it is not.
+        const float sw = float(g_swapchain->getWidth()), sh = float(g_swapchain->getHeight());
+        const plume::RenderTextureBarrier to_target(backbuffer, plume::RenderTextureLayout::COLOR_WRITE);
+        g_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_target, 1);
+        g_cmd->setFramebuffer(g_backbuffer_fbs[index].get());
+        g_bound_fb = nullptr;
+        g_fb_dirty = true;
+        g_cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+        if (front != nullptr) {
+            const float fit = std::min(sw / float(front->width), sh / float(front->height));
+            const float w = float(front->width) * fit, h = float(front->height) * fit;
+            const plume::RenderViewport viewport((sw - w) * 0.5f, (sh - h) * 0.5f, w, h);
+            const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
+            Blit(*front, g_backbuffer_fbs[index].get(), kColorFormat, viewport, whole, 1.0f, true);
+        }
         const plume::RenderTextureBarrier to_present(backbuffer, plume::RenderTextureLayout::PRESENT);
         g_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_present, 1);
     }
@@ -1326,16 +2611,26 @@ void SwapLocked() {
     const plume::RenderCommandList* lists[] = {g_cmd.get()};
     plume::RenderCommandSemaphore* acquire[] = {g_acquire_sem.get()};
     plume::RenderCommandSemaphore* rendered[] = {g_render_sem.get()};
-    if (acquired) {
-        g_queue->executeCommandLists(lists, 1, acquire, 1, rendered, 1, g_fence.get());
-    } else {
-        g_queue->executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, g_fence.get());
+    {
+        ScopedTime t(kTimeSwapSubmit);
+        if (acquired) {
+            g_queue->executeCommandLists(lists, 1, acquire, 1, rendered, 1, g_fence.get());
+        } else {
+            g_queue->executeCommandLists(lists, 1, nullptr, 0, nullptr, 0, g_fence.get());
+        }
     }
-    g_queue->waitForCommandFence(g_fence.get());
+    {
+        ScopedTime t(kTimeSwapWait);
+        g_queue->waitForCommandFence(g_fence.get());
+    }
     if (acquired) {
+        ScopedTime t(kTimePresent);
         g_swapchain->present(index, rendered, 1);
         ++g_presents;
     }
+    WritePassDumps();
+    g_retired_sets.clear();
+    g_retired.clear();
     ArenaRewind();
 }
 
@@ -1346,9 +2641,19 @@ void Report() {
         total += g_outcomes[i];
         if (g_outcomes[i] != 0) line += fmt::format("{}{} {}", line.empty() ? "" : ", ", g_outcomes[i], kOutcomeNames[i]);
     }
-    REXLOG_WARN("rl_plume: frame {}: {} presents, {} pipelines, {} textures; draws since the last report: {} ({})",
-                g_swaps, g_presents, g_pipelines.size(), g_textures.size(), total, line.empty() ? "none" : line);
+    REXLOG_WARN("rl_plume: frame {}: {} presents, {} pipelines, {} textures ({} uploads), {} targets, {} resolve "
+                "destinations; draws since the last report: {} ({})",
+                g_swaps, g_presents, g_pipelines.size(), g_next_texture_slot - 1, g_texture_uploads, g_targets.size(),
+                g_resolved.size(), total, line.empty() ? "none" : line);
     std::fill(std::begin(g_outcomes), std::end(g_outcomes), 0);
+    // Milliseconds a frame, on the game's thread, since the last report.
+    static uint64_t last_swaps = 0;
+    const double frames = double(std::max<uint64_t>(g_swaps - last_swaps, 1));
+    last_swaps = g_swaps;
+    std::string times;
+    for (uint32_t i = 0; i < kTimedCount; ++i) times += fmt::format("{}{} {:.2f}", i == 0 ? "" : ", ", kTimedNames[i], g_ms[i] / frames);
+    REXLOG_WARN("rl_plume: ms a frame: {} (\"draws\" is the whole of the seven after it)", times);
+    std::fill(std::begin(g_ms), std::end(g_ms), 0.0);
 }
 
 }  // namespace
@@ -1372,7 +2677,37 @@ void SetHostWindow(void* native_handle) {
 #endif
 }
 
+// RL_PACING_LOG=1: at some Swaps, under either renderer, say what the game's
+// own frame pacing holds: the presentation interval it asked for (device
+// +13872), its count of vblanks (+16824), and the vblank the last frame was
+// due at (+16832). Its interrupt handlers keep these; a frame is let through
+// when the count reaches "due", which each frame moves on by the interval.
+void PacingLog(size_t index, const PPCContext& ctx, const uint8_t* base) {
+    static const bool on = std::getenv("RL_PACING_LOG") != nullptr;
+    if (!on) return;
+    static const int swap = rl_d3d9_trace::IndexOfName("D3DDevice_Swap");
+    static const int interval = rl_d3d9_trace::IndexOfName("D3DDevice_SetRenderState_PresentInterval");
+    if (static_cast<int>(index) == interval) {
+        REXLOG_WARN("rl_plume: pacing: the game sets presentation interval {:X}", ctx.r4.u32);
+        return;
+    }
+    if (static_cast<int>(index) != swap) return;
+    static std::atomic<uint64_t> swaps{0};
+    static std::chrono::steady_clock::time_point last = std::chrono::steady_clock::now();
+    const uint64_t n = ++swaps;
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - last).count();
+    last = now;
+    if (n % 300 >= 8) return;
+    const uint8_t* device = rl_guest_mem::Resolve(base, ctx.r3.u32, 17000);
+    if (device == nullptr) return;
+    REXLOG_WARN("rl_plume: pacing: swap {} after {:.1f} ms: interval {:X}, vblanks {}, due {}, +16852 {:08X}, +12156 {:08X}",
+                n, ms, LoadBE32(device + 13872), LoadBE32(device + 16824), LoadBE32(device + 16832),
+                LoadBE32(device + 16852), LoadBE32(device + 12156));
+}
+
 void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
+    PacingLog(index, ctx, base);
     if (!Enabled()) return;
     const Indices& x = Idx();
     const int i = static_cast<int>(index);
@@ -1380,30 +2715,65 @@ void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
         ReadDeclElements(ctx.r3.u32, base);
         return;
     }
-    if (i != x.swap && i != x.draw_up && i != x.draw && i != x.draw_indexed && i != x.clear_f &&
-        i != x.begin_tiling && i != x.end_tiling) {
+    if (i == x.direct_f4) {
+        // (device, pixel shader?, start register, count) -> the place the game fills
+        t_direct.pixel = ctx.r4.u32;
+        t_direct.start = ctx.r5.u32;
+        t_direct.count = ctx.r6.u32;
+        return;
+    }
+    if (i != x.swap && i != x.draw_up && i != x.draw && i != x.draw_indexed && i != x.clear_f && i != x.resolve &&
+        i != x.begin_tiling && i != x.end_tiling && i != x.vs_float && i != x.ps_float) {
         return;
     }
     std::lock_guard<std::mutex> lock(g_mutex);
-    if (i == x.draw_up) {
-        g_outcomes[DrawUP(ctx, base)] += 1;
-    } else if (i == x.draw || i == x.draw_indexed) {
-        g_outcomes[g_in_tiling ? kFromBuffers : kOutsideMainPass] += 1;
+    if (i == x.vs_float || i == x.ps_float) {
+        // (device, start register, data, count): these registers are the device's again.
+        ForgetDirect(i == x.ps_float ? 1u : 0u, ctx.r4.u32, ctx.r6.u32);
+    } else if (i == x.draw_up || i == x.draw || i == x.draw_indexed) {
+        DrawCall call;
+        call.primitive = ctx.r4.u32;
+        if (i == x.draw_up) {
+            // (device, type, vertex count, vertex data, stride)
+            call.vertex_count = ctx.r5.u32;
+            call.up_data = ctx.r6.u32;
+            call.up_stride = ctx.r7.u32;
+            if (!GuestPtr(call.up_data) || call.up_stride == 0 || call.up_stride > 256) call.vertex_count = 0;
+        } else if (i == x.draw) {
+            // (device, type, start vertex, vertex count)
+            call.first_vertex = ctx.r5.u32;
+            call.vertex_count = ctx.r6.u32;
+        } else {
+            // (device, type, base vertex, start index, index count)
+            call.indexed = true;
+            call.base_vertex = ctx.r5.s32;
+            call.start_index = ctx.r6.u32;
+            call.index_count = ctx.r7.u32;
+        }
+        g_outcomes[Draw(ctx, base, call)] += 1;
     } else if (i == x.clear_f) {
         ClearF(ctx, base);
+    } else if (i == x.resolve) {
+        Resolve(ctx, base);
     } else if (i == x.begin_tiling) {
-        g_in_tiling = true;
+        BeginTiling(ctx, base);
     } else if (i == x.end_tiling) {
         g_in_tiling = false;
     } else if (i == x.swap) {
-        g_in_tiling = false;
-        SwapLocked();
+        SwapLocked(ctx, base);
         if (g_swaps == 1 || g_swaps % 300 == 0) Report();
     }
 }
 
 void Post(size_t index, const PPCContext& ctx, const uint8_t* /*base*/) {
     if (!Enabled()) return;
+    if (static_cast<int>(index) == Idx().direct_f4) {
+        if (!GuestPtr(ctx.r3.u32)) return;
+        std::lock_guard<std::mutex> lock(g_mutex);
+        t_direct.address = ctx.r3.u32;
+        if (g_direct_pending.size() < 8192) g_direct_pending.push_back(t_direct);
+        return;
+    }
     if (static_cast<int>(index) != Idx().create_decl) return;
     if (!t_pending_decl_valid) return;
     t_pending_decl_valid = false;
@@ -1424,13 +2794,32 @@ void Shutdown() {
     std::lock_guard<std::mutex> lock(g_mutex);
     if (g_queue != nullptr && g_fence != nullptr && g_presents != 0) g_queue->waitForCommandFence(g_fence.get());
     g_pipelines.clear();
+    g_layouts.clear();
     g_host_shaders.clear();
-    g_frame_fb.reset();
-    g_color.reset();
-    g_depth.reset();
-    g_textures.clear();
+    g_framebuffers.clear();
+    g_targets.clear();
+    g_resolved.clear();
+    g_retired_sets.clear();
+    g_retired.clear();
+    g_blit_pipelines.clear();
+    g_blit_point_set.reset();
+    g_blit_linear_set.reset();
+    g_blit_point.reset();
+    g_blit_linear.reset();
+    g_blit_layout.reset();
+    g_blit_vs.reset();
+    g_blit_ps.reset();
+    g_blit_ps_depth_bytes.reset();
+    g_depth_views.clear();
+    g_texture_cache.clear();
+    g_texture3d_cache.clear();
+    g_default_2d.reset();
+    g_default_3d.reset();
+    g_default_cube.reset();
     g_samplers.clear();
     g_texture_set.reset();
+    g_texture3d_set.reset();
+    g_cube_set.reset();
     g_sampler_set.reset();
     g_pipeline_layout.reset();
     g_arena_chunks.clear();
