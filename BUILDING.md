@@ -164,6 +164,9 @@ Switches for looking into the native renderer (environment variables):
   everything.
 - `RL_PLUME_LOG_CONVERTED=1` lists, in each report, the buffers whose vertices
   were converted at the draw instead of kept, and why.
+- `RL_PLUME_REREAD=256x256` reads textures of that size from guest memory again
+  every frame, whatever the change probe says, and `RL_PLUME_HALF_SHADOW=1`
+  gives the 16_16 shadow target its old half-float form: for comparing.
 - `RL_PLUME_NO_MIPS=1` reads only the first level of every texture.
   `RL_PLUME_VSYNC=0` or `1` overrides `[Display] vsync`.
 - `RL_FORCE_INTERVAL=<n>` puts that presentation interval in force whatever

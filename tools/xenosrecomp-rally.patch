@@ -2,7 +2,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
 index 698a418..cf60101 100644
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
-@@ -94,6 +94,26 @@ static constexpr DeclUsageLocation USAGE_LOCATIONS[] =
+@@ -94,6 +94,26 @@
      { DeclUsage::TexCoord, 6, 14 },
      { DeclUsage::TexCoord, 7, 15 },
      { DeclUsage::Position, 1, 15 },
@@ -29,7 +29,7 @@ index 698a418..cf60101 100644
  };
  
  static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
-@@ -179,6 +199,31 @@ void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t a
+@@ -179,6 +199,31 @@
      auto findResult = vertexElements.find(address);
      assert(findResult != vertexElements.end());
  
@@ -61,7 +61,7 @@ index 698a418..cf60101 100644
      switch (findResult->second.usage)
      {
      case DeclUsage::Normal:
-@@ -391,6 +436,25 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+@@ -391,6 +436,25 @@
              bool negate = false;
              bool abs = false;
  
@@ -87,7 +87,7 @@ index 698a418..cf60101 100644
              switch (operand)
              {
              case SCALAR_CONSTANT_0:
-@@ -471,7 +535,7 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+@@ -471,7 +535,7 @@
                      #endif
                          {
                              regFormatted = fmt::format("{}({}{})", constantName,
@@ -96,7 +96,7 @@ index 698a418..cf60101 100644
                          }
                      }
                      else
-@@ -623,6 +687,17 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
+@@ -623,6 +687,17 @@
  
                  break;
  
@@ -114,7 +114,19 @@ index 698a418..cf60101 100644
              default:
              {
                  auto findResult = interpolators.find(instr.vectorDest);
-@@ -1263,6 +1338,23 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -949,7 +1024,10 @@
+             break;
+ 
+         case AluScalarOpcode::SetpInv:
+-            print("{0} == 0.0 ? 1.0 : {0}", op(SCALAR_0));
++            // rally: 0 when the source is 1 (the predicate is set then). It
++            // gave 1 there, so the branch after a failed test never ran and the
++            // shader left its output unwritten.
++            print("p0 ? 0.0 : ({0} == 0.0 ? 1.0 : {0})", op(SCALAR_0));
+             break;
+ 
+         case AluScalarOpcode::SetpPop:
+@@ -1263,6 +1341,23 @@
  
      const auto shader = reinterpret_cast<const Shader*>(shaderData + shaderContainer->shaderOffset);
  
@@ -138,7 +150,7 @@ index 698a418..cf60101 100644
      out += "#ifndef __spirv__\n";
  
      if (isPixelShader)
-@@ -1279,7 +1371,12 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1279,7 +1374,12 @@
          out += "\tin float4 iPos : SV_Position,\n";
  
          for (auto& [usage, usageIndex] : INTERPOLATORS)
@@ -152,7 +164,7 @@ index 698a418..cf60101 100644
  
          out += "#ifdef __spirv__\n";
          out += "\tin bool iFace : SV_IsFrontFace\n";
-@@ -1337,6 +1434,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1337,6 +1437,9 @@
                  uint32_t(vertexElement.usageIndex), USAGE_SEMANTICS[uint32_t(vertexElement.usage)]);
  
              vertexElements.emplace(uint32_t(vertexElement.address), vertexElement);
@@ -162,7 +174,7 @@ index 698a418..cf60101 100644
          }
  
      #ifdef UNLEASHED_RECOMP
-@@ -1479,6 +1579,9 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1479,6 +1582,9 @@
          }
      }
  
@@ -172,7 +184,7 @@ index 698a418..cf60101 100644
      out += "\tint a0 = 0;\n";
      out += "\tint aL = 0;\n";
      out += "\tbool p0 = false;\n";
-@@ -1612,6 +1715,7 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1612,6 +1718,7 @@
              uint32_t sequence = 0;
              bool shouldReturn = false;
              bool shouldCloseCurlyBracket = false;
@@ -180,7 +192,7 @@ index 698a418..cf60101 100644
  
              switch (cfInstr.opcode)
              {
-@@ -1630,7 +1734,30 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1630,7 +1737,30 @@
                  address = cfInstr.condExec.address;
                  count = cfInstr.condExec.count;
                  sequence = cfInstr.condExec.sequence;
@@ -212,7 +224,7 @@ index 698a418..cf60101 100644
                  break;
  
              case ControlFlowOpcode::CondExecPred:
-@@ -1694,7 +1821,16 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1694,7 +1824,16 @@
                      }
                      else
                      {
@@ -230,7 +242,7 @@ index 698a418..cf60101 100644
                          if (findResult != boolConstants.end())
                              println("if ((g_Booleans & {}) {}= 0)", findResult->second, cfInstr.condJmp.condition ^ simpleControlFlow ? "!" : "=");
                          else
-@@ -1796,6 +1932,14 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1796,6 +1935,14 @@
              {
                  if (isPixelShader)
                  {
@@ -245,7 +257,7 @@ index 698a418..cf60101 100644
                      specConstantsMask |= SPEC_CONSTANT_ALPHA_TEST;
  
                      indent();
-@@ -1828,6 +1972,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1828,6 +1975,10 @@
                  }
                  else
                  {
@@ -256,7 +268,7 @@ index 698a418..cf60101 100644
                  #ifdef UNLEASHED_RECOMP
                      if (!hasMtxProjection)
                  #endif
-@@ -1856,6 +2004,13 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1856,6 +2007,13 @@
                  }
              }
  
@@ -270,7 +282,7 @@ index 698a418..cf60101 100644
              if (shouldCloseCurlyBracket)
              {
                  --indentation;
-@@ -1884,5 +2039,10 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
+@@ -1884,5 +2042,10 @@
          out += "\toPos.xy += g_HalfPixelOffset * oPos.w;\n";
  #endif
  

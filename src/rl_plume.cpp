@@ -1510,7 +1510,14 @@ uint32_t EnsureTexture2D(const DecodedTexture& t, const uint8_t* base) {
     const uint8_t* src = PhysicalMemory(base, level0.address, s.bytes);
     if (src == nullptr) return entry.slot;
     const uint64_t probe = Probe(src, s.bytes);
-    if (entry.texture != nullptr && probe == entry.probe) return entry.slot;
+    // RL_PLUME_REREAD=<width>x<height>: read textures of that size again every
+    // frame, whatever the probe says (a test for a change the probe misses).
+    static const std::string reread_size = [] {
+        const char* p = std::getenv("RL_PLUME_REREAD");
+        return std::string(p != nullptr ? p : "");
+    }();
+    const bool reread = !reread_size.empty() && reread_size == fmt::format("{}x{}", t.width, t.height);
+    if (entry.texture != nullptr && probe == entry.probe && !reread) return entry.slot;
 
     if (entry.texture == nullptr) {
         entry.levels = UsableLevels(t, base, 1);
@@ -1863,7 +1870,12 @@ plume::RenderFormat HostColorFormat(uint32_t surface_format) {
         case 0: case 1: return F::B8G8R8A8_UNORM;   // 8888, and 8888 with gamma (not converted)
         case 2: case 10: return F::R16G16B16A16_UNORM;   // 2_10_10_10: held with more bits than it has
         case 3: case 12: return F::R16G16B16A16_FLOAT;   // 2_10_10_10 float
-        case 4: case 6: return F::R16G16_FLOAT;     // 16_16 (see below), 16_16 float
+        case 4: {
+            // 16_16 (see below). RL_PLUME_HALF_SHADOW=1 is the half-float target it had.
+            static const bool half = std::getenv("RL_PLUME_HALF_SHADOW") != nullptr;
+            return half ? F::R16G16_FLOAT : F::R32G32_FLOAT;
+        }
+        case 6: return F::R16G16_FLOAT;     // 16_16 float
         case 5: case 7: return F::R16G16B16A16_FLOAT;
         case 14: return F::R32_FLOAT;
         default: return F::UNKNOWN;

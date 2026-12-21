@@ -15,9 +15,9 @@ and says so.
   20209 `d3d9.lib`, validated five ways). The game's D3D device structure has
   XDK 20500's offsets, the same as Daytona's.
 - All 1,150 distinct shaders translate and compile with a patched XenosRecomp
-  (four fixes: the vertex point-size export, pixel shader bool constant
-  addresses, exec blocks gated by a bool constant, and the index bit of an
-  instruction's second constant).
+  (five fixes: the vertex point-size export, pixel shader bool constant
+  addresses, exec blocks gated by a bool constant, the index bit of an
+  instruction's second constant, and `setp_inv`).
 - The native renderer (`--gpu_plugin=plume`, `src/rl_plume.cpp`) draws the
   boot screens, the title and the menus the same as the emulated renderer, and
   a race with its HUD that is close to the emulated one's, through plume on
@@ -273,6 +273,38 @@ and draw on another.
 screen with its replay: process memory flat at 1.25 GB, kept buffers 18 to
 33 MB, guest textures about 92 MB, 580 to 615 heap slots in use (textures
 are let go and slots handed out again as the game moves on), no errors.
+
+**A check for flicker** (2026-12-22). Method: a burst of 40 to 60 captures of
+the window, a few milliseconds apart, compared pixel by pixel. A moving scene
+tells nothing that way (stones, grass and scenery all change), so the car is
+left standing on the start line, where the camera is still and the world is
+live; a paused race and the title change by no pixel at all. Two faults turned
+up, both older than the frame rate work and both there at 30 pictures a second:
+
+- *The rev counter's ring broke into small rectangles that moved every
+  picture.* Its pixel shader (`8c14a78fe15972ac`) chooses between "lit", "red"
+  and "nothing" with the predicate instructions, and XenosRecomp translated
+  `setp_inv` without its "0 when the source is 1" case, so the "nothing" branch
+  never ran and the shader left its colour unwritten there: whatever the GPU
+  had. Fixed in the translator (`tools/xenosrecomp-rally.patch`, the fifth
+  fix; it is the only one of the 1,056 shaders that uses the instruction).
+  `rally_shaders.bin` must be rebuilt.
+- *Fine dark streaks on the car's paint that changed from picture to picture.*
+  The shadow map is drawn into a 16_16 target (depth and depth squared, blurred
+  twice). That format holds -32 to 32 in steps of a 1,024th; the host target was
+  half floats, which are far coarser over most of that range, and the shadow
+  test's noise showed as streaks on every lit surface the car's shadow map
+  covers. The target is two 32-bit floats now (`RL_PLUME_HALF_SHADOW=1` is the
+  old one). The car matches the emulated renderer after it.
+
+What still changes in a still scene after the two fixes: the timer's digits, the
+waving grass and the idling car's edges, the same as under the emulated
+renderer (43 against 45 pixels a picture on the car). Checked on D3D12 and
+Vulkan. Not covered by this method: anything that only flickers while moving.
+
+Seen on the way: with the car standing the kept buffers hold about 260 MB (the
+grass buffer is not rewritten then and is kept, in several pieces); it goes back
+to about 11 MB when the car drives off.
 
 ## What can be reused from daytona_recomp
 
