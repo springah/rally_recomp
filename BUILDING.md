@@ -168,6 +168,12 @@ Switches for looking into the native renderer (environment variables):
   internal_resolution_scale` says (0 = the window's), and
   `RL_TEST_SCALE=<swap>:<scale>` picks that scale at that swap, as the settings
   row would.
+- `RL_PLUME_NO_GAMMA=1` leaves the game's display gamma ramp out of the last
+  copy into the window, and `RL_GAMMA_LOG=1` prints some of the ramp's entries.
+  `RL_PLUME_ANISO=<n>` overrides `[Graphics] anisotropic_filtering` (-1 the
+  game's, 0 none, 2 to 16), `RL_PLUME_LOG_SAMPLERS=1` lists each sampler's
+  settings as it is first made, and `RL_PLUME_TEST_BIAS=<levels>` adds to every
+  sampler's level-of-detail bias.
 - `RL_PLUME_REREAD=256x256` reads textures of that size from guest memory again
   every frame, whatever the change probe says, and `RL_PLUME_HALF_SHADOW=1`
   gives the 16_16 shadow target its old half-float form: for comparing.
@@ -189,7 +195,8 @@ Switches for looking into the native renderer (environment variables):
   checks that need no key press.
 - `RL_DUMP_FRAME` (above) works with either renderer.
 
-`shaders/blit.hlsl` is the renderer's one shader of its own; after editing it,
+`shaders/blit.hlsl` is the renderer's one shader of its own (the copy, the copy
+through the gamma ramp, and depth as bytes); after editing it,
 `python scripts/gen_blit_blobs.py <dxc.exe>` rewrites `src/rl_blit_blobs.h`.
 
 ## Run

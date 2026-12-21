@@ -33,6 +33,10 @@ void SetVsync(bool on);
 // or 0 for "the whole number nearest to the window's height over 720 lines".
 // Takes effect at the next frame. The second gives the scale in force.
 void SetInternalResolutionScale(int scale);
+
+// Anisotropic filtering: -1 what the game asks for, 0 none, else 2 to 16 for
+// every filtered texture with mip levels. Read when the renderer starts.
+void SetAnisotropicFiltering(int level);
 int InternalResolutionScale();
 
 // Called for every hooked D3D entry point, before and after the game's own code.

@@ -29,6 +29,22 @@ float4 main_ps(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     return g_source.SampleLevel(g_sampler, g_params.uv_rect.xy + uv * g_params.uv_rect.zw, 0.0f) * g_params.scale;
 }
 
+// The picture's last step into the window, through the console's display
+// gamma ramp: 256 entries in one row, the red, green and blue the display shows
+// for each value in the picture. The game sets the ramp; the console applies
+// it as the picture leaves for the screen.
+Texture2D<float4> g_ramp : register(t0, space2);
+
+float4 main_ps_ramp(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    float4 c = saturate(g_source.SampleLevel(g_sampler, g_params.uv_rect.xy + uv * g_params.uv_rect.zw, 0.0f) *
+                        g_params.scale);
+    float3 at = (c.rgb * 255.0f + 0.5f) / 256.0f;
+    c.r = g_ramp.SampleLevel(g_sampler, float2(at.r, 0.5f), 0.0f).r;
+    c.g = g_ramp.SampleLevel(g_sampler, float2(at.g, 0.5f), 0.0f).g;
+    c.b = g_ramp.SampleLevel(g_sampler, float2(at.b, 0.5f), 0.0f).b;
+    return c;
+}
+
 // A depth and stencil word is depth in its upper 24 bits and stencil in its
 // lower 8. Read as 8888 its components are, from the low byte up: stencil, then
 // depth's low, middle and high byte. The texture's component order then picks

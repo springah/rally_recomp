@@ -172,6 +172,10 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# following the window when it is resized or goes fullscreen. The F4\n"
        << "# settings change it at once.\n"
        << "internal_resolution_scale = 1\n"
+       << "# How textures seen at a slant are filtered: app (what the game asks for), off,\n"
+       << "# or 2, 4, 8, 16 for every texture. Higher keeps the road and distant ground\n"
+       << "# sharper. Read when the game starts.\n"
+       << "anisotropic_filtering = app\n"
        << "\n"
        << "[Storage]\n"
        << "cache_path = cache\n"
@@ -288,6 +292,15 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
   if (const std::string* text = ini_value("graphics.internal_resolution_scale");
       !SetInternalResolutionFromIni(text)) {
     NoteBadIniValue("graphics.internal_resolution_scale", *text, "a whole number from 1 to 6, or window");
+  }
+
+  if (const std::string* text = ini_value("graphics.anisotropic_filtering")) {
+    const std::string word = Lower(Trim(*text));
+    const auto number = ParseInt(word);
+    if (word == "app") rl_plume::SetAnisotropicFiltering(-1);
+    else if (word == "off" || (number && *number <= 1)) rl_plume::SetAnisotropicFiltering(0);
+    else if (number && *number <= 16) rl_plume::SetAnisotropicFiltering(*number);
+    else NoteBadIniValue("graphics.anisotropic_filtering", *text, "app, off, 2, 4, 8 or 16");
   }
 
   // [Storage]

@@ -205,6 +205,7 @@ HWND g_window = nullptr;
 #endif
 uint32_t g_scale = 1;                  // the internal resolution (see HostViewport)
 std::atomic<int> g_scale_request{1};   // 0 = as many as fill the window's height
+std::atomic<int> g_aniso_request{-1};  // anisotropic filtering: -1 the game's, 0 none, else 2 to 16
 
 bool g_frame_open = false;   // g_cmd is between begin() and end()
 bool g_in_tiling = false;    // between the game's BeginTiling and EndTiling
@@ -1095,6 +1096,7 @@ struct DecodedTexture {
     uint32_t mip_filter = 0;        // 0 nearest level, 1 between levels, 2 the first level only
     uint32_t aniso_filter = 0;      // 0 off, 1 = 1:1, 2 = 2:1 ... 5 = 16:1
     int32_t lod_bias_32nds = 0;
+    int32_t grad_exp_h = 0, grad_exp_v = 0;   // powers of two on the gradients the level is worked out from
     uint32_t border_color = 0;      // 0 black with no alpha, 1 white; for the clamp-to-border modes
     bool valid = false;
 };
@@ -1129,6 +1131,8 @@ DecodedTexture DecodeTextureFetch(const uint8_t* p) {
     out.mip_min_level = (d[4] >> 2) & 0xF;
     out.mip_max_level = (d[4] >> 6) & 0xF;
     out.lod_bias_32nds = int32_t(((d[4] >> 12) & 0x3FF) ^ 0x200) - 0x200;
+    out.grad_exp_h = int32_t(((d[4] >> 22) & 0x1F) ^ 0x10) - 0x10;
+    out.grad_exp_v = int32_t(((d[4] >> 27) & 0x1F) ^ 0x10) - 0x10;
     out.border_color = d[5] & 0x3;
     out.packed_mips = ((d[5] >> 11) & 1) != 0;
     out.mip_address = ((d[5] >> 12) & 0xFFFFF) << 12;
@@ -1781,9 +1785,35 @@ uint32_t EnsureSampler(const DecodedTexture& t) {
     desc.addressU = AddressModeFromClamp(t.clamp_x);
     desc.addressV = AddressModeFromClamp(t.clamp_y);
     desc.addressW = AddressModeFromClamp(t.clamp_z);
+    // [Graphics] anisotropic_filtering (RL_PLUME_ANISO overrides it): -1 what
+    // the game asks for, as above; 0 none; else that much for every filtered
+    // texture with mip levels, as the emulated renderer's override does (the
+    // SDK's default there is 4, so a picture from it is sharper at a distance
+    // than the game's own). Read when a sampler is first made.
+    static const int level = [] {
+        const char* p = std::getenv("RL_PLUME_ANISO");
+        return p != nullptr ? std::atoi(p) : g_aniso_request.load();
+    }();
+    if (level == 0) {
+        desc.anisotropyEnabled = false;
+    } else if (level > 1 && mips && mip_filter != 2 && !mag_point && !min_point) {
+        desc.anisotropyEnabled = true;
+        desc.maxAnisotropy = uint32_t(std::min(level, 16));
+    }
+    // RL_PLUME_TEST_BIAS=<levels> adds to every level bias: a test.
+    static const float test_bias = [] { const char* p = std::getenv("RL_PLUME_TEST_BIAS"); return p ? float(std::atof(p)) : 0.0f; }();
+    if (mips) desc.mipLODBias += test_bias;
     auto sampler = g_device->createSampler(desc);
     if (sampler == nullptr) return 0;
     const uint32_t slot = uint32_t(g_samplers.size());
+    static const bool log_samplers = std::getenv("RL_PLUME_LOG_SAMPLERS") != nullptr;
+    if (log_samplers) {
+        REXLOG_WARN("rl_plume: sampler {}: texture {:08X} {}x{} format {} levels {}; mag {} min {} mip {} aniso {} "
+                    "lowest level {} highest {} bias {}/32 gradient exponents {} {}",
+                    slot, t.base_address, t.width, t.height, t.format, mips ? MipLevelCount(t) : 1, t.mag_filter,
+                    t.min_filter, t.mip_filter, t.aniso_filter, t.mip_min_level, t.mip_max_level, t.lod_bias_32nds,
+                    t.grad_exp_h, t.grad_exp_v);
+    }
     g_sampler_set->setSampler(slot, sampler.get());
     g_samplers.push_back(std::move(sampler));
     g_sampler_slot[key] = slot;
@@ -2047,11 +2077,17 @@ bool TextureObject(uint32_t texture_ea, const uint8_t* base, DecodedTexture& out
 
 // ---------------------------------------------------------------- the copy shader
 
-std::unique_ptr<plume::RenderShader> g_blit_vs, g_blit_ps, g_blit_ps_depth_bytes;
+std::unique_ptr<plume::RenderShader> g_blit_vs, g_blit_ps, g_blit_ps_depth_bytes, g_blit_ps_ramp;
 std::unique_ptr<plume::RenderPipelineLayout> g_blit_layout;
 std::unique_ptr<plume::RenderSampler> g_blit_point, g_blit_linear;
 std::unique_ptr<plume::RenderDescriptorSet> g_blit_point_set, g_blit_linear_set;
-std::map<std::tuple<plume::RenderFormat, bool, int32_t>, std::unique_ptr<plume::RenderPipeline>> g_blit_pipelines;
+// By target format, pixel shader (0 the copy, 1 depth bytes, 2 the copy through the gamma ramp), stencil test.
+std::map<std::tuple<plume::RenderFormat, int, int32_t>, std::unique_ptr<plume::RenderPipeline>> g_blit_pipelines;
+// The display gamma ramp the game set, as a texture of 256 entries (see PrepareGammaRamp).
+std::unique_ptr<plume::RenderTexture> g_ramp_texture;
+std::unique_ptr<plume::RenderDescriptorSet> g_ramp_set;
+uint64_t g_ramp_hash = 0;
+bool g_ramp_ready = false;
 bool g_blit_tried = false, g_blit_ok = false;
 
 plume::RenderDescriptorSetBuilder BlitTextureSet() {
@@ -2079,6 +2115,10 @@ bool EnsureBlit() {
                                        "main_ps_depth_bytes", g_shader_format)
               : g_device->createShader(rl_blit_blobs::kPsDepthBytesDxil, sizeof(rl_blit_blobs::kPsDepthBytesDxil),
                                        "main_ps_depth_bytes", g_shader_format);
+    g_blit_ps_ramp = spirv ? g_device->createShader(rl_blit_blobs::kPsRampSpirv, sizeof(rl_blit_blobs::kPsRampSpirv),
+                                                    "main_ps_ramp", g_shader_format)
+                           : g_device->createShader(rl_blit_blobs::kPsRampDxil, sizeof(rl_blit_blobs::kPsRampDxil),
+                                                    "main_ps_ramp", g_shader_format);
     plume::RenderPipelineLayoutBuilder lb;
     lb.begin(false, false);
     lb.addDescriptorSet(BlitTextureSet());   // space0: the source
@@ -2087,6 +2127,7 @@ bool EnsureBlit() {
     smp.addSampler(0);
     smp.end();
     lb.addDescriptorSet(smp);                // space1: how it is filtered
+    lb.addDescriptorSet(BlitTextureSet());   // space2: the gamma ramp (the last step into the window only)
     lb.addPushConstant(0, 2, 8 * sizeof(float), plume::RenderShaderStageFlag::PIXEL);
     lb.end();
     g_blit_layout = lb.create(g_device.get());
@@ -2117,14 +2158,16 @@ bool EnsureBlit() {
 // target too, and only pixels whose stencil is that value are drawn.
 bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFormat fb_format,
           const plume::RenderViewport& viewport, const float uv_rect[4], float scale, bool linear,
-          bool depth_bytes = false, float stencil = 0.0f, uint32_t order = 0, int32_t stencil_test = -1) {
+          bool depth_bytes = false, float stencil = 0.0f, uint32_t order = 0, int32_t stencil_test = -1,
+          bool ramp = false) {
     if (!EnsureBlit() || fb == nullptr) return false;
-    auto& pipeline = g_blit_pipelines[std::make_tuple(fb_format, depth_bytes, stencil_test)];
+    if (ramp && (g_blit_ps_ramp == nullptr || g_ramp_set == nullptr)) ramp = false;
+    auto& pipeline = g_blit_pipelines[std::make_tuple(fb_format, depth_bytes ? 1 : (ramp ? 2 : 0), stencil_test)];
     if (pipeline == nullptr) {
         plume::RenderGraphicsPipelineDesc desc;
         desc.pipelineLayout = g_blit_layout.get();
         desc.vertexShader = g_blit_vs.get();
-        desc.pixelShader = depth_bytes ? g_blit_ps_depth_bytes.get() : g_blit_ps.get();
+        desc.pixelShader = depth_bytes ? g_blit_ps_depth_bytes.get() : (ramp ? g_blit_ps_ramp.get() : g_blit_ps.get());
         desc.renderTargetFormat[0] = fb_format;
         desc.renderTargetBlend[0] = plume::RenderBlendDesc::Copy();
         desc.renderTargetCount = 1;
@@ -2175,9 +2218,60 @@ bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFo
     g_cmd->setGraphicsPushConstants(0, params, 0, sizeof(params));
     g_cmd->setGraphicsDescriptorSet(source.blit_set.get(), 0);
     g_cmd->setGraphicsDescriptorSet(linear ? g_blit_linear_set.get() : g_blit_point_set.get(), 1);
+    if (ramp) g_cmd->setGraphicsDescriptorSet(g_ramp_set.get(), 2);
     SetCopyViewport(viewport);
     g_cmd->setScissors(&scissor, 1);
     g_cmd->drawInstanced(3, 1, 0, 0);
+    return true;
+}
+
+// The display gamma ramp. The game sets one (D3DDevice_SetGammaRamp) and the
+// library keeps it in the device structure at +15280: red, green and blue, 256
+// entries of 16 bits each, of which the console's display hardware uses the top
+// ten. The console applies it as the picture leaves for the screen, so it is
+// in no picture the game draws: here it goes into the last copy into the
+// window. Rally's ramp lifts the middle (128 shows as 140). Returns whether
+// there is a ramp to apply; false for one that changes nothing.
+// RL_PLUME_NO_GAMMA=1 leaves it out.
+bool PrepareGammaRamp(const uint8_t* device) {
+    static const bool off = std::getenv("RL_PLUME_NO_GAMMA") != nullptr;
+    if (off || device == nullptr || !EnsureBlit() || g_blit_ps_ramp == nullptr) return false;
+    const uint8_t* ramp = device + 15280;
+    const uint64_t hash = Fnv(ramp, 1536);
+    if (hash == g_ramp_hash && g_ramp_texture != nullptr) return g_ramp_ready;
+    g_ramp_hash = hash;
+    g_ramp_ready = false;
+    float texels[256][4];
+    bool changes_something = false;
+    for (uint32_t i = 0; i < 256; ++i) {
+        for (uint32_t c = 0; c < 3; ++c) {
+            const uint8_t* e = ramp + c * 512 + i * 2;
+            const uint32_t ten = ((uint32_t(e[0]) << 8) | e[1]) >> 6;
+            texels[i][c] = float(ten) / 1023.0f;
+            if (std::fabs(texels[i][c] - float(i) / 255.0f) > 1.5f / 255.0f) changes_something = true;
+        }
+        texels[i][3] = 1.0f;
+    }
+    // A ramp of zeros is a device that has not been given one yet.
+    if (!changes_something || texels[255][0] + texels[255][1] + texels[255][2] < 0.5f) return false;
+    const plume::RenderFormat format = plume::RenderFormat::R32G32B32A32_FLOAT;
+    if (g_ramp_texture == nullptr) {
+        g_ramp_texture = g_device->createTexture(plume::RenderTextureDesc::Texture2D(256, 1, 1, format));
+        g_ramp_set = BlitTextureSet().create(g_device.get());
+        if (g_ramp_texture == nullptr || g_ramp_set == nullptr) {
+            g_ramp_texture.reset();
+            g_ramp_set.reset();
+            return false;
+        }
+        g_ramp_set->setTexture(0, g_ramp_texture.get(), plume::RenderTextureLayout::SHADER_READ);
+    }
+    if (!UploadTexture(g_ramp_texture.get(), format, 256, 1, 1, reinterpret_cast<const uint8_t*>(texels), sizeof(texels),
+                       1, 1, 16)) {
+        return false;
+    }
+    REXLOG_WARN("rl_plume: display gamma ramp: 64 shows as {:.0f}, 128 as {:.0f}, 192 as {:.0f}", texels[64][0] * 255.0f,
+                texels[128][0] * 255.0f, texels[192][0] * 255.0f);
+    g_ramp_ready = true;
     return true;
 }
 
@@ -4167,7 +4261,9 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
             const float w = float(front->width) * fit, h = float(front->height) * fit;
             const plume::RenderViewport viewport((sw - w) * 0.5f, (sh - h) * 0.5f, w, h);
             const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
-            Blit(*front, g_backbuffer_fbs[index].get(), kColorFormat, viewport, whole, 1.0f, true);
+            const bool ramp = PrepareGammaRamp(rl_guest_mem::Resolve(base, ctx.r3.u32, 15280 + 1536));
+            Blit(*front, g_backbuffer_fbs[index].get(), kColorFormat, viewport, whole, 1.0f, true, false, 0.0f, 0, -1,
+                 ramp);
         }
         RecordOverlay(g_swapchain->getWidth(), g_swapchain->getHeight());
         const plume::RenderTextureBarrier to_present(backbuffer, plume::RenderTextureLayout::PRESENT);
@@ -4332,6 +4428,7 @@ void SetOverlayPreDraw(std::function<void()> fn) {
 
 void SetVsync(bool on) { g_vsync_request.store(on); }
 
+void SetAnisotropicFiltering(int level) { g_aniso_request.store(level); }
 void SetInternalResolutionScale(int scale) { g_scale_request.store(scale); }
 int InternalResolutionScale() { return int(g_scale); }
 
@@ -4439,6 +4536,21 @@ void Pre(size_t index, const PPCContext& ctx, const uint8_t* base) {
         // The frame rate setting: the library's Swap, which runs after this,
         // waits for the presentation interval the device holds.
         rl_profile::OnFrameThread();
+        // RL_GAMMA_LOG=1: some entries of the gamma ramp the device holds.
+        static const bool gamma_log = std::getenv("RL_GAMMA_LOG") != nullptr;
+        if (gamma_log && (g_swaps % 1500) == 100) {
+            if (const uint8_t* ramp = rl_guest_mem::Resolve(base, ctx.r3.u32 + 15280, 1536)) {
+                std::string text;
+                for (uint32_t block = 0; block < 3; ++block) {
+                    text += fmt::format(" | block {}:", block);
+                    for (uint32_t i : {0u, 1u, 2u, 32u, 64u, 96u, 128u, 160u, 192u, 224u, 254u, 255u}) {
+                        const uint8_t* e = ramp + block * 512 + i * 2;
+                        text += fmt::format(" {}={:04X}", i, uint32_t(e[0]) << 8 | e[1]);
+                    }
+                }
+                REXLOG_WARN("rl_plume: gamma ramp at swap {}:{}", g_swaps, text);
+            }
+        }
         rl_frame_rate::BeforeSwap(
             const_cast<uint8_t*>(rl_guest_mem::Resolve(base, ctx.r3.u32, 13880)));
         SwapLocked(ctx, base);
@@ -4517,6 +4629,9 @@ void Shutdown() {
     g_blit_vs.reset();
     g_blit_ps.reset();
     g_blit_ps_depth_bytes.reset();
+    g_blit_ps_ramp.reset();
+    g_ramp_set.reset();
+    g_ramp_texture.reset();
     g_depth_views.clear();
     g_texture_cache.clear();
     g_texture3d_cache.clear();

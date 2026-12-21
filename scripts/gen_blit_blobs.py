@@ -48,6 +48,8 @@ def emit(name, blob):
 
 blobs = [("kVsDxil", compile_one("vs_6_0", "main_vs", False)), ("kPsDxil", compile_one("ps_6_0", "main_ps", False)),
          ("kPsDepthBytesDxil", compile_one("ps_6_0", "main_ps_depth_bytes", False)),
+         ("kPsRampDxil", compile_one("ps_6_0", "main_ps_ramp", False)),
+         ("kPsRampSpirv", compile_one("ps_6_0", "main_ps_ramp", True)),
          ("kVsSpirv", compile_one("vs_6_0", "main_vs", True)), ("kPsSpirv", compile_one("ps_6_0", "main_ps", True)),
          ("kPsDepthBytesSpirv", compile_one("ps_6_0", "main_ps_depth_bytes", True))]
 with open(OUT, "w", newline="\n", encoding="utf-8") as f:

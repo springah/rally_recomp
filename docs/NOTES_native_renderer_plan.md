@@ -328,6 +328,31 @@ Seen on the way: with the car standing the kept buffers hold about 260 MB (the
 grass buffer is not rewritten then and is kept, in several pieces); it goes back
 to about 11 MB when the car drives off.
 
+**Native against emulated, pixel by pixel** (2026-12-22). With the car left
+standing on the start line both renderers show the same scene, so one capture
+of each can be subtracted. Done for Tropical, Canyon and Alpine. What it found:
+
+- *The native picture was darker in the middle tones* (128 showed where the
+  emulated picture had 140; black and white agreed). The game sets a display
+  gamma ramp (`D3DDevice_SetGammaRamp`; the library keeps it in the device
+  structure at +15280: red, green and blue, 256 entries of 16 bits), which the
+  console applies as the picture leaves for the screen. It is in no picture
+  the game draws, so the native renderer had never applied it. It is in the
+  last copy into the window now (`main_ps_ramp` in `shaders/blit.hlsl`, a
+  256-entry texture; `RL_PLUME_NO_GAMMA=1` leaves it out). After it the mean
+  colour of the two pictures agrees to one level in all three stages.
+- *Distant textures were sharper in the emulated picture* (a rock face in
+  Alpine). Not a fault here: the SDK's emulated renderer forces 4:1
+  anisotropic filtering on every texture with mip levels by default
+  (`anisotropic_override` = 3), and the native renderer does what the game
+  asks. The same is offered as a setting: `[Graphics] anisotropic_filtering`
+  = `app` (the default), `off`, or 2 to 16 (read at start). With 4 the rock
+  agrees.
+
+What still differs after that: edges (the emulated picture is multisampled),
+the timer's digits, and what moves (grass, bushes, the crowd). Mean difference
+7 to 15 of 765 a pixel, nearly all of it at edges.
+
 ## What can be reused from daytona_recomp
 
 - **The GPU plugin** (`src/gpu_plume/plugin.cpp` there): vblank tick, interrupt
