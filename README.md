@@ -3,22 +3,44 @@
 **SEGA Rally Online Arcade** (Xbox 360 / XBLA, 2011) recompiled to run natively
 on Windows, built on the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk),
 the same way as [daytona_recomp](https://github.com/springah/daytona_recomp).
-No game files are included: you bring your own copy.
+The whole game is drawn by a native renderer (D3D12 or Vulkan) instead of GPU
+emulation. No game files are included: you bring your own copy.
 
 ![A race on the Tropical stage in a 21:9 window](docs/race-21x9.jpg)
 
-> **Status: early.** The game builds, starts, and plays: title screen, menus,
-> saving, and races on the Tropical, Canyon, Alpine and Desert stages in
-> Championship, Quick Race, Time Attack and Classic have been driven by a
-> scripted pad and draw correctly, and the attract loop runs through its
-> demos. Not tried yet: a real controller, sound by ear, the Lakeside stage.
-> It draws through its own native renderer (D3D12, or Vulkan)
-> ([the plan](docs/NOTES_native_renderer_plan.md)); the SDK's emulated GPU
-> stays in, behind `--gpu_plugin=xenos`, as the reference to check it against.
-> Nothing is released.
+> **Status: early.** The game builds, starts, and plays: the title screen, the
+> menus, races on the Tropical, Canyon and Alpine stages in Quick Race, Time
+> Attack, and Classic on the Desert stage have been driven by a scripted pad
+> and draw correctly, and the attract loop runs through its demos. Not tried
+> yet: a real controller, sound by ear, a whole Championship, the Lakeside
+> stage. Nothing is released.
 
 > **Built with heavy use of AI coding tools.** A hobby project: expect rough
 > edges. No warranty.
+
+## The native renderer
+
+A plain ReXGlue port draws through the SDK's emulated Xbox 360 GPU. This one
+does not: the game's own Direct3D calls are taken over and drawn directly with
+D3D12 or Vulkan, through [plume](https://github.com/renderbag/plume), and the
+game's shaders are translated once, on your machine, at the first start. The
+picture features below rest on it.
+
+| Feature | Status |
+|---------|--------|
+| Native renderer (D3D12 / Vulkan), no GPU emulation | Done, and the default |
+| Any window size, fullscreen (F11) | Done |
+| Render above 720p (`internal_resolution_scale`, or follow the window) | Done |
+| Ultrawide: a wider picture, not a stretched one (`aspect_ratio`), with the HUD and menus kept in proportion | Done |
+| More than 60 pictures a second in the menus and more than 30 in a race, with the game still running at its proper speed (`refresh_rate = display`) | Done |
+| Anisotropic texture filtering | Done |
+| Settings screen (F4) and `rally.ini` | Done |
+| First start with no developer steps: a set-up window unpacks your own copy | Done |
+| Steam Deck / Linux | Not yet: Windows first |
+
+The SDK's emulated GPU stays in the program, behind `--gpu_plugin=xenos`, as
+the reference the native renderer is checked against
+([how it was built](docs/NOTES_native_renderer_plan.md)).
 
 ## Build
 
@@ -47,6 +69,8 @@ Launchers can do the same without the window:
 
 - [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk): Xbox 360 runtime and recompiler (Xenia-derived)
 - [Xenia](https://github.com/xenia-project): the emulator ReXGlue's runtime is rooted in
+- [plume](https://github.com/renderbag/plume): the render interface the native renderer is written against
+- [XenosRecomp](https://github.com/hedge-dev/XenosRecomp): the shader translator the native renderer builds on
 
 ## Legal
 
