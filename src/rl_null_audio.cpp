@@ -2,11 +2,13 @@
 
 #include "rl_null_audio.h"
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <mutex>
 #include <thread>
 
 #include <rex/audio/sdl/sdl_audio_driver.h>
@@ -122,6 +124,47 @@ void NullAudioSystem::DestroyDriver(rex::audio::AudioDriver* driver) {
   delete null_driver;
 }
 
+// RL_PACING_LOG=1: the SDK's driver, and every five seconds how near the sound came
+// to running dry. The SDK says something only once it has.
+namespace {
+class TimedSdlDriver final : public rex::audio::sdl::SDLAudioDriver {
+ public:
+  using SDLAudioDriver::SDLAudioDriver;
+
+  void SubmitFrame(uint32_t frame_ptr) override {
+    const auto now = std::chrono::steady_clock::now();
+    const double gap = std::chrono::duration<double, std::milli>(now - last_).count();
+    last_ = now;
+    longest_ = std::max(longest_, gap);
+    late_ += gap > 15.0 ? 1 : 0;
+    fewest_ = std::min(fewest_, queued_frame_count());
+    ++frames_;
+    SDLAudioDriver::SubmitFrame(frame_ptr);
+    if (now - reported_ < std::chrono::seconds(5)) return;
+    uint64_t silent;
+    {
+      std::lock_guard<std::mutex> lock(frames_mutex_);
+      silent = silent_frames_;
+    }
+    REXLOG_WARN("rl_timing: sound: {} frames in the last 5 s, the longest wait for one {:.1f} ms ({} over 15 ms), {} queued at "
+                "the fewest; {} frame(s) of silence so far",
+                frames_, longest_, late_, fewest_, silent);
+    reported_ = now;
+    longest_ = 0.0;
+    late_ = 0;
+    fewest_ = 1 << 20;
+    frames_ = 0;
+  }
+
+ private:
+  // One thread submits: the game's sound.
+  std::chrono::steady_clock::time_point last_ = std::chrono::steady_clock::now(), reported_ = last_;
+  double longest_ = 0.0;
+  int late_ = 0, frames_ = 0;
+  int32_t fewest_ = 1 << 20;
+};
+}  // namespace
+
 // ── ResilientAudioSystem ────────────────────────────────────────────────────
 
 std::unique_ptr<rex::audio::AudioSystem> ResilientAudioSystem::Create(
@@ -138,7 +181,8 @@ X_STATUS ResilientAudioSystem::CreateDriver(size_t /*index*/, rex::thread::Semap
                                             rex::audio::AudioDriver** out_driver) {
   if (!out_driver) return X_STATUS_INVALID_PARAMETER;
 
-  auto* sdl = new rex::audio::sdl::SDLAudioDriver(memory_, semaphore);
+  static const bool timed = std::getenv("RL_PACING_LOG") != nullptr;
+  auto* sdl = timed ? new TimedSdlDriver(memory_, semaphore) : new rex::audio::sdl::SDLAudioDriver(memory_, semaphore);
   if (sdl->Initialize()) {
     *out_driver = sdl;
     return X_STATUS_SUCCESS;

@@ -3,24 +3,28 @@
 // today, so that the two ports share them and later features land on the same
 // keys:
 //   [Display]     resolution, fullscreen, monitor, vsync, startup_hint
-//   [Graphics]    internal_resolution_scale, aspect_ratio, anisotropic_filtering
+//   [Graphics]    internal_resolution_scale, aspect_ratio, hud_position,
+//                 anisotropic_filtering, gamma_ramp
 //   [Wheel]       enabled
 //   [Storage]     cache_path, user_data_path, game_path
 //   [Diagnostics] log_level, log_max_files, log_max_file_size_mb
 // A key the port does not act on is not in the template.
 //
-// Each key becomes an SDK setting (rex/cvar.h), which is what the F4 screen
-// shows and edits; "Save to config" there writes each one back into its own
-// [Section], keeping the file's comments. The SDK's own reader takes only the
+// A key becomes an SDK setting (rex/cvar.h) or one of this port's own (InForce,
+// rl_aspect, rl_hud, rl_frame_rate). The settings menu (rl_menu_settings.cpp)
+// shows what is in force and writes the keys the player changed there, each in
+// its place, every other line as it was. The SDK's own reader takes only the
 // lines above the first section, so the two never apply the same line.
 //
 // Ported from daytona_recomp's src/main.cpp.
 
 #include "rl_settings.h"
 #include "rl_aspect.h"
+#include "rl_hud.h"
 #include "rl_plume.h"
 #include "rl_frame_rate.h"
-#include "rl_settings_rows.h"
+
+#include <ports_menu_rexglue/ini_edit.h>
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -34,8 +38,10 @@
 #include <cstdlib>
 #include <fstream>
 #include <map>
+#include <mutex>
 #include <optional>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <system_error>
 #include <thread>
@@ -133,6 +139,20 @@ std::filesystem::path ResolveIniPath(const std::filesystem::path& base_dir, std:
 
 std::filesystem::path g_ini_game_path;
 
+}  // namespace
+
+Picked& InForce() {
+  static Picked picked;
+  return picked;
+}
+
+void PickInternalResolution(int scale) {
+  InForce().scale = std::clamp(scale, 0, 6);
+  rl_plume::SetInternalResolutionScale(InForce().scale);
+}
+
+namespace {
+
 // ------------------------------------------------------------------ the template
 // What a new file holds. The comments are daytona.ini's words where the meaning is the same.
 
@@ -151,11 +171,10 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "\n"
        << "[Display]\n"
        << "# Window size as WxH (host window).\n"
-       << (deck ? "resolution = 1280x800\n" : "resolution = 1280x720\n")
+       << (deck ? "resolution = 1280x800\n" : "resolution = 1920x1080\n")
        << "fullscreen = false\n"
        << "monitor = 0\n"
        << "# true shows the picture without tearing; it does not slow the game.\n"
-       << "# Read when the game starts.\n"
        << "vsync = true\n"
        << "# Pictures per second. game = what the game itself does (60 in the menus,\n"
        << "# 30 in a race), 60 = 60 in a race too, display = as many as the display\n"
@@ -171,20 +190,32 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "[Graphics]\n"
        << "# The game is drawn at 1280x720 times this, then scaled to the window:\n"
        << "# 1 = 1280x720 (as on the console), 2 = 2560x1440, 3 = 3840x2160 (4K),\n"
-       << "# up to 6. Or `window`: the number nearest to the window's own size,\n"
+       << "# up to 6. Or `window`: drawn at the window's own size, pixel for pixel,\n"
        << "# following the window when it is resized or goes fullscreen. The F4\n"
-       << "# settings change it at once.\n"
+       << "# settings change it at once. The picture's shape is aspect_ratio below at\n"
+       << "# every setting.\n"
        << "internal_resolution_scale = 1\n"
-       << "# The shape of the picture: 16:9 (as on the console), 16:10, 21:9, 32:9, 4:3,\n"
-       << "# any width:height from 4:3 to 32:9, or auto (the shape of the window). A\n"
-       << "# wider setting shows MORE of the track to the sides, not a stretched\n"
-       << "# picture. For now the HUD and the menus are stretched sideways with it.\n"
-       << "# The F4 settings change it at once.\n"
+       << "# The shape of the picture: 16:9 (as on the console), auto (the shape of the\n"
+       << "# window: your monitor's when fullscreen), 16:10, 21:9, 32:9, 4:3, or any\n"
+       << "# width:height from 4:3 to 32:9. A wider setting shows MORE of the track to\n"
+       << "# the sides, not a stretched picture; the HUD and the menus keep their\n"
+       << "# proportions and stay in a 16:9 block in the middle. The F4 settings change\n"
+       << "# it at once.\n"
        << "aspect_ratio = 16:9\n"
+       << "# Where the race HUD sits when aspect_ratio is wider than 16:9. centre = all\n"
+       << "# of it in the 16:9 block in the middle. edges = the race times at the left\n"
+       << "# edge of the screen; position, lap, ghost and record times and the rev\n"
+       << "# counter at the right edge; the course bar and the countdown stay in the\n"
+       << "# middle, and so do the menus. Can also be changed in the F4 settings, at once.\n"
+       << "hud_position = centre\n"
        << "# How textures seen at a slant are filtered: app (what the game asks for), off,\n"
        << "# or 2, 4, 8, 16 for every texture. Higher keeps the road and distant ground\n"
        << "# sharper. Read when the game starts.\n"
        << "anisotropic_filtering = app\n"
+       << "# on = the picture as the console sends it to a TV (its display gamma ramp:\n"
+       << "# lighter middle tones, as the emulated renderer shows it); off = as the game\n"
+       << "# draws it.\n"
+       << "gamma_ramp = on\n"
        << "\n"
        << "[Wheel]\n"
        << "# true gives a steering wheel the game finds to player 1. Off for now: this\n"
@@ -232,8 +263,8 @@ std::unordered_map<std::string, std::string> ReadIni(const std::filesystem::path
   return values;
 }
 
-// Settings as a NEW file has them: "Reset all to defaults" in F4 goes back to the
-// SDK default of each setting, and for these the SDK's is not what a new file has.
+// Settings as a NEW file has them: a setting nobody changed is at its default, and
+// for these the SDK's is not what a new file has.
 void SetNewFileDefaults() {
   static constexpr std::pair<const char*, const char*> kDefaults[] = {
       {"fullscreen", "false"},      {"present_safe_area_x", "100"}, {"present_safe_area_y", "100"},
@@ -241,29 +272,38 @@ void SetNewFileDefaults() {
   };
   for (const auto& [name, value] : kDefaults) rex::cvar::SetDefault(name, value);
   const bool deck = OnSteamDeck();
-  rex::cvar::SetDefault("window_width", "1280");
-  rex::cvar::SetDefault("window_height", deck ? "800" : "720");
+  rex::cvar::SetDefault("window_width", deck ? "1280" : "1920");
+  rex::cvar::SetDefault("window_height", deck ? "800" : "1080");
+  // The console's video mode, which the game asks for at its start: 1280x720,
+  // whatever the window is. Left at its own default the SDK takes the WINDOW's
+  // size instead, each side by itself where it is not that side's default: a
+  // 1920x1200 window gave 1280x1200, not wide, and the game went into its 4:3
+  // mode. So 1280 and 720 must not be the defaults here. (A size on the command
+  // line, or as a flat line of rally.ini, still wins.)
+  for (const auto& [name, value] : {std::pair{"video_mode_width", "1280"}, std::pair{"video_mode_height", "720"}}) {
+    rex::cvar::SetDefault(name, "0");
+    if (rex::cvar::GetFlagByName(name) == "0") rex::cvar::SetFlagByName(name, value);
+  }
   // The SDK gives a steering wheel it finds to player 1 (sdl_wheel.cpp, "wheel"
   // on by default), and nothing in this port has been tried with a wheel yet: a
   // wheel owner could get a player 1 that does not drive. Off until one has been
-  // checked; [Wheel] enabled = true in rally.ini, or the F4 screen's "wheel"
-  // row, turns it on.
+  // checked; [Wheel] enabled = true in rally.ini turns it on.
   rex::cvar::SetDefault("wheel", "false");
 }
 
 // The port's own default keys, the same as daytona_recomp's (its
 // SetKeyboardDefaults) so the two ports feel the same on a keyboard. The SDK's
 // keyboard-as-a-controller layout is a generic one: its accelerator and brake
-// are the mouse buttons, and nothing in it says "racing game". The F4 settings
-// still rebind every one of them, "Reset all to defaults" comes back to these,
-// and a key saved in rally.ini keeps its saved value (these are set before the
-// file is read).
+// are the mouse buttons, and nothing in it says "racing game". The settings menu
+// (rl_menu_keys.cpp) rebinds them, "Default keys" there comes back to these, and
+// a key saved in rally.ini keeps its saved value (these are set before the file
+// is read).
 //
-// The pad's controls that are known: the left stick steers, RT accelerates, LT
-// brakes, A confirms in the menus, B goes back, Start starts and pauses. What
-// the game does with X, Y, the shoulders, the D-pad and Back is not written down
-// here; those keep Daytona's keys (in Daytona X / A / Y / B are gears 1 to 4, the
-// shoulders shift down and up, the D-pad picks the camera).
+// The pad (the game's own controls page, layout 1): the left stick or the D-pad
+// steers, RT accelerates, LT brakes, A confirms and also accelerates, B goes back
+// and is the handbrake, X brakes / reverses, Y looks back, the shoulders shift
+// down and up, D-pad up toggles the driver names, Back changes the camera, Start
+// starts and pauses. The keys on the buttons are Daytona's.
 //
 //   steer            Left / Right, or A / D
 //   accelerate       Up, or W        (also "up" in the menus)
@@ -363,29 +403,44 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
     rl_plume::SetVsync(*v);
     g_ini_vsync = *v;
   }
-  SetTextSizeFromIni(ini_value("display.settings_text_size"));   // also reads its test switch
+  if (const std::string* text = ini_value("display.settings_text_size")) {
+    const std::string word = Lower(Trim(*text));   // anything else is normal, as in daytona_recomp
+    InForce().text_size = word == "large" || word == "larger" ? word : "normal";
+  }
   if (const std::string* text = ini_value("display.refresh_rate")) {
     if (!rl_frame_rate::Set(*text))
       NoteBadIniValue("display.refresh_rate", *text, "game, 60, display or a number from 61 to 480");
   }
 
   // [Graphics]
-  if (const std::string* text = ini_value("graphics.internal_resolution_scale");
-      !SetInternalResolutionFromIni(text)) {
-    NoteBadIniValue("graphics.internal_resolution_scale", *text, "a whole number from 1 to 6, or window");
+  if (const std::string* text = ini_value("graphics.internal_resolution_scale")) {
+    const auto number = ParseInt(*text);
+    if (Lower(Trim(*text)) == "window") PickInternalResolution(0);
+    else if (number && *number >= 1) PickInternalResolution(*number);
+    else NoteBadIniValue("graphics.internal_resolution_scale", *text, "a whole number from 1 to 6, or window");
   }
   // Also reads RL_ASPECT, the test switch, when the file has no key.
   if (const std::string* text = ini_value("graphics.aspect_ratio"); !rl_aspect::SetFromIni(text)) {
     NoteBadIniValue("graphics.aspect_ratio", *text, "W:H, a number or auto, from 4:3 to 32:9");
   }
+  if (const std::string* text = ini_value("graphics.hud_position"); !rl_hud::SetFromIni(text)) {
+    NoteBadIniValue("graphics.hud_position", *text, "centre or edges");
+  }
 
   if (const std::string* text = ini_value("graphics.anisotropic_filtering")) {
     const std::string word = Lower(Trim(*text));
     const auto number = ParseInt(word);
+    bool known = true;
     if (word == "app") rl_plume::SetAnisotropicFiltering(-1);
     else if (word == "off" || (number && *number <= 1)) rl_plume::SetAnisotropicFiltering(0);
     else if (number && *number <= 16) rl_plume::SetAnisotropicFiltering(*number);
-    else NoteBadIniValue("graphics.anisotropic_filtering", *text, "app, off, 2, 4, 8 or 16");
+    else known = false;
+    if (!known) NoteBadIniValue("graphics.anisotropic_filtering", *text, "app, off, 2, 4, 8 or 16");
+    else InForce().anisotropic = !number ? word : *number <= 1 ? "off" : std::to_string(*number);
+  }
+  if (auto v = ini_bool("graphics.gamma_ramp")) {
+    InForce().gamma_ramp = *v;
+    rl_plume::SetGammaRamp(*v);
   }
 
   // [Wheel]
@@ -412,8 +467,13 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
 
 // ------------------------------------------------------------------ writing
 
-bool ReplaceTextFile(const std::filesystem::path& path, const std::vector<std::string>& lines, bool crlf,
-                     std::string* why) {
+constexpr const char* kFlatMarker = "# Changed in the in-game settings overlay (read at startup)";
+
+}  // namespace
+
+const char* FlatMarker() { return kFlatMarker; }
+
+bool ReplaceTextFile(const std::filesystem::path& path, const std::string& text, std::string* why) {
   const auto fail = [why](std::string text) {
     if (why != nullptr) *why = std::move(text);
     return false;
@@ -432,7 +492,7 @@ bool ReplaceTextFile(const std::filesystem::path& path, const std::vector<std::s
   {
     std::ofstream out(tmp, std::ios::binary | std::ios::trunc);
     if (!out) return fail("its folder cannot be written");
-    for (const std::string& line : lines) out << line << (crlf ? "\r\n" : "\n");
+    out << text;
     out.flush();
     if (!out) {
       out.close();
@@ -453,21 +513,28 @@ bool ReplaceTextFile(const std::filesystem::path& path, const std::vector<std::s
   {
     std::ofstream out(target, std::ios::binary | std::ios::trunc);
     if (out) {
-      for (const std::string& line : lines) out << line << (crlf ? "\r\n" : "\n");
+      out << text;
       out.flush();
     }
-    if (!out) {
+    if (!out) {   // the file may be cut short now: the complete one stays beside it
       out.close();
-      std::filesystem::remove(tmp, ec);
-      return fail("the new file could not take its place (" + reason + ") and the file could not be rewritten in place");
+      return fail("the new file could not take its place (" + reason + ") nor be written into it; all of it is in " +
+                  rex::path_to_utf8(tmp.filename()));
     }
   }
   std::filesystem::remove(tmp, ec);
   return true;
 }
 
-void ReadLines(const std::filesystem::path& path, std::vector<std::string>& lines, bool& crlf) {
-  std::ifstream in(path, std::ios::binary);
+namespace {
+
+// False when the file is there and could not be read to its end: what is missing
+// must not be written away.
+bool ReadLines(const std::filesystem::path& path, std::vector<std::string>& lines, bool& crlf) {
+  std::string text;
+  bool exists = false;
+  if (!pmenu::rexglue::ReadWholeFile(path, text, exists) && exists) return false;
+  std::istringstream in(text);
   std::string line;
   while (std::getline(in, line)) {
     if (!line.empty() && line.back() == '\r') {
@@ -476,6 +543,7 @@ void ReadLines(const std::filesystem::path& path, std::vector<std::string>& line
     }
     lines.push_back(std::move(line));
   }
+  return true;
 }
 
 // [section] key -> cvar: the same rows as daytona_recomp's table for the keys this port
@@ -492,7 +560,6 @@ constexpr IniBinding kIniBindings[] = {
     {"display", "startup_hint", "show_startup_hints", nullptr},
     {"display", "monitor", "monitor", nullptr},
     {"display", "vsync", "vsync", nullptr},
-    {"display", "refresh_rate", "refresh_rate", nullptr},
     {"wheel", "enabled", "wheel", nullptr},
     {"diagnostics", "log_level", "log_level", nullptr},
     {"diagnostics", "log_max_files", "log_max_files", nullptr},
@@ -512,8 +579,6 @@ std::optional<std::string> IniValueFromCvars(const IniBinding& b) {
   return value;
 }
 
-constexpr const char* kFlatMarker = "# Changed in the in-game settings overlay (read at startup)";
-
 // Every setting's value when the game started: a Save keeps a setting that has no
 // [Section] key only when it changed since.
 std::map<std::string, std::string> g_cvar_baseline;
@@ -525,7 +590,7 @@ bool g_cvar_baseline_taken = false;
 
 void ConfigurePaths(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
   paths.cache_root = base_dir / "cache";   // before the ini: a key saved there wins
-  paths.config_path = base_dir / "rally.ini";   // the SDK's default is the same; stated so the F4 screen and Save agree
+  paths.config_path = base_dir / "rally.ini";   // the SDK's default is the same; stated so the menu and Save agree
   SetNewFileDefaults();   // before LoadIni: a key saved in the file wins over these
   SetKeyboardDefaults();  // likewise, and before the SDK reads the file's flat keys
   LoadIni(base_dir, paths);
@@ -547,10 +612,63 @@ void LogWarnings() {
   for (const std::string& note : g_ini_warnings) REXLOG_WARN("rally.ini: {}", note);
 }
 
+int WarningCount() { return int(g_ini_warnings.size()); }
+
+namespace {
+
+// The logs folder's rally_<digits>.log files by their number; anything else put
+// there is not looked at.
+std::vector<std::filesystem::path> LogsNewestFirst() {
+  constexpr std::string_view kPrefix = "rally_";
+  std::error_code ec;
+  std::vector<std::pair<int32_t, std::filesystem::path>> logs;
+  for (const auto& entry : std::filesystem::directory_iterator(rex::filesystem::GetExecutableFolder() / "logs", ec)) {
+    if (!entry.is_regular_file(ec) || entry.path().extension() != ".log") continue;
+    const std::string stem = rex::path_to_utf8(entry.path().stem());
+    if (!stem.starts_with(kPrefix)) continue;
+    const std::string_view digits = std::string_view(stem).substr(kPrefix.size());
+    if (digits.empty() || digits.find_first_not_of("0123456789") != std::string_view::npos) continue;
+    if (const auto number = ParseInt(digits)) logs.emplace_back(*number, entry.path());
+  }
+  std::sort(logs.begin(), logs.end(), [](const auto& a, const auto& b) { return a.first > b.first; });
+  std::vector<std::filesystem::path> paths;
+  for (auto& [number, path] : logs) paths.push_back(std::move(path));
+  return paths;
+}
+
+}  // namespace
+
+std::filesystem::path ThisRunsLog() {
+  if (const std::string named = rex::cvar::GetFlagByName("log_file"); !named.empty()) {
+    std::error_code ec;
+    return std::filesystem::absolute(rex::to_path(named), ec);
+  }
+  const std::vector<std::filesystem::path> logs = LogsNewestFirst();
+  return logs.empty() ? std::filesystem::path() : logs.front();
+}
+
+// Every run writes a new logs/rally_NNN.log and nothing removed one.
+// (daytona_recomp's PruneOldLogs.)
+void RemoveOldLogs() {
+  int keep = 20;
+  if (const char* v = std::getenv("RL_KEEP_LOGS"); v != nullptr && *v != '\0') keep = std::atoi(v);
+  if (keep < 1 || !rex::cvar::GetFlagByName("log_file").empty()) return;
+  const std::vector<std::filesystem::path> logs = LogsNewestFirst();
+  std::error_code ec;
+  int removed = 0;
+  for (size_t i = static_cast<size_t>(keep); i < logs.size(); ++i) {
+    if (std::filesystem::remove(logs[i], ec) && !ec) ++removed;
+  }
+  if (removed > 0) {
+    REXLOG_WARN("logs: removed {} old log file(s); the newest {} are kept (RL_KEEP_LOGS=0 keeps them all)", removed,
+                keep);
+  }
+}
+
 void OnPostSetup() {
   // Under --gpu_plugin=plume the emulated renderer's "vsync" cvar may not exist (Linux
-  // builds load it as a plugin only); make one so the F4 VSync row has something to edit and
-  // Save writes it to [Display] vsync.
+  // builds load it as a plugin only); make one, so that there is a setting of that name in every
+  // build.
   if (rex::cvar::GetFlagInfo("vsync") == nullptr) {
     g_native_vsync = g_ini_vsync;
     rex::cvar::FlagEntry entry;
@@ -569,21 +687,6 @@ void OnPostSetup() {
     entry.default_value = "true";
     rex::cvar::RegisterFlag(std::move(entry));
   }
-  // The frame rate: a setting of this port, shown on the F4 screen and kept in
-  // [Display] refresh_rate. It takes effect at the next picture.
-  if (rex::cvar::GetFlagInfo("refresh_rate") == nullptr) {
-    rex::cvar::FlagEntry entry;
-    entry.name = "refresh_rate";
-    entry.type = rex::cvar::FlagType::String;
-    entry.category = "GPU";
-    entry.description = "Pictures per second: game (60 in the menus, 30 in a race), 60, display, or a "
-                        "number from 61 to 480. The race keeps its speed.";
-    entry.setter = [](std::string_view text) { return rl_frame_rate::Set(text); };
-    entry.getter = [] { return rl_frame_rate::Setting(); };
-    entry.lifecycle = rex::cvar::Lifecycle::kHotReload;
-    entry.default_value = "game";
-    rex::cvar::RegisterFlag(std::move(entry));
-  }
   g_cvar_baseline.clear();
   for (const std::string& name : rex::cvar::ListFlags()) g_cvar_baseline[name] = rex::cvar::GetFlagByName(name);
   g_cvar_baseline_taken = true;
@@ -591,47 +694,28 @@ void OnPostSetup() {
 
 bool SaveKey(const std::filesystem::path& ini_path, const std::string& section, const std::string& key,
              const std::string& value) {
-  std::vector<std::string> lines;
-  bool crlf = false;
-  if (!std::filesystem::exists(ini_path)) return false;
-  ReadLines(ini_path, lines, crlf);
-  const std::string wanted_section = Lower(section);
-  const std::string wanted_key = Lower(key);
-  const std::string wanted = value.empty() ? key + " =" : key + " = " + value;
-  std::ptrdiff_t key_line = -1, last_used = -1;
-  bool in_section = false;
-  for (size_t i = 0; i < lines.size(); ++i) {
-    const std::string text = Trim(lines[i]);
-    if (text.size() >= 2 && text.front() == '[' && text.back() == ']') {
-      in_section = last_used < 0 && Lower(Trim(std::string_view(text).substr(1, text.size() - 2))) == wanted_section;
-      if (in_section) last_used = std::ptrdiff_t(i);
-      continue;
-    }
-    if (!in_section || text.empty()) continue;
-    last_used = std::ptrdiff_t(i);
-    if (text.front() == '#' || text.front() == ';') continue;
-    const size_t eq = text.find('=');
-    if (eq != std::string::npos && Lower(Trim(std::string_view(text).substr(0, eq))) == wanted_key)
-      key_line = std::ptrdiff_t(i);
-  }
-  if (key_line >= 0) lines[size_t(key_line)] = wanted;
-  else if (last_used >= 0) lines.insert(lines.begin() + last_used + 1, wanted);
-  else {
-    if (!lines.empty() && !lines.back().empty()) lines.emplace_back();
-    lines.push_back("[" + section + "]");
-    lines.push_back(wanted);
-  }
-  return ReplaceTextFile(ini_path, lines, crlf, nullptr);
+  std::lock_guard<std::mutex> lock(pmenu::rexglue::IniFileMutex());
+  std::string text;
+  bool exists = false;
+  if (!pmenu::rexglue::ReadWholeFile(ini_path, text, exists)) return false;
+  pmenu::rexglue::IniSet(text, section, key, value, kFlatMarker);
+  return ReplaceTextFile(ini_path, text, nullptr);
 }
 
-// The F4 "Save to config": each bound
+// "Save to config" of the SDK's settings screen, which only the emulated renderer shows
+// (the settings menu writes single keys, see rl_menu_settings.h): each bound
 // setting goes back into its own [Section] key (comments and the rest kept), any other
 // changed cvar (a rebound key) as a flat line above the first section, which the SDK's own
 // LoadConfig reads at start-up.
 bool Save(const std::filesystem::path& path, std::string* why) {
+  std::lock_guard<std::mutex> lock(pmenu::rexglue::IniFileMutex());
   std::vector<std::string> lines;
   bool crlf = false;
-  ReadLines(path, lines, crlf);
+  if (!ReadLines(path, lines, crlf)) {
+    REXLOG_ERROR("rally.ini: settings NOT saved to {}: the file cannot be read", rex::path_to_utf8(path));
+    if (why != nullptr) *why = "the file cannot be read";
+    return false;
+  }
 
   std::map<std::string, std::string> wanted;   // "section.key" -> text; erased as the file is walked
   std::set<std::string> bound_cvars;
@@ -688,6 +772,7 @@ bool Save(const std::filesystem::path& path, std::string* why) {
   // Other changed settings, flat. Start-up switches and commands are never kept.
   const auto never_kept = [](const std::string& name, const rex::cvar::FlagEntry& info) {
     if (info.category == "Rally" || info.type == rex::cvar::FlagType::Command) return true;
+    if (name.starts_with("video_mode_") && rex::cvar::GetFlagByName(name) == "0") return true;   // "Reset all to defaults"
     return name == "plume_vblank_hz";   // the frame-rate mode sets it for itself (when Rally has one)
   };
   std::vector<std::string> flat;
@@ -763,8 +848,9 @@ bool Save(const std::filesystem::path& path, std::string* why) {
     out.push_back(key + " = " + value);
   }
 
-  std::string reason;
-  if (!ReplaceTextFile(path, out, crlf, &reason)) {
+  std::string reason, text;
+  for (const std::string& line : out) text += line + (crlf ? "\r\n" : "\n");
+  if (!ReplaceTextFile(path, text, &reason)) {
     REXLOG_ERROR("rally.ini: settings NOT saved to {}: {}", rex::path_to_utf8(path), reason);
     if (why != nullptr) *why = std::move(reason);
     return false;

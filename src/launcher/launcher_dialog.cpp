@@ -56,8 +56,8 @@ bool RawDown(ImGuiKey key) { return ImGui::GetIO().KeysData[key - ImGuiKey_Named
 
 LauncherDialog::LauncherDialog(rex::ui::ImGuiDrawer* drawer, Env env) : ImGuiDialog(drawer), env_(std::move(env)) {
   instance_ = this;
-  // The window was asked for (--rally_setup) with a game already in place: the Setup page then has a Play button for
-  // it.
+  // The window was asked for (--rally_setup, --update) with a game already in place: the Setup and Updates pages then
+  // have a Play button for it.
   play_existing_ = env_.reason == Reason::kAsked && GameInPlace(env_.current_root);
   if (!env_.auto_source.empty()) {
     return;  // the scripted route builds its own list in OnDraw
@@ -99,6 +99,11 @@ void LauncherDialog::OnDraw(ImGuiIO& io) {
     std::error_code ec;
     const bool covers_gamedata = std::filesystem::equivalent(env_.auto_source, env_.base_dir / "gamedata", ec) && !ec;
     StartInstall({env_.auto_source}, covers_gamedata, env_.auto_no_copy);
+  }
+  if (env_.open_update && !update_opened_ && env_.auto_source.empty()) {
+    update_opened_ = true;
+    GoTo(Page::kUpdate);
+    StartUpdateCheck();
   }
   PollPicker();
   PollWorker();
@@ -163,6 +168,9 @@ void LauncherDialog::OnDraw(ImGuiIO& io) {
         break;
       case Page::kDone:
         DrawDone();
+        break;
+      case Page::kUpdate:
+        DrawUpdate();
         break;
     }
   }
@@ -411,6 +419,13 @@ void LauncherDialog::DrawSetup() {
     }
     ImGui::SameLine();
   }
+  if (ImGui::Button("Check for updates")) {
+    AfterRelease([this] {
+      GoTo(Page::kUpdate);
+      StartUpdateCheck();
+    });
+  }
+  ImGui::SameLine();
   if (ImGui::Button("Quit")) {
     if (env_.on_quit) {
       env_.on_quit();

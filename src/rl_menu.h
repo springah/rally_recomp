@@ -1,0 +1,53 @@
+// SEGA Rally Online Arcade -- the in-game settings menu (F4, Start+Back, L3+R3):
+// what of it is this game's own. In use when the native renderer draws; under the
+// emulated one (--gpu_plugin=xenos) the SDK shows its own settings dialog.
+//
+// The menu itself is the ports_menu library, and everything any game on this SDK
+// needs around it is that library's second part, ports_menu_rexglue: its life on
+// the overlay (OverlayMenu, whose header says who calls what when), the input, the
+// store over the settings in force and the ini file, the pages for the keys, the
+// achievements and the updates, the window's size. Here are the settings, the
+// pages they are on, and the words.
+//
+//   rl_menu_settings.*   every setting: label, values, ini key, how it applies
+//   rl_menu_keys.*       the rows of the Keyboard keys page
+//   rl_menu.cpp          the pages, and what the Updates page asks and says
+//
+// The race and the sound go on behind the open menu; the game gets no input
+// (rl_pause.h, FilterPad).
+//
+// Test switch: RL_MENU_SCRIPT (ports_menu_rexglue/input_reader.h; BUILDING.md).
+#pragma once
+
+#include "rl_menu_settings.h"
+
+#include <ports_menu_rexglue/overlay_menu.h>
+
+#include <filesystem>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace rl_menu {
+
+using GameMenu = pmenu::rexglue::OverlayMenu;
+// True while the game must not see any input because of the menu. Any thread.
+using pmenu::rexglue::InputClaimed;
+
+struct Host {
+  pmenu::rexglue::OverlayHost overlay;
+  SettingsHost settings;
+  std::function<rex::system::AchievementManager*()> achievements;   // null while no game runs
+  // Ends the game and opens the set-up window's Updates page, which downloads and
+  // installs (Windows only); false when the program could not be started again, and
+  // the game goes on.
+  std::function<bool()> quit_and_update;
+  std::filesystem::path logs_dir;   // empty: not known
+  std::string log_name;             // this run's log
+};
+
+// On the UI thread, once the overlay's drawer and the window exist and every
+// setting has its value.
+std::unique_ptr<GameMenu> MakeGameMenu(Host host);
+
+}  // namespace rl_menu

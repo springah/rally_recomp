@@ -47,9 +47,9 @@ and says so.
   example while the frame thread holds the lock they share. In a steady
   stretch of a race that is 0 to 3 ticks in 313 (5 seconds); a hitch costs
   more. So a slow frame slows the race a little instead of being caught up,
-  as on the console. The fix is commit `56ae554` on the SDK fork's
-  branch `fix/win-repeating-timer`, which this repository pins. It is not on
-  the fork's `unified/main`, and daytona_recomp has not been run with it.
+  as on the console. The fix is commit `a42ceee` on the SDK fork's
+  `unified/main` (first made as `56ae554` on branch `fix/win-repeating-timer`),
+  which this repository pins. daytona_recomp has not been run with it.
   `RL_PACING_LOG=1` prints the timer's rate, the sleeps, the steps and each
   tick counter's ticks made and thrown away.
 
@@ -187,26 +187,22 @@ Built so far, each taken from daytona_recomp:
 - **The overlay pass** (`rl_plume.cpp`, "the overlay"): the SDK's ImGui
   drawer draws through the renderer onto the window's image after the game's
   picture. The app owns the drawer (`src/main.cpp`), since the GPU plugin
-  declines presentation. F4 opens the SDK's settings screen, with the pads
-  taken from the game while it is open, in Daytona's font (Roboto, sized for
-  the window). Overlay textures are never uploaded while the pass records
-  (Daytona's rule, from a Steam Deck fault).
+  declines presentation. The settings menu (below) is on it, in Daytona's font
+  (Roboto, sized for the window). Overlay textures are never uploaded while the
+  pass records (Daytona's rule, from a Steam Deck fault).
 - **rally.ini** (`src/rl_settings.cpp`): Daytona's sections and keys for what
   this port has: `[Display]` resolution, fullscreen, monitor, vsync,
   startup_hint; `[Storage]` cache_path, user_data_path, game_path;
   `[Diagnostics]` log_level, log_max_files, log_max_file_size_mb. Written at
-  the first run; "Save to config" in the settings screen writes each setting
-  back into its section and keeps the comments.
+  the first run; the settings menu writes the keys the player changed, each in
+  its place, and leaves every other line as it is.
 - **vsync** as Daytona has it: no tearing and no wait for the display
-  (D3D12 present wait; Vulkan mailbox).
-
-Still to come, in Daytona's order: the settings rows and labels of its own
-(most name game hooks Rally does not have), the achievements list and
-notice, the start-up hint, aspect ratio, the updater and the set-up window.
+  (D3D12 present wait; Vulkan mailbox). It can change while the game runs: a
+  flag of each present on D3D12, a new swap chain on Vulkan.
 
 **Internal resolution: built** (2026-12-22). `[Graphics]
 internal_resolution_scale` in `rally.ini`, Daytona's key: 1 to 6 times the
-game's 1280x720, or `window`; a row on the F4 screen; it takes effect at the
+game's 1280x720, or `window`; a row in the settings menu; it takes effect at the
 next frame. How: every picture the game draws into (its render targets, the
 pictures it resolves them to, the 8888 views of depth) is made that many times
 the game's size each way, and what goes into one (viewports, scissors, clear
@@ -220,9 +216,11 @@ go between two frames and the next frame makes them again. Checked: title,
 menus and a race at 2 and 3 on D3D12 and at 2 on Vulkan, a change from 1 to 3
 in the middle of a race, and the row with its save. Edges that are jagged at 1
 are clean at 2 and 3, which stands in for the multisampling the renderer does
-not do. Different from Daytona: `window` picks the whole number nearest to the
-window's height over 720 lines (2 for a 1080-line window, 1 for a Steam
-Deck's 800), not the window's exact size. Not judged: the cost on a slower
+not do. `window` is the window's own size, as in Daytona (it was the nearest
+whole number at first): `WantedFrame` takes the largest picture of the shape
+that fits the window once its size has stood still for four frames, a game y
+becomes `HostY(y) = y * g_wide_h / 720` rounded like `HostX`, and the last copy
+goes into the window one pixel to one. Not judged: the cost on a slower
 graphics card, the shadow map and the blur chain being larger too (they are
 scaled with everything else), point sprites.
 
@@ -270,22 +268,31 @@ arrows are 3D and were right already. `RL_ASPECT_HUD=0` turns stage two off.
 Known: at 4:3 the menus' 3D preview card keeps its size while the 2D around it
 shrinks to the block, so it covers the menu's subtitle line (a camera that keeps
 the game's width of view below 16:9 would fix it); a piece that slides in from
-past the edge shows in the side strips before it reaches the 16:9 block. Not
-built: a "HUD at the edges" option (Daytona's `hud_position`); it would mean
-moving the corners right of the centre right and those left of it left instead
-of squeezing them, per piece rather than per vertex (the game draws each HUD
-element as its own draw in the race, so a per-draw rule on its centre would
-do).
+past the edge shows in the side strips before it reaches the 16:9 block.
 
-**The settings screen, tidied as Daytona's** (`src/rl_settings_rows.cpp`,
-2026-12-22): the same settings hidden or moved under "Show advanced settings",
-the same labels, and the rows of the port's own in the Display section: Window
-size, Settings text size (`[Display] settings_text_size`: normal, large,
-larger; at once) and Frame rate. "Reset all to defaults" puts those back too.
-Left out until Rally has the feature (internal resolution and aspect ratio
-have since been added): HUD position, the wheel and stick rows, and the rule that grows the text when
-the window is shown smaller than it is (Steam Deck). Checked on screen through
-the test switches; the F4 key and a pad have still not been pressed for real.
+**The race HUD at the edges: built** (`src/rl_hud.cpp`, 2026-12-22). `[Graphics]
+hud_position` = `centre` (default) or `edges`, Daytona's key. The game makes each
+element of its HUD in a function of its own (called from `sub_82697160`), and
+every quad of its 2D goes through `sub_820F8720`: while one of the functions of
+the side elements runs, a quad that lies wholly in the left or right third of the
+screen is marked by moving it 16 screens out, and `Squeeze2DVertices` takes the
+mark off and moves the piece to that edge. So the rule goes by what an element
+is, not by where a draw happens to be: driver names and menus are never moved.
+The HUD of races of two or more players is made by other functions and stays in
+the middle.
+
+**The settings menu** (`src/rl_menu*.cpp`, 2026-12-23): the `ports_menu` library
+Daytona uses, with this game's settings, pages and words; it took the place of
+the SDK's dialog, which only the emulated renderer still shows
+(`src/rl_settings_rows.cpp`). The renderer has four things for it: a hook outside
+the overlay's pass, where a texture may be made (`SetOverlayPrepare`), a way for
+the window's thread to change the overlay between two pictures without waiting
+(`TryBetweenDraws`), the window's size in pixels (`WindowPixels`), and V-Sync on
+the running game. The game is not paused; `FilterPad` (`src/rl_pause.cpp`) hands
+it a pad at rest while the menu has the input. The window's size changes at
+once; the SDK's `window_width` and `window_height` are left as they were, since
+the console's video mode is worked out from them. No wheel or stick rows: this
+port has not been tried with a wheel, and has no stick settings.
 
 **Frame rate: built** (`src/rl_frame_rate.cpp`, 2026-12-22). `[Display]
 refresh_rate` in `rally.ini`, Daytona's key: `game` (the default: 60 in the

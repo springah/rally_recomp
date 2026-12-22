@@ -6,7 +6,12 @@ stages the zip and refuses anything that must not ship, and
 `scripts/gen_third_party_notices.sh` writes `THIRD-PARTY-NOTICES.txt`. Nothing
 here uploads, tags or publishes; those are separate steps, by hand.
 
-Windows only for now. There is no Linux / AppImage kit and no updater.
+Windows only for now. There is no Linux / AppImage kit.
+
+`rally.exe --update` and the set-up window's "Check for updates" install from
+these releases (`src/update`, `src/rl_updates.cpp`), so the names matter: a tag
+`vX.Y.Z`, with the zip and its `.sha256` attached exactly as the staging script
+names them. A pre-release is not offered to players.
 
 ## What a release zip holds
 
@@ -94,11 +99,17 @@ A newer DXC release works the same way; run the game with its DLLs first.
      reaches the title.
    - On a fresh save folder the game asks about brightness after Start: answer
      it, reach a race, drive, and listen.
-   - F4 opens and closes the settings; "Save to config" writes `rally.ini`.
+   - F4, and Start+Back on a pad, open and close the settings menu; a change made
+     there is in `rally.ini` once it has closed. The race goes on behind it.
      F11 switches fullscreen. A pad and the keyboard both drive.
+   - Bring the "not tried yet" lists in `README.md` and `docs/RUN.release.txt` up
+     to date with what these checks were.
    - Quit and start again: it goes straight into the game, no shader notice.
-   - Rename `dxcompiler.dll` and `dxil.dll` aside and delete `cache\`: a message
-     box names the two files and the game ends. Put them back.
+   - Move `dxcompiler.dll` and `dxil.dll` to another folder and delete `cache\`:
+     a message box names the two files and the game ends. Put them back. (Do not
+     rename them to `.old` on the spot: the program takes that for an update
+     that was cut off and puts them back at its start, so the check would show
+     nothing.)
    - Read `RUN.txt` and `THIRD-PARTY-NOTICES.txt` in the zip once more (the
      DXC licence texts are at the end of the notices).
    - Compare the zip's file list with the previous release's, if there is one,

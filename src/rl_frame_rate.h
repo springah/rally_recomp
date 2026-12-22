@@ -34,6 +34,10 @@ void ReadDisplayRate(void* native_window);
 // That rate, rounded; 0 when it is not known.
 int DisplayRate();
 
+// How many displays there are, for the settings menu's Monitor row; 0 when it is
+// not known.
+int MonitorCount();
+
 // Pictures per second asked for; 0 = the game's own.
 int Rate();
 

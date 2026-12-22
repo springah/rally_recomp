@@ -56,6 +56,8 @@
 
 #include "rally_init.h"
 
+#include <ports_menu_rexglue/overlay_menu.h>   // InputClaimed
+
 #include <rex/audio/audio_system.h>
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -403,15 +405,26 @@ uint32_t ReleaseRule::Held(const PadReading& r) {
 }
 
 void ReleaseRule::Arm() { armed_ = true; }
+void ReleaseRule::AfterMenu() { after_menu_ = true; }
 
 uint32_t ReleaseRule::Filter(PadReading& r, uint32_t user) {
     const uint32_t held = Held(r);
-    if (armed_) {
+    if (after_menu_) {
+        after_menu_ = armed_ = false;
+        kept_ = held & 0xFFFFu;
+        if (held != 0) {
+            REXLOG_WARN("input: the settings menu has closed; user {} holds {:05X}, of which {:05X} is kept from the game "
+                        "until let go",
+                        user, held, kept_);
+        }
+    } else if (armed_) {
         armed_ = false;
         kept_ = held & ~seen_;
-        REXLOG_WARN("rl_pause: release rule, user {}: held at the resume {:05X}, of which the game saw held before the "
-                    "pause {:05X}; kept from the game until let go: {:05X}",
-                    user, held, held & seen_, kept_);
+        if (held != 0) {
+            REXLOG_WARN("rl_pause: release rule, user {}: held at the resume {:05X}, of which the game saw held before "
+                        "the pause {:05X}; kept from the game until let go: {:05X}",
+                        user, held, held & seen_, kept_);
+        }
     } else if (kept_ != 0 && (kept_ & ~held) != 0) {
         REXLOG_WARN("rl_pause: release rule, user {}: {:05X} let go, it reaches the game again; still kept: {:05X}",
                     user, kept_ & ~held, kept_ & held);
@@ -428,14 +441,57 @@ uint32_t ReleaseRule::Filter(PadReading& r, uint32_t user) {
     return kept_;
 }
 
+// RL_INPUT_LOG=1: one line whenever what the game is handed of a pad changes
+// (what is held: buttons, triggers, sticks as one number, ReleaseRule's bits).
+static void LogHanded(const uint8_t* pad, uint32_t user) {
+    static const bool on = std::getenv("RL_INPUT_LOG") != nullptr;
+    if (!on || user >= 4) return;
+    const auto stick = [pad](int at) { return int16_t(uint16_t((pad[at] << 8) | pad[at + 1])); };
+    PadReading r;
+    r.buttons = uint16_t((pad[0] << 8) | pad[1]);
+    r.left_trigger = pad[2];
+    r.right_trigger = pad[3];
+    r.lx = stick(4);
+    r.ly = stick(6);
+    r.rx = stick(8);
+    r.ry = stick(10);
+    static std::atomic<uint32_t> last[4];
+    const uint32_t held = ReleaseRule::Held(r);
+    if (last[user].exchange(held) != held) {
+        REXLOG_WARN("input: the game is handed, user {}: {:05X} (LX {}, LY {})", user, held, r.lx, r.ly);
+    }
+}
+
+static void FilterPadAt(uint8_t* pad, uint32_t user);
+
 void FilterPad(uint8_t* base, uint32_t user, uint32_t state_ea) {
     if (state_ea == 0) return;
     // X_INPUT_STATE (big-endian): packet u32 @0, buttons u16 @4, triggers @6 @7, sticks s16 @8..15.
     uint8_t* pad = base + state_ea + 4;
+    FilterPadAt(pad, user);
+    LogHanded(pad, user);
+}
+
+static void FilterPadAt(uint8_t* pad, uint32_t user) {
     if (g_paused.load()) {
         g_pad_reads.fetch_add(1);
         std::memset(pad, 0, 12);
         return;
+    }
+    // The settings menu has the input. The SDK gives the game nothing from its
+    // devices then; what a test script added after it stops here. This goes on
+    // after the close until nothing but triggers is held, for a second at the
+    // most. Then a button still held stays the menu's until it is let go (the SDK
+    // does the same for real pads); triggers and sticks are the game's.
+    static std::atomic<bool> menu_had_it{false};
+    if (pmenu::rexglue::InputClaimed()) {
+        menu_had_it.store(true);
+        std::memset(pad, 0, 12);
+        return;
+    }
+    if (menu_had_it.exchange(false)) {
+        std::lock_guard<std::mutex> lock(g_release_mutex);
+        for (ReleaseRule& r : g_release) r.AfterMenu();
     }
     const auto load16 = [](const uint8_t* p) { return uint16_t((p[0] << 8) | p[1]); };
     const auto store16 = [](uint8_t* p, uint16_t v) {
@@ -469,6 +525,10 @@ bool DropKeystrokes() {
     const uint64_t calls = g_keystroke_calls.fetch_add(1);
     if (calls == 0) REXLOG_WARN("rl_pause: the game asked for a keystroke (XInputGetKeystroke) for the first time");
     if (g_paused.load()) return true;
+    if (pmenu::rexglue::InputClaimed()) {   // the settings menu has the input
+        g_drain_keystrokes.store(true);
+        return true;
+    }
     return g_drain_keystrokes.exchange(false);
 }
 

@@ -7,7 +7,10 @@
 
 #include "rally_init.h"
 #include "launcher/launcher_dialog.h"
+#include "rl_achievements.h"
 #include "rl_aspect.h"
+#include "rl_hud.h"
+#include "rl_menu.h"
 #include "rl_null_audio.h"
 #include "rl_overlay_font.h"
 #include "rl_pause.h"
@@ -16,6 +19,9 @@
 #include "rl_settings.h"
 #include "rl_frame_rate.h"
 #include "rl_settings_rows.h"
+#include "rl_start_hint.h"
+#include "rl_timing_probe.h"
+#include "rl_updates.h"
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -25,12 +31,13 @@
 #include <rex/platform/env.h>
 #include <rex/rex_app.h>
 #include <rex/runtime.h>
+#include <rex/system/kernel_state.h>
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/imgui_drawer.h>
 #include <rex/ui/immediate_drawer.h>
 #include <rex/ui/keybinds.h>
-#include <rex/ui/overlay/settings_overlay.h>
 #include <rex/ui/ui_event.h>
+#include <rex/ui/virtual_key.h>
 #include <rex/ui/window.h>
 
 #include <imgui.h>
@@ -40,6 +47,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <functional>
 #include <memory>
@@ -72,6 +80,9 @@ REXCVAR_DEFINE_STRING(rally_setup_source, "", "Rally",
                       "then play");
 REXCVAR_DEFINE_BOOL(rally_setup_no_copy, false, "Rally",
                     "With --rally_setup_source: play the game from where it is instead of copying it");
+// The updater (src/update, rl_updates.h).
+REXCVAR_DEFINE_BOOL(update, false, "Rally",
+                    "Open the set-up window on its Updates page and check GitHub for a newer release at once");
 
 namespace {
 
@@ -90,16 +101,14 @@ std::string IniGamePathText(const std::filesystem::path& base_dir, const std::fi
   shown.make_preferred();
   return rex::path_to_utf8(shown);
 }
-// The overlay's drawer, for the "are the pads taken by a dialog" question the
-// input system asks from the game's threads.
-std::atomic<rex::ui::ImGuiDrawer*> g_pad_claim_drawer{nullptr};
 
 // The overlay's font, as in daytona_recomp: the SDK's own is a 10 px pixel font
 // stretched through a linear filter, soft at every size and the same size on a
 // 720p window and a 4K one. Roboto Medium (rl_overlay_font.h, embedded) is
 // baked at a ladder of sizes and picked for the window's height each frame, so
-// it is drawn 1:1 at the size it was made at and grows with the window.
-constexpr float kOverlayFontSizes[] = {15.0f, 18.0f, 22.0f, 27.0f, 33.0f, 40.0f, 50.0f};
+// it is drawn 1:1 at the size it was made at and grows with the window. The last
+// two are for the settings menu's larger text in a 4K window.
+constexpr float kOverlayFontSizes[] = {15.0f, 18.0f, 22.0f, 27.0f, 33.0f, 40.0f, 50.0f, 62.0f, 76.0f};
 ImFont* g_overlay_fonts[std::size(kOverlayFontSizes)] = {};
 
 void AddOverlayFonts(ImFontAtlas* atlas) {
@@ -118,11 +127,15 @@ void AddOverlayFonts(ImFontAtlas* atlas) {
 
 // 25.7 px wanted at 1080 lines: the 22 px font; 34 at 1440: 33; 17 at 720: 15.
 // The largest size that does not exceed the wish, the smallest when even that
-// is too big; nullptr before the atlas is built (the SDK's own font then).
-// Then the player's "Settings text size" steps up from there (rl_settings_rows.cpp).
+// is too big; nullptr before the atlas is built (the SDK's own font then). For
+// the set-up window and the small notices; the settings menu picks its own.
 ImFont* PickOverlayFont(float display_height) {
-  return rl_settings::PickFontWithSteps(g_overlay_fonts, kOverlayFontSizes, int(std::size(kOverlayFontSizes)),
-                                        display_height);
+  const float want = display_height / 42.0f;
+  ImFont* best = nullptr;
+  for (size_t i = 0; i < std::size(kOverlayFontSizes); ++i) {
+    if (g_overlay_fonts[i] != nullptr && (best == nullptr || kOverlayFontSizes[i] <= want)) best = g_overlay_fonts[i];
+  }
+  return best;
 }
 
 // "Preparing shaders: 412 of 1056", small, at the bottom left of the picture,
@@ -174,15 +187,18 @@ class RallyApp : public rex::ReXApp {
     // The set-up window's frame ticker posts to the UI thread; it goes first.
     StopSetupFrames();
     // The renderer lets go of the overlay before its objects are destroyed
-    // (both calls wait for a swap in progress).
+    // (each of these calls waits for a swap in progress).
     if (overlay_imgui_ != nullptr) {
       rl_plume::SetOverlayPreDraw(nullptr);
+      rl_plume::SetOverlayPrepare(nullptr);
       rl_plume::SetImGuiDrawer(nullptr);
-      g_pad_claim_drawer.store(nullptr);
-      rex::ui::UnregisterBind("bind_settings");
+      rex::ui::UnregisterBind("bind_achievements");
       // A shader notice still up owns itself; nothing draws it any more, so it
       // goes here, before the drawer it is registered with.
       delete g_shader_notice;
+      rl_start_hint::Shutdown();
+      rl_achievements::Detach();
+      settings_menu_.reset();   // after the game's Achievements entry stopped asking it
     }
   }
 
@@ -207,6 +223,7 @@ class RallyApp : public rex::ReXApp {
       std::fflush(stderr);
       std::_Exit(code);
     }
+    rl_updates::CleanUp();   // what an earlier update moved aside
     return std::unique_ptr<RallyApp>(new RallyApp(ctx, "rally", PPCImageConfig));
   }
 
@@ -274,7 +291,8 @@ class RallyApp : public rex::ReXApp {
   //   b) --rally_setup,
   //   c) --rally_setup_source=<path> (scripted: installs from that path with no
   //      clicks, then plays),
-  //   d) the folder rally.ini's game_path names is gone.
+  //   d) the folder rally.ini's game_path names is gone,
+  //   e) --update: it opens on its Updates page and checks for a newer release at once.
   // Anything else goes straight into the game, as before: a build-folder run
   // with --game_data_root=extracted never sees it.
   std::optional<rex::PathConfig> OnFinalizePaths(const rex::PathConfig& defaults,
@@ -284,7 +302,8 @@ class RallyApp : public rex::ReXApp {
     const std::filesystem::path data_root = rex::to_path(REXCVAR_GET(data_root));
     const std::filesystem::path base_dir = data_root.empty() ? exe_dir : data_root;
     const std::string auto_source = REXCVAR_GET(rally_setup_source);
-    const bool asked = REXCVAR_GET(rally_setup);
+    const bool update_asked = REXCVAR_GET(update);
+    const bool asked = REXCVAR_GET(rally_setup) || update_asked;
     const bool game_missing = !g_missing_game_path.empty();
     const bool have_game = !game_missing && launcher::GameInPlace(defaults.game_data_root);
     // Install puts the game in the port's own folder: the game data root, unless
@@ -316,6 +335,7 @@ class RallyApp : public rex::ReXApp {
       drawer = overlay_imgui_.get();
     }
     if (drawer == nullptr) {
+      if (update_asked) rl_updates::RunMessageBoxes();
       REXLOG_WARN("Launcher: no overlay drawer, so no set-up window; the missing game data is reported the old way");
       return defaults;
     }
@@ -336,6 +356,8 @@ class RallyApp : public rex::ReXApp {
 #endif
     env.auto_source = rex::to_path(auto_source);
     env.auto_no_copy = REXCVAR_GET(rally_setup_no_copy);
+    env.update = rl_updates::Config();
+    env.open_update = update_asked;
     env.pick_font = &PickOverlayFont;
     env.reason = !auto_source.empty() || asked ? launcher::LauncherDialog::Reason::kAsked
                  : game_missing                ? launcher::LauncherDialog::Reason::kGameMissing
@@ -343,6 +365,7 @@ class RallyApp : public rex::ReXApp {
     REXLOG_WARN("Launcher: set-up window opens ({}; game data root {}; gamedata has {} file(s); drawn by {})",
                 !auto_source.empty() ? "scripted source"
                 : game_missing       ? "the folder in rally.ini game_path is gone"
+                : update_asked       ? "--update"
                 : asked              ? "asked for"
                                      : "no default.xex",
                 rex::path_to_utf8(defaults.game_data_root), env.gamedata.files.size(),
@@ -400,49 +423,65 @@ class RallyApp : public rex::ReXApp {
     }
   }
 
-  // The settings screen's "Save to config": back into rally.ini, each setting
-  // in its own section.
-  bool OnSaveSettings() override { return rl_settings::SaveWithRows(config_path_copy_); }
+  // "Save to config" of the SDK's own settings screen (emulated renderer only):
+  // back into rally.ini, each setting in its own section.
+  bool OnSaveSettings() override { return rl_settings::Save(config_path_copy_); }
+
+  // The window's close button or Alt+F4 with the settings menu open: its changes
+  // are kept, as when it closes.
+  // The set-up window installing an update stays until its files are in order.
+  bool OnWindowCloseRequested() override {
+    if (auto* dialog = rally::launcher::LauncherDialog::instance(); dialog != nullptr && dialog->HoldsClose()) {
+      return false;
+    }
+    if (settings_menu_) settings_menu_->SaveNow();
+    return true;
+  }
 
   // The overlay under the native renderer. Its GPU plugin (plume) declines
-  // presentation, so the SDK makes neither an ImGui drawer nor
-  // the F4 key: the app owns both, as in daytona_recomp, and rl_plume draws.
-  // (Under the emulated renderer the SDK has its own overlay and this is not
-  // used.)
+  // presentation, so the SDK makes neither an ImGui drawer nor its settings
+  // screen: the app owns the drawer, as in daytona_recomp, rl_plume draws it, and
+  // the settings menu on it is rl_menu.h's. (Under the emulated renderer the SDK
+  // has its own overlay and settings screen, and none of this is used.)
   void OnPostSetup() override {
     rl_settings::OnPostSetup();
-    rl_settings::InstallOverlayRows();
     // The sound is held while the game is paused (rl_pause.h; only a test switch pauses it so far).
     if (rex::Runtime* rt = runtime()) {
       rl_pause::SetAudioSystem(static_cast<rex::audio::AudioSystem*>(rt->audio_system()));
     }
-    if (!rl_plume::Enabled() || imgui_drawer() != nullptr || window() == nullptr) return;
-    EnsureOverlayStack();   // made already when the set-up window was shown
-    rex::ui::SetSettingsOverlayFontPicker(&PickOverlayFont);
-    rl_settings::SetOverlayFontsReady(true);
-
-    // While a dialog is up the pads move through it, and the game sees none.
-    if (rex::Runtime* rt = runtime()) {
-      if (auto* input = static_cast<rex::input::InputSystem*>(rt->input_system())) {
-        g_pad_claim_drawer.store(overlay_imgui_.get());
-        input->SetGamepadsClaimedCallback([] {
-          const rex::ui::ImGuiDrawer* drawer = g_pad_claim_drawer.load();
-          return drawer != nullptr && drawer->HasGamepadNavigation();
-        });
-      }
+    if (!rl_plume::Enabled() || imgui_drawer() != nullptr || window() == nullptr) {
+      rl_settings::InstallOverlayRows();
+      StartKeyTest();
+      StartClickTest();
+      return;
     }
+    EnsureOverlayStack();   // made already when the set-up window was shown
+    fullscreen_saved_ = rex::cvar::GetFlagByName("fullscreen");
 
-    // F4 only counts a request (this runs on the window's thread); the dialog
-    // is made and destroyed on the game's thread, in the hook below, where it
-    // cannot race the draw that walks the dialog list.
-    rex::ui::RegisterBind("bind_settings", "F4", "Toggle settings overlay",
-                          [this] { overlay_toggle_requests_.fetch_add(1); });
-    // RL_TEST_OPEN_SETTINGS=<swap>: open the settings screen at that swap, for
-    // a check that needs no key press.
-    const char* test = std::getenv("RL_TEST_OPEN_SETTINGS");
-    const uint64_t test_swap = test != nullptr ? std::strtoull(test, nullptr, 10) : 0;
-    rl_plume::SetOverlayPreDraw([this, test_swap] {
-      if (test_swap != 0 && ++overlay_swaps_ == test_swap) overlay_toggle_requests_.fetch_add(1);
+    // While the settings menu is open every device is the menu's. (What a test
+    // script presses after the SDK is held back in rl_pause's FilterPad.)
+    if (rex::input::InputSystem* input = Input()) {
+      input->SetGamepadsClaimedCallback(&rl_menu::InputClaimed);
+      input->SetKeyboardClaimedCallback(&rl_menu::InputClaimed);
+      // Start+Back is the menu's: the game must not pause or go back for a Start or
+      // a Back that turns out to be half of it. The SDK holds the two back for this
+      // long; a lone Start or Back reaches the game that much later.
+      input->ReserveChord(rex::input::X_INPUT_GAMEPAD_START | rex::input::X_INPUT_GAMEPAD_BACK,
+                          std::chrono::milliseconds(58));
+    }
+    // The key only counts a request (this runs on the window's thread).
+    rex::ui::RegisterBind("bind_achievements", "F7", "Toggle achievements",
+                          [this] { achievements_key_requests_.fetch_add(1); });
+    MakeSettingsMenu();
+    if (rex::Runtime* rt = runtime()) {
+      rl_achievements::Attach(rt->kernel_state(), [this](std::function<void()> on_closed) {
+        return settings_menu_->ShowAchievementsForGame(std::move(on_closed));
+      });
+    }
+    StartKeyTest();
+    rl_plume::SetOverlayPrepare([this] { settings_menu_->PrepareOverlay(); });
+    rl_plume::SetOverlayPreDraw([this] {
+      const rl_timing::HookTime timed;
       // RL_TEST_SCALE=<swap>:<scale>: that internal resolution from that swap
       // on, as the settings row would set it, for a check of a change mid-run.
       static const std::pair<uint64_t, int> scale_test = [] {
@@ -478,18 +517,37 @@ class RallyApp : public rex::ReXApp {
       for (const auto& [at, shape] : aspect_test) {
         if (at == aspect_swaps && !rl_aspect::Pick(shape)) REXLOG_WARN("rally: RL_TEST_ASPECT {} not understood", shape);
       }
-      // RL_TEST_SAVE_SETTINGS=<name>=<value>: a second later set that setting
-      // and save, as the screen's "Save to config" would.
-      if (test_swap != 0 && overlay_swaps_ == test_swap + 60) {
-        if (const char* change = std::getenv("RL_TEST_SAVE_SETTINGS")) {
-          const std::string text = change;
-          const size_t eq = text.find('=');
-          if (eq != std::string::npos) rex::cvar::SetFlagByName(text.substr(0, eq), text.substr(eq + 1));
-          std::string why;
-          const bool saved = rl_settings::SaveWithRows(config_path_copy_, &why);
-          REXLOG_WARN("rally: test save of '{}': {}", text, saved ? "saved" : "not saved: " + why);
+      // RL_TEST_FULLSCREEN=<swap>:<1|0>[,<swap>:<1|0>...]: into fullscreen or
+      // back to a window at those swaps, as F11 would.
+      static uint64_t fullscreen_swaps = 0;
+      ++fullscreen_swaps;
+      static const std::vector<std::pair<uint64_t, bool>> fullscreen_test = [] {
+        std::vector<std::pair<uint64_t, bool>> steps;
+        for (const char* p = std::getenv("RL_TEST_FULLSCREEN"); p != nullptr && *p != '\0';) {
+          char* end = nullptr;
+          const uint64_t at = std::strtoull(p, &end, 10);
+          if (end == p || *end != ':') break;
+          steps.emplace_back(at, end[1] == '1');
+          p = std::strchr(end, ',');
+          if (p != nullptr) ++p;
         }
+        return steps;
+      }();
+      for (const auto& [at, full] : fullscreen_test) {
+        if (at != fullscreen_swaps) continue;
+        REXLOG_WARN("rally: RL_TEST_FULLSCREEN: fullscreen = {}", full);
+        app_context().CallInUIThread([this, full = full] {
+          if (rex::ui::Window* w = window()) w->SetFullscreen(full);
+          rex::cvar::SetFlagByName("fullscreen", full ? "true" : "false");
+        });
       }
+      RememberFullscreen();
+      rl_hud::RunTest();
+      rl_start_hint::ShowOnce(overlay_imgui_.get(), &PickOverlayFont, rl_settings::WarningCount());
+      if (auto unlocked = rl_achievements::TakeUnlocked(); !unlocked.empty()) {
+        settings_menu_->ShowUnlocked(std::move(unlocked));
+      }
+      rl_updates::RunTest([this] { RequestQuit("quit and update"); });
       // The shader notice, once the builders have been busy for half a second:
       // a shader or two made in the middle of a race is not worth a flash.
       if (g_shader_notice == nullptr) {
@@ -503,22 +561,8 @@ class RallyApp : public rex::ReXApp {
           shaders_busy_since_ = {};
         }
       }
-      const int toggles = overlay_toggle_requests_.exchange(0);
-      if ((toggles & 1) == 0) return;   // an even count cancels out
-      if (overlay_settings_ != nullptr) {
-        overlay_settings_.reset();
-        return;
-      }
-      overlay_settings_ = std::make_unique<rex::ui::SettingsDialog>(overlay_imgui_.get(), config_path_copy_);
-      overlay_settings_->SetSaveHandler([this] {
-        std::string why;
-        const bool saved = rl_settings::SaveWithRows(config_path_copy_, &why);
-        if (overlay_settings_ != nullptr) {
-          overlay_settings_->SetSaveNotice(saved ? "Saved" : "Not saved: " + why, !saved);
-        }
-      });
-      // B on a pad with nothing left to back out of: close, at the next swap.
-      overlay_settings_->SetCloseHandler([this] { overlay_toggle_requests_.fetch_add(1); });
+      if ((achievements_key_requests_.exchange(0) & 1) != 0) settings_menu_->ToggleAchievements();
+      settings_menu_->Frame();   // reads its key and the pads, opens and closes
     });
   }
 
@@ -549,7 +593,9 @@ class RallyApp : public rex::ReXApp {
     } else {
       config.audio_factory = REX_AUDIO_BACKEND(rl_null_audio::ResilientAudioSystem);
     }
+    if (!rl_updates::CleanUpNote().empty()) REXLOG_WARN("update: {}", rl_updates::CleanUpNote());
     rl_settings::LogWarnings();   // what rally.ini said that was not understood
+    rl_settings::RemoveOldLogs();   // this run's own is open by now and counts as the newest
   }
 
   void OnPreLaunchModule() override {
@@ -573,9 +619,138 @@ class RallyApp : public rex::ReXApp {
     rl_plume::SetImGuiDrawer(overlay_imgui_.get());
   }
 
+  rex::input::InputSystem* Input() {
+    rex::Runtime* rt = runtime();
+    return rt != nullptr ? static_cast<rex::input::InputSystem*>(rt->input_system()) : nullptr;
+  }
+
+  // From OnPostSetup, once every setting has its value.
+  void MakeSettingsMenu() {
+    rl_menu::Host host;
+    host.settings.file.path = config_path_copy_;
+    host.settings.file.name = "rally.ini";
+    host.settings.file.top_note = rl_settings::FlatMarker();
+    host.settings.file.replace = &rl_settings::ReplaceTextFile;
+    host.settings.monitors = rl_frame_rate::MonitorCount();
+    host.overlay.window = window();
+    host.overlay.drawer = overlay_imgui_.get();
+    host.overlay.input = [this] { return Input(); };
+    host.overlay.fonts.assign(std::begin(g_overlay_fonts), std::end(g_overlay_fonts));
+    host.overlay.later = [this](std::function<void()> fn) { app_context().CallInUIThreadDeferred(std::move(fn)); };
+    host.overlay.between_draws = &rl_plume::TryBetweenDraws;
+    host.overlay.window_pixels = &rl_plume::WindowPixels;
+    host.overlay.quit = [this](const char* source) { RequestQuit(source); };
+    // (Not from inside a present: resizing the surface there crashes the driver.)
+    host.overlay.set_fullscreen = [this](bool on) {
+      app_context().CallInUIThreadDeferred([this, on] {
+        if (rex::ui::Window* w = window()) w->SetFullscreen(on);
+      });
+    };
+    host.overlay.version = RALLY_STR(RALLY_VERSION);
+    host.achievements = [this]() -> rex::system::AchievementManager* {
+      rex::Runtime* rt = runtime();
+      rex::system::KernelState* kernel = rt != nullptr ? rt->kernel_state() : nullptr;
+      return kernel != nullptr ? &kernel->achievements() : nullptr;
+    };
+    host.quit_and_update = [this] {
+      if (!rl_updates::QuitAndUpdate()) return false;
+      RequestQuit("the menu: quit and update");
+      return true;
+    };
+    if (const std::filesystem::path log = rl_settings::ThisRunsLog(); !log.empty()) {
+      host.logs_dir = log.parent_path();
+      host.log_name = rex::path_to_utf8(log.filename());
+    }
+    settings_menu_ = rl_menu::MakeGameMenu(std::move(host));
+  }
+
+  // RL_KEY_TEST="50:F7 54:F11:2000": that many seconds from here, hands the app a
+  // key the way the window delivers it, on the UI thread (held for those
+  // milliseconds, with the keyboard's repeats): first to the settings menu, which
+  // stands in front of the key binds, then to the binds. Nothing is sent to any
+  // window. (daytona_recomp's DT_KEY_TEST.)
+  void StartKeyTest() {
+    struct Tap {
+      double at;
+      std::string key;
+      int hold;
+    };
+    std::vector<Tap> taps;
+    const char* v = std::getenv("RL_KEY_TEST");
+    std::string text = v != nullptr ? v : "";
+    for (size_t from = 0; from < text.size();) {
+      const size_t end = std::min(text.find(' ', from), text.size());
+      const std::string item = text.substr(from, end - from);
+      from = end + 1;
+      const size_t key = item.find(':');
+      if (key == std::string::npos) continue;
+      const size_t hold = item.find(':', key + 1);
+      taps.push_back({std::atof(item.c_str()), item.substr(key + 1, hold == std::string::npos ? hold : hold - key - 1),
+                      hold == std::string::npos ? 0 : std::atoi(item.c_str() + hold + 1)});
+    }
+    if (taps.empty()) return;
+    std::thread([this, taps] {
+      const auto start = std::chrono::steady_clock::now();
+      for (const Tap& tap : taps) {
+        std::this_thread::sleep_until(start + std::chrono::milliseconds(int64_t(tap.at * 1000.0)));
+        for (int ms = 0; ms <= tap.hold; ms += 33) {
+          if (ms > 0) std::this_thread::sleep_for(std::chrono::milliseconds(33));
+          app_context().CallInUIThread([this, name = tap.key, repeat = ms > 0, last = ms + 33 > tap.hold] {
+            rex::ui::KeyEvent e(window(), rex::ui::ParseVirtualKey(name), 1, repeat, false, false, false, false);
+            if (settings_menu_) settings_menu_->TapKey(e, last);
+            const bool menus = e.is_handled();
+            if (!menus) static_cast<rex::ui::WindowInputListener*>(this)->OnKeyDown(e);
+            if (!repeat || last) {
+              REXLOG_WARN("RL_KEY_TEST: {}{}: {}", name, repeat ? " (last repeat)" : "",
+                          menus ? "the settings menu kept it" : e.is_handled() ? "a key bind ran" : "nobody took it");
+            }
+          });
+        }
+      }
+    }).detach();
+  }
+
+  // RL_CLICK_TEST=<seconds>:<x>,<y>, with the emulated renderer: one click at that
+  // place of the SDK's settings screen, handed to its ImGui here in the program.
+  // Nothing is sent to any window and the mouse does not move.
+  void StartClickTest() {
+    const char* v = std::getenv("RL_CLICK_TEST");
+    double at = 0.0;
+    float x = 0.0f, y = 0.0f;
+    if (v == nullptr || std::sscanf(v, "%lf:%f,%f", &at, &x, &y) != 3) return;
+    std::thread([this, at, x, y] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(int64_t(at * 1000.0)));
+      for (int step = 0; step < 3; ++step) {   // there, down, up
+        app_context().CallInUIThread([this, step, x, y] {
+          if (imgui_drawer() == nullptr) return;
+          ImGuiIO& io = imgui_drawer()->GetIO();
+          io.AddMousePosEvent(x, y);
+          if (step > 0) io.AddMouseButtonEvent(0, step == 1);
+          if (step == 2) REXLOG_WARN("RL_CLICK_TEST: clicked at {}, {}", x, y);
+        });
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+      }
+    }).detach();
+  }
+
+  // F11 is remembered for the next start, as in daytona_recomp: only that one line
+  // of rally.ini is written, when the window really went into or out of fullscreen
+  // in this run. (A change made in the settings menu is written when that closes.)
+  // From the pre-draw hook.
+  void RememberFullscreen() {
+    std::string now = rex::cvar::GetFlagByName("fullscreen");
+    if (now == fullscreen_saved_ || window() == nullptr || (now == "true") != window()->IsFullscreen()) return;
+    fullscreen_saved_ = std::move(now);
+    if (settings_menu_->ChangedFullscreen(fullscreen_saved_)) return;
+    const bool saved = rl_settings::SaveKey(config_path_copy_, "Display", "fullscreen", fullscreen_saved_);
+    REXLOG_WARN("rally.ini: fullscreen = {}{}", fullscreen_saved_, saved ? "" : " could not be saved");
+  }
+
   void RequestQuit(const char* source) {
     REXLOG_WARN("Quit requested ({})", source);
     app_context().CallInUIThread([this] {
+      if (auto* dialog = rally::launcher::LauncherDialog::instance(); dialog != nullptr && dialog->HoldsClose()) return;
+      if (settings_menu_) settings_menu_->SaveNow();   // quit from the open menu
       if (rex::ui::Window* w = window()) w->RequestClose();
     });
   }
@@ -616,6 +791,12 @@ class RallyApp : public rex::ReXApp {
   // UI thread, one per frame while the set-up window is up.
   void SetupTick() {
     if (!setup_frames_active_) return;
+    // Asked to close during an install, which has ended: here and not only in the
+    // dialog, which is not drawn while the window is minimised.
+    if (auto* dialog = rally::launcher::LauncherDialog::instance(); dialog != nullptr && dialog->CloseDue()) {
+      RequestQuit("set-up window, after the update");
+      return;
+    }
     const bool shown = rl_plume::PresentOverlayOnly();
     if (setup_env_ == nullptr) return;   // the dialog is up; that was its frame
     if (shown) {
@@ -626,6 +807,7 @@ class RallyApp : public rex::ReXApp {
     // No frame yet: a window that has no size so far. Give it five seconds,
     // then start the old way, where the SDK says what is missing.
     if (++setup_frames_failed_ < 300) return;
+    if (setup_env_->open_update) rl_updates::RunMessageBoxes();
     REXLOG_WARN("Launcher: the native renderer could not show the set-up window; starting without it");
     auto resume = std::move(setup_env_->on_play);
     setup_env_.reset();
@@ -641,13 +823,13 @@ class RallyApp : public rex::ReXApp {
   bool setup_frames_active_ = false;   // UI thread only
   int setup_frames_failed_ = 0;
 
-  std::filesystem::path config_path_copy_;   // where the settings screen saves (rally.ini beside the exe)
-  // Destroyed in reverse order: the dialog, then the drawer, then its back end.
+  std::filesystem::path config_path_copy_;   // rally.ini: beside the exe, or in --data_root
+  std::string fullscreen_saved_;   // the fullscreen setting as rally.ini last had it from this run
+  // Destroyed in reverse order: the menu, then the drawer, then its back end.
   std::unique_ptr<rex::ui::ImmediateDrawer> overlay_immediate_;
   std::unique_ptr<rex::ui::ImGuiDrawer> overlay_imgui_;
-  std::unique_ptr<rex::ui::SettingsDialog> overlay_settings_;
-  std::atomic<int> overlay_toggle_requests_{0};
-  uint64_t overlay_swaps_ = 0;
+  std::unique_ptr<rl_menu::GameMenu> settings_menu_;   // the native renderer's; made before the game runs
+  std::atomic<int> achievements_key_requests_{0};
   std::chrono::steady_clock::time_point shaders_busy_since_{};   // the game's thread only
 };
 

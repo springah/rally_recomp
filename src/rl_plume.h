@@ -27,25 +27,33 @@ bool Enabled();
 
 // The application's window, to present into. Windows only for now.
 void SetHostWindow(void* native_handle);
-// [Display] vsync: present without tearing. Takes effect when the swap chain is made.
+// [Display] vsync: present without tearing. Any thread, at any time: a change is
+// taken up between two pictures.
 void SetVsync(bool on);
+// What is asked for now (RL_PLUME_VSYNC has the last word).
+bool Vsync();
+// The window as the swap chain has it, in pixels (0x0 before there is one).
+void WindowPixels(uint32_t& width, uint32_t& height);
 
 // How many times the game's own size each way the picture is drawn at: 1 to 6,
-// or 0 for "the whole number nearest to the window's height over 720 lines".
-// Takes effect at the next frame. The second gives the scale in force.
+// or 0 for the window's own size, pixel for pixel, following the window.
+// Takes effect at the next frame.
 void SetInternalResolutionScale(int scale);
 
 // Anisotropic filtering: -1 what the game asks for, 0 none, else 2 to 16 for
 // every filtered texture with mip levels. Read when the renderer starts.
 void SetAnisotropicFiltering(int level);
 
+// [Graphics] gamma_ramp: whether the last copy into the window goes through the
+// console's display gamma ramp. On by default. Takes effect at the next frame.
+void SetGammaRamp(bool on);
+
 // The game made a shader from this container (any thread). One that
 // rally_shaders.bin does not have is translated and compiled on the renderer's
 // builder threads, if the shader compiler is beside the executable.
 void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size);
-int InternalResolutionScale();
-// The size the game's 1280x720 frame is drawn at now: the internal resolution
-// times 720 lines, and as wide as the picture's shape (rl_aspect) asks for.
+// The size the game's 1280x720 frame is drawn at now: the internal resolution's
+// lines, and as wide as the picture's shape (rl_aspect) asks for.
 void InternalSize(uint32_t& width, uint32_t& height);
 
 // Where rally_shaders.bin is kept: the cache folder ([Storage] cache_path). Made
@@ -72,6 +80,15 @@ void ConstantsSent(const PPCContext& ctx, const uint8_t* base);
 void SetImGuiDrawer(rex::ui::ImGuiDrawer* drawer);
 std::unique_ptr<rex::ui::ImmediateDrawer> CreateImmediateDrawer();
 void SetOverlayPreDraw(std::function<void()> fn);
+// Runs on the game's thread at every swap OUTSIDE the overlay's pass, before the
+// window's next image is acquired: the place to make textures for the overlay
+// (the hook above and a dialog's OnDraw are where they must not be made). What it
+// does when there is nothing to do must cost nothing. No ImGui calls.
+void SetOverlayPrepare(std::function<void()> fn);
+// Runs `fn` while the renderer draws nothing, or answers false at once when it is
+// busy. It never waits: the UI thread must not wait for a present into its own
+// window. For the UI thread to change what the overlay consists of.
+bool TryBetweenDraws(const std::function<void()>& fn);
 
 // One frame of the overlay alone on a cleared window, for the time before the
 // game runs: the set-up window (src/launcher) is an overlay dialog, and with no

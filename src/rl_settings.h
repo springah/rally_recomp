@@ -30,17 +30,51 @@ void WriteNewFile(const std::filesystem::path& path);
 // RallyApp::OnPreSetup, once the log is open: says in the log what the file said
 // that was not understood.
 void LogWarnings();
+// How many of those there were (the start-up line says so too).
+int WarningCount();
+
+// RallyApp::OnPreSetup, once the log is open: cuts the logs folder beside the
+// executable back to the newest 20 rally_NNN.log files, this run's included.
+// Not with an explicit --log_file: the player chose that place.
+// RL_KEEP_LOGS=<n> keeps another number, 0 keeps them all.
+void RemoveOldLogs();
+// The log this run writes, once it is open; empty when it cannot be told.
+std::filesystem::path ThisRunsLog();
+
+// The settings of the native renderer that are neither the SDK's nor kept by a
+// part of their own (rl_aspect, rl_hud, rl_frame_rate): what is in force. Filled
+// from the file at start; afterwards the settings menu's, on the game's thread.
+struct Picked {
+  int scale = 1;                      // [Graphics] internal_resolution_scale, 1 to 6; 0 = the window's size
+  std::string anisotropic = "app";    // [Graphics] anisotropic_filtering, read when the game starts
+  bool gamma_ramp = true;             // [Graphics] gamma_ramp
+  std::string text_size = "normal";   // [Display] settings_text_size: normal, large, larger
+};
+Picked& InForce();
+// Hands it to the renderer as well, which takes it up at the next frame.
+void PickInternalResolution(int scale);
 
 // RallyApp::OnPostSetup: makes the "vsync" setting if no renderer plugin did, and
 // records every setting's value at start so a Save keeps only what changed.
 void OnPostSetup();
 
-// RallyApp::OnSaveSettings (the F4 screen's "Save to config"). False = not saved,
-// `why` says why. Never empties the file.
+// RallyApp::OnSaveSettings: "Save to config" of the SDK's own settings screen,
+// which only the emulated renderer shows. False = not saved, `why` says why.
+// Never empties the file.
 bool Save(const std::filesystem::path& path, std::string* why = nullptr);
 
-// One key only (F11 remembered). No-op when the file does not exist.
+// One key only (F11 remembered, the set-up window's game_path); every other line
+// stays as it is. False when there is no file or it could not be written.
 bool SaveKey(const std::filesystem::path& path, const std::string& section, const std::string& key,
              const std::string& value);
+
+// Puts this text in the file in one step; false with the reason in `why`, the old
+// file untouched. Where that step is refused (a scanner holds the file) it is
+// written into the file instead; should that fail as well the complete text stays
+// beside it as <name>.tmp until the next save, which writes over it, and `why`
+// says so (a caller that passes none tells nobody).
+bool ReplaceTextFile(const std::filesystem::path& path, const std::string& text, std::string* why);
+// The comment line above the settings that stand before the first [Section].
+const char* FlatMarker();
 
 }  // namespace rl_settings

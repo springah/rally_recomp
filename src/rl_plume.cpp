@@ -36,6 +36,7 @@
 #include "rl_blit_blobs.h"
 #include "rl_device.h"
 #include "rl_frame_rate.h"
+#include "rl_hud.h"
 #include "rl_profile.h"
 #include "rl_shader_build.h"
 #include "rl_guest_mem.h"
@@ -220,17 +221,20 @@ std::unique_ptr<plume::RenderCommandSemaphore> g_render_sems[2];
 std::unique_ptr<plume::RenderSwapChain> g_swapchain;
 std::vector<std::unique_ptr<plume::RenderFramebuffer>> g_backbuffer_fbs;
 bool g_swapchain_warned = false;
-// [Display] vsync from rally.ini: a picture without tearing. Read once, when
-// the swap chain is made. (RL_PLUME_VSYNC=0 / 1 overrides it, as a test.)
+// [Display] vsync from rally.ini: a picture without tearing. It may change while
+// the game runs (FollowVsyncSetting). (RL_PLUME_VSYNC=0 / 1 overrides it, as a
+// test.)
 std::atomic<bool> g_vsync_request{true};
+bool g_swapchain_tear_free = true;   // how g_swapchain presents: the setting as it was taken up
 bool TearFreePresent() {
-    static const bool on = [] {
-        bool want = g_vsync_request.load();
-        if (const char* v = std::getenv("RL_PLUME_VSYNC")) want = std::atoi(v) != 0;
-        return want;
+    static const int forced = [] {
+        const char* v = std::getenv("RL_PLUME_VSYNC");
+        return v == nullptr ? -1 : std::atoi(v) != 0 ? 1 : 0;
     }();
-    return on;
+    return forced >= 0 ? forced != 0 : g_vsync_request.load(std::memory_order_relaxed);
 }
+// The window as the swap chain has it, in pixels, for the settings menu.
+std::atomic<uint32_t> g_window_w_shown{0}, g_window_h_shown{0};
 
 // The window the picture goes into: the SDK's own. On Windows its handle is
 // handed over (SetHostWindow); on Linux it is found (HaveWindow).
@@ -279,15 +283,17 @@ bool HaveWindow() {
 #else
 bool HaveWindow() { return false; }
 #endif
-uint32_t g_scale = 1;                  // the internal resolution (see HostViewport)
-std::atomic<int> g_scale_request{1};   // 0 = as many as fill the window's height
+std::atomic<int> g_scale_request{1};   // the internal resolution: 1 to 6, 0 = the window's own size
 // The picture's shape (rl_aspect.cpp): the game's camera has it, and every
-// picture is made wider than g_scale alone would make it by the same factor
-// (see HostX). g_wide_w is the host width of a picture the game makes 1280
-// wide: 1280 * g_scale at 16:9.
+// picture is made wider than its lines alone would make it by the same factor
+// (see HostX). g_wide_w x g_wide_h is the host size of a picture the game makes
+// 1280x720: that times the internal resolution at 16:9, or the largest picture
+// of the shape that fits the window (WantedFrame).
 float g_aspect = 16.0f / 9.0f;
-uint32_t g_wide_w = 1280;
+uint32_t g_wide_w = 1280, g_wide_h = 720;
+bool g_window_sized = false;   // the internal resolution in force is the window's
 std::atomic<int> g_aniso_request{-1};  // anisotropic filtering: -1 the game's, 0 none, else 2 to 16
+std::atomic<bool> g_gamma_ramp_request{true};   // [Graphics] gamma_ramp (see PrepareGammaRamp)
 
 bool g_frame_open = false;   // g_cmd is between begin() and end()
 bool g_in_tiling = false;    // between the game's BeginTiling and EndTiling
@@ -1250,24 +1256,39 @@ void NoteStencilWrites(std::vector<uint8_t>& values, uint32_t depth_control, uin
 
 // ---------------------------------------------------------------- bring-up
 
-// The internal resolution asked for: RL_PLUME_SCALE, else the setting; "the
-// window's" is the whole number nearest to the window's height over 720 lines.
-uint32_t WantedScale() {
-    static const int forced = [] {
-        const char* p = std::getenv("RL_PLUME_SCALE");
-        return p != nullptr ? std::atoi(p) : -1;
-    }();
-    int wanted = forced >= 0 ? forced : g_scale_request.load();
-    if (wanted <= 0) {
-        uint32_t lines = 0;
-        if (g_swapchain != nullptr) lines = g_swapchain->getHeight();
-#ifdef _WIN32
-        RECT client{};
-        if (lines == 0 && g_window != nullptr && GetClientRect(g_window, &client)) lines = uint32_t(client.bottom);
-#endif
-        wanted = lines == 0 ? 1 : int((lines + 360) / 720);
+// The window's client size once it has stood still for a few frames (a window
+// being dragged would otherwise remake every picture at every frame); false
+// when there is none yet.
+bool SettledWindow(uint32_t& width, uint32_t& height) {
+    uint32_t w = 0, h = 0;
+    if (g_swapchain != nullptr) {
+        w = g_swapchain->getWidth();
+        h = g_swapchain->getHeight();
     }
-    return uint32_t(std::clamp(wanted, 1, 6));
+#ifdef _WIN32
+    RECT client{};
+    if ((w == 0 || h == 0) && g_window != nullptr && GetClientRect(g_window, &client)) {
+        w = uint32_t(client.right);
+        h = uint32_t(client.bottom);
+    }
+#endif
+    static uint32_t seen_w = 0, seen_h = 0, used_w = 0, used_h = 0, still = 0;
+    if (w != 0 && h != 0) {   // minimised: keep the last real size
+        if (w != seen_w || h != seen_h) {
+            seen_w = w;
+            seen_h = h;
+            still = 0;
+        } else if (still < 4) {
+            ++still;
+        }
+        if (used_w == 0 || still == 4) {
+            used_w = w;
+            used_h = h;
+        }
+    }
+    width = used_w;
+    height = used_h;
+    return used_w != 0;
 }
 
 // The host width of a picture the game makes 1280 wide, at `scale` and the
@@ -1282,17 +1303,47 @@ uint32_t WideWidth(uint32_t scale, float aspect) {
     return std::max<uint32_t>(8, uint32_t(std::lround(w / 8.0)) * 8);
 }
 
+// The size to draw a picture of the game's 1280x720 at, for the shape `aspect`:
+// RL_PLUME_SCALE, else the setting. "The window's" is the largest picture of
+// that shape that fits the window, pixel for pixel, as in daytona_recomp; what
+// is drawn is then copied into the window and not scaled.
+struct FrameSize {
+    uint32_t w = 1280, h = 720;
+    bool window = false;
+};
+FrameSize WantedFrame(float aspect) {
+    static const int forced = [] {
+        const char* p = std::getenv("RL_PLUME_SCALE");
+        return p != nullptr ? std::atoi(p) : -1;
+    }();
+    const int wanted = forced >= 0 ? forced : g_scale_request.load();
+    uint32_t sw = 0, sh = 0;
+    if (wanted <= 0 && SettledWindow(sw, sh)) {
+        const double shape = double(aspect);
+        const uint32_t h = uint32_t(std::clamp<long>(std::lround(std::min(double(sh), double(sw) / shape)), 180, 4320));
+        uint32_t w = uint32_t(std::lround(double(h) * shape));
+        // A window of the picture's own shape gets its own width, not a rounding of it.
+        if (w + 2 >= sw && w <= sw + 2 && h <= sh) w = sw;
+        return {std::clamp<uint32_t>(w, 16, 15360), h, true};
+    }
+    const uint32_t scale = uint32_t(std::clamp(wanted, 1, 6));
+    return {WideWidth(scale, aspect), 720 * scale, false};
+}
+void TakeFrameSize(const FrameSize& size, float aspect) {
+    g_aspect = aspect;
+    g_wide_w = size.w;
+    g_wide_h = size.h;
+    g_window_sized = size.window;
+    REXLOG_WARN("rl_plume: internal resolution {}: a picture of {}x{}, shape {:.4f}:1",
+                size.window ? std::string("the window's") : fmt::format("{} times the game's", size.h / 720), g_wide_w,
+                g_wide_h, g_aspect);
+}
+
 bool InitLocked() {
     if (g_init_attempted) return g_init_ok;
     g_init_attempted = true;
 
-    g_scale = WantedScale();
-    g_aspect = rl_aspect::Wanted();
-    g_wide_w = WideWidth(g_scale, g_aspect);
-    if (g_scale != 1 || g_wide_w != 1280 * g_scale) {
-        REXLOG_WARN("rl_plume: internal resolution {} times the game's, picture shape {:.4f}:1 ({}x{})", g_scale,
-                    g_aspect, g_wide_w, 720 * g_scale);
-    }
+    TakeFrameSize(WantedFrame(rl_aspect::Wanted()), rl_aspect::Wanted());
 
     // RL_TEST_NO_DEVICE=1: as if neither D3D12 nor Vulkan were there, a test of
     // the message below on a PC that has both.
@@ -1371,6 +1422,8 @@ bool InitLocked() {
 void RebuildBackbufferTargets() {
     g_backbuffer_fbs.clear();
     if (g_swapchain == nullptr) return;
+    g_window_w_shown.store(g_swapchain->getWidth());
+    g_window_h_shown.store(g_swapchain->getHeight());
     const uint32_t n = g_swapchain->getTextureCount();
     g_backbuffer_fbs.reserve(n);
     for (uint32_t i = 0; i < n; ++i) {
@@ -1380,17 +1433,41 @@ void RebuildBackbufferTargets() {
     }
 }
 
+// Nothing may still be running against the swap chain's images before they go.
+void WaitForFramesInFlight() {
+    for (uint32_t i = 0; i < 2; ++i) {
+        if (g_fence_pending[i]) {
+            g_queue->waitForCommandFence(g_fences[i].get());
+            g_fence_pending[i] = false;
+        }
+    }
+}
+
+// V-Sync changed in the settings: taken up here, between two pictures (nothing
+// is acquired). On D3D12 it is a flag of each present, so nothing is made again.
+// On Vulkan the present mode and the number of images belong to the swap chain:
+// it is let go, and EnsureSwapchain makes a new one (a window takes one at a
+// time), now or at the next frame. (daytona_recomp's FollowVsyncSetting.)
+void FollowVsyncSetting() {
+    const bool tear_free = TearFreePresent();
+    if (g_swapchain == nullptr || tear_free == g_swapchain_tear_free) return;
+    if (std::string_view(g_backend) == "D3D12") {
+        g_swapchain->setVsyncEnabled(tear_free);
+        g_swapchain_tear_free = tear_free;
+        REXLOG_WARN("rl_plume: V-Sync changed: {}", tear_free ? "no tearing" : "tearing allowed");
+        return;
+    }
+    REXLOG_WARN("rl_plume: V-Sync changed: a new swap chain");
+    WaitForFramesInFlight();
+    g_backbuffer_fbs.clear();
+    g_swapchain.reset();
+}
+
 bool EnsureSwapchain() {
+    FollowVsyncSetting();
     if (g_swapchain != nullptr) {
         if (!g_swapchain->needsResize()) return true;
-        // Nothing may still be running against the old images: wait for the
-        // frames in flight first.
-        for (uint32_t i = 0; i < 2; ++i) {
-            if (g_fence_pending[i]) {
-                g_queue->waitForCommandFence(g_fences[i].get());
-                g_fence_pending[i] = false;
-            }
-        }
+        WaitForFramesInFlight();
         g_backbuffer_fbs.clear();
         g_swapchain->resize();
         RebuildBackbufferTargets();
@@ -1401,13 +1478,15 @@ bool EnsureSwapchain() {
     if (!HaveWindow()) return false;
     // Without tearing and without waiting for the display, as daytona_recomp
     // does it. D3D12: "present wait" makes a present with vsync on use sync
-    // interval 0 without the tearing flag. Vulkan: the mailbox mode, which
+    // interval 0 without the tearing flag; with vsync off it changes nothing, and
+    // it is fixed for the life of the swap chain, so it is always on, for a vsync
+    // switched on later. Vulkan: the mailbox mode, which
     // wants three images (one shown, one waiting, one to draw into). Frame
     // latency 2 (at least 1: the swap chain is made with the waitable-object
     // flag).
     const bool tear_free = TearFreePresent();
     const bool d3d12 = std::string_view(g_backend) == "D3D12";
-    plume::RenderSwapChainDesc sc(g_window, kColorFormat, (tear_free && !d3d12) ? 3 : 2, tear_free && d3d12, 2);
+    plume::RenderSwapChainDesc sc(g_window, kColorFormat, (tear_free && !d3d12) ? 3 : 2, d3d12, 2);
     sc.preferMailbox = tear_free && !d3d12;
     auto chain = g_queue->createSwapChain(sc);
     if (chain != nullptr) chain->setVsyncEnabled(tear_free);
@@ -1429,6 +1508,7 @@ bool EnsureSwapchain() {
         return false;
     }
     g_swapchain = std::move(chain);
+    g_swapchain_tear_free = tear_free;
     // A Vulkan acquire needs a semaphore to signal, and its present must wait
     // for the submit that wrote the image.
     for (uint32_t i = 0; i < 2; ++i) {
@@ -1509,41 +1589,50 @@ void ArenaRewind() {
 // host side of a texture the game resolves into. Its layout is followed here so
 // that a barrier is recorded only when it changes.
 // The internal resolution: every picture the game draws into (its targets, the
-// pictures it resolves them to, the 8888 views of depth) is made this many
-// times the game's own size each way, and what is drawn into one is placed
-// with its coordinates multiplied the same. Everything else keeps the game's
-// sizes: a HostImage's width and height are the game's, the shaders' texel
-// sizes are the game's, and the texture coordinates are fractions anyway.
-// Fixed when the renderer starts ([Graphics] internal_resolution_scale); g_scale
-// is defined with the other globals above.
+// pictures it resolves them to, the 8888 views of depth) is made larger than
+// the game's own size by the same factor (g_wide_h / 720 down), and what is
+// drawn into one is placed with its coordinates multiplied the same. Everything
+// else keeps the game's sizes: a HostImage's width and height are the game's,
+// the shaders' texel sizes are the game's, and the texture coordinates are
+// fractions anyway. The factor is a whole number or, for the window's own size,
+// any ([Graphics] internal_resolution_scale; WantedFrame).
 //
 // The picture's shape ([Graphics] aspect_ratio, rl_aspect.cpp) scales X apart
-// from Y: a game x becomes HostX(x) = x * g_wide_w / 1280, rounded to the
-// nearest whole host pixel, and so does every width. The game still thinks in
+// from Y: a game x becomes HostX(x) = x * g_wide_w / 1280 and a game y becomes
+// HostY(y) = y * g_wide_h / 720, rounded to the nearest whole host pixel, and
+// so does every width and height. The game still thinks in
 // 1280x720 and every picture it draws into is widened alike (the 512x512 and
 // shadow passes too: they are sampled by fractions, so a wider one is only
 // sharper across), which keeps every pass consistent with the others. One rule
 // for picture sizes, rectangles and viewport edges: a resolve copies exact
 // boxes between pictures, and box and picture must agree to the pixel. At 16:9
-// g_wide_w is 1280 * g_scale and HostX(x) is x * g_scale exactly.
+// and a whole number n, HostX(x) is x * n and HostY(y) is y * n exactly.
 int32_t HostX(int32_t x) {
     return int32_t(std::floor(double(x) * double(g_wide_w) / 1280.0 + 0.5));
 }
-uint32_t HostW(uint32_t width) { return uint32_t(HostX(int32_t(width))); }
-// A viewport edge: a whole game pixel lands where HostX puts it.
+int32_t HostY(int32_t y) {
+    return int32_t(std::floor(double(y) * double(g_wide_h) / 720.0 + 0.5));
+}
+uint32_t HostW(uint32_t width) { return uint32_t(std::max(HostX(int32_t(width)), 1)); }
+uint32_t HostH(uint32_t height) { return uint32_t(std::max(HostY(int32_t(height)), 1)); }
+// A viewport edge: a whole game pixel lands where HostX and HostY put it.
 float HostXf(float x) {
     const float whole = std::round(x);
     if (std::fabs(x - whole) < 1e-4f && std::fabs(whole) < 65536.0f) return float(HostX(int32_t(whole)));
     return float(double(x) * double(g_wide_w) / 1280.0);
 }
+float HostYf(float y) {
+    const float whole = std::round(y);
+    if (std::fabs(y - whole) < 1e-4f && std::fabs(whole) < 65536.0f) return float(HostY(int32_t(whole)));
+    return float(double(y) * double(g_wide_h) / 720.0);
+}
 plume::RenderViewport HostViewport(const plume::RenderViewport& v) {
-    const float s = float(g_scale);
     const float x0 = HostXf(v.x), x1 = HostXf(v.x + v.width);
-    return plume::RenderViewport(x0, v.y * s, x1 - x0, v.height * s, v.minDepth, v.maxDepth);
+    const float y0 = HostYf(v.y), y1 = HostYf(v.y + v.height);
+    return plume::RenderViewport(x0, y0, x1 - x0, y1 - y0, v.minDepth, v.maxDepth);
 }
 plume::RenderRect HostRect(const plume::RenderRect& r) {
-    const int32_t s = int32_t(g_scale);
-    return plume::RenderRect(HostX(r.left), r.top * s, HostX(r.right), r.bottom * s);
+    return plume::RenderRect(HostX(r.left), HostY(r.top), HostX(r.right), HostY(r.bottom));
 }
 
 // The wide picture, stage two: the game's 2D (HUD, menus, text, the title logo,
@@ -1584,7 +1673,7 @@ bool Hud2DOn() {
         const char* p = std::getenv("RL_ASPECT_HUD");
         return p != nullptr && p[0] == '0';
     }();
-    return !off && g_wide_w != 1280 * g_scale;
+    return !off && std::fabs(g_aspect - 16.0f / 9.0f) >= 0.001f;
 }
 // The centre block: host pixels per game pixel (both ways), its corner, and
 // the squeeze of the screen's -1..1 across (kx) and down (ky).
@@ -1594,24 +1683,30 @@ struct CentreBlock {
 };
 CentreBlock GetCentreBlock() {
     CentreBlock b;
-    b.k = std::min(double(g_wide_w) / 1280.0, double(g_scale));
+    const double down = double(g_wide_h) / 720.0;
+    b.k = std::min(double(g_wide_w) / 1280.0, down);
     b.x0 = std::floor((double(g_wide_w) - 1280.0 * b.k) * 0.5 + 0.5);
-    b.y0 = std::floor((720.0 * double(g_scale) - 720.0 * b.k) * 0.5 + 0.5);
+    b.y0 = std::floor((double(g_wide_h) - 720.0 * b.k) * 0.5 + 0.5);
     b.kx = float(1280.0 * b.k / double(g_wide_w));
-    b.ky = float(b.k / double(g_scale));
+    b.ky = float(b.k / down);
     return b;
 }
+// A piece of the race HUD that belongs at an edge of the picture ([Graphics]
+// hud_position = edges, rl_hud.cpp) is moved from its place in the block by the
+// room beside the block: `side` is -1 for the left edge, 1 for the right, 0
+// for the block.
+//
 // A scissor rectangle of the game's (in its 1280x720 pixels) in the block.
-plume::RenderRect CentredRect(const plume::RenderRect& r) {
+plume::RenderRect CentredRect(const plume::RenderRect& r, int side) {
     const CentreBlock b = GetCentreBlock();
-    auto x = [&](int32_t v) { return int32_t(std::floor(b.x0 + v * b.k + 0.5)); };
+    auto x = [&](int32_t v) { return int32_t(std::floor(b.x0 * (1 + side) + v * b.k + 0.5)); };
     auto y = [&](int32_t v) { return int32_t(std::floor(b.y0 + v * b.k + 0.5)); };
     return plume::RenderRect(x(r.left), y(r.top), x(r.right), y(r.bottom));
 }
 // A viewport of the game's (in its 1280x720 pixels) in the block.
-plume::RenderViewport CentredViewport(const plume::RenderViewport& v) {
+plume::RenderViewport CentredViewport(const plume::RenderViewport& v, int side) {
     const CentreBlock b = GetCentreBlock();
-    return plume::RenderViewport(float(b.x0 + v.x * b.k), float(b.y0 + v.y * b.k), float(v.width * b.k),
+    return plume::RenderViewport(float(b.x0 * (1 + side) + v.x * b.k), float(b.y0 + v.y * b.k), float(v.width * b.k),
                                  float(v.height * b.k), v.minDepth, v.maxDepth);
 }
 constexpr uint64_t kVs2D = 0x4a2932a751d9bb63ull;      // the game's 2D
@@ -1626,8 +1721,10 @@ constexpr uint64_t kVsQuad = 0x219c554973579045ull;    // the post chain's quads
 // a piece that touches no edge).
 enum Hud2DKind { kNot2D = 0, k2D = 1, k2DLayer = 2, k2DViewport = 3 };
 Hud2DKind Hud2DKindOf(uint64_t vs_hash, uint32_t target_width, bool up) {
-    if (!Hud2DOn() || target_width != 1280) return kNot2D;
-    if (up && vs_hash == kVs2D) return k2D;
+    if (target_width != 1280) return kNot2D;
+    // Corners marked by rl_hud.cpp come off here whatever the picture's shape is.
+    if (up && vs_hash == kVs2D && (Hud2DOn() || rl_hud::MarksPossible())) return k2D;
+    if (!Hud2DOn()) return kNot2D;
     if (up && vs_hash == kVsLayer) return k2DLayer;
     if (!up && vs_hash == kVsQuad) return k2DViewport;   // still to be checked: HudQuadInside
     return kNot2D;
@@ -1646,11 +1743,58 @@ bool HudQuadInside(const uint8_t* data, uint32_t stride, uint32_t size, int32_t 
     }
     return true;
 }
+// RL_PLUME_TRACE_2D=<swap>[,<swap>...]: lists the 2D draws of those frames: the
+// shaders, the target, the box the corners cover (in the game's 1280x720
+// pixels) and the return addresses up the game's stack, which say what drew it.
+bool Trace2DNow() {
+    static const std::vector<uint64_t> frames = [] {
+        std::vector<uint64_t> list;
+        for (const char* p = std::getenv("RL_PLUME_TRACE_2D"); p != nullptr && *p != '\0';) {
+            char* end = nullptr;
+            list.push_back(std::strtoull(p, &end, 10));
+            if (end == p || *end != ',') break;
+            p = end + 1;
+        }
+        return list;
+    }();
+    return !frames.empty() && std::find(frames.begin(), frames.end(), g_swaps) != frames.end();
+}
+void Trace2D(const PPCContext& ctx, const uint8_t* base, uint64_t vs, uint64_t ps, uint32_t target_w, uint32_t target_h,
+             bool up, const uint8_t* data, uint32_t stride, uint32_t size, uint32_t position) {
+    const bool two_d = up && (vs == kVs2D || vs == kVsLayer);
+    if (!two_d && !(!up && vs == kVsQuad && size / stride <= 16)) return;
+    float lo[2] = {1e9f, 1e9f}, hi[2] = {-1e9f, -1e9f};
+    for (uint32_t v = 0; v < size / stride; ++v) {
+        for (uint32_t k = 0; k < 2; ++k) {
+            const float c = LoadBEFloat(data + size_t(v) * stride + position + 4 * k);
+            lo[k] = std::min(lo[k], c);
+            hi[k] = std::max(hi[k], c);
+        }
+    }
+    std::string callers = fmt::format("{:08X}", uint32_t(ctx.lr));
+    uint32_t sp = ctx.r1.u32;
+    for (int depth = 0; depth < 12; ++depth) {
+        const uint8_t* p = rl_guest_mem::Resolve(base, sp, 4);
+        const uint32_t up_sp = p != nullptr ? LoadBE32(p) : 0;
+        const uint8_t* r = up_sp > sp ? rl_guest_mem::Resolve(base, up_sp - 8, 4) : nullptr;
+        if (r == nullptr) break;
+        callers += fmt::format(" {:08X}", LoadBE32(r));
+        sp = up_sp;
+    }
+    REXLOG_WARN("rl_plume: 2D at swap {}: vs {:08X} ps {:08X} {}x{} {} vertices, x {:.0f}..{:.0f} y {:.0f}..{:.0f}, from {}",
+                g_swaps, uint32_t(vs >> 32), uint32_t(ps >> 32), target_w, target_h, size / stride,
+                (lo[0] + 1.0f) * 640.0f, (hi[0] + 1.0f) * 640.0f, (1.0f - hi[1]) * 360.0f, (1.0f - lo[1]) * 360.0f,
+                callers);
+}
 // The host vertices of such a draw, already converted: position (two floats
 // at position) and, for a layer piece, texture coordinates (two floats at
-// texcoord, or -1 for none).
-void Squeeze2DVertices(uint8_t* vertices, uint32_t count, uint32_t stride, uint32_t position, int32_t texcoord) {
-    const CentreBlock b = GetCentreBlock();
+// texcoord, or -1 for none). A corner marked by rl_hud.cpp goes to its edge
+// instead: squeezed the same, then moved by the room beside the block. Returns
+// the side (-1, 1) when all of the draw went to one, else 0.
+int Squeeze2DVertices(uint8_t* vertices, uint32_t count, uint32_t stride, uint32_t position, int32_t texcoord) {
+    CentreBlock b;
+    if (Hud2DOn()) b = GetCentreBlock();
+    int draw_side = 2;   // none seen yet
     // On an edge: within about three game pixels of it. Only ON it: a piece
     // that reaches past the edge (the ring that grows out of the rev counter
     // at a gear change) is squeezed whole, or it would be pulled out of shape.
@@ -1662,8 +1806,11 @@ void Squeeze2DVertices(uint8_t* vertices, uint32_t count, uint32_t stride, uint3
         uint8_t* v = vertices + size_t(i) * stride;
         float p[2];
         std::memcpy(p, v + position, sizeof(p));
-        const bool keep_x = on_edge(p[0]), keep_y = on_edge(p[1]);
-        if (!keep_x) p[0] *= b.kx;
+        const int side = p[0] < -0.5f * rl_hud::kMark ? -1 : p[0] > 0.5f * rl_hud::kMark ? 1 : 0;
+        p[0] -= float(side) * rl_hud::kMark;
+        draw_side = draw_side == 2 || draw_side == side ? side : 0;
+        const bool keep_x = side == 0 && on_edge(p[0]), keep_y = on_edge(p[1]);
+        if (!keep_x) p[0] = p[0] * b.kx + float(side) * (1.0f - b.kx);
         if (!keep_y) p[1] *= b.ky;
         std::memcpy(v + position, p, sizeof(p));
         if (texcoord >= 0) {
@@ -1675,11 +1822,12 @@ void Squeeze2DVertices(uint8_t* vertices, uint32_t count, uint32_t stride, uint3
             std::memcpy(v + texcoord, t, sizeof(t));
         }
     }
+    return draw_side == 2 ? 0 : draw_side;
 }
 
 struct HostImage {
     std::unique_ptr<plume::RenderTexture> texture;
-    uint32_t width = 0, height = 0;   // the game's size; the texture is g_scale times that
+    uint32_t width = 0, height = 0;   // the game's size; the texture is HostW x HostH of it
     plume::RenderFormat format = plume::RenderFormat::UNKNOWN;
     plume::RenderTextureLayout layout = plume::RenderTextureLayout::UNKNOWN;
     uint32_t slot = 0;    // its slot in the texture heap, for a resolved texture
@@ -2651,7 +2799,7 @@ HostImage* GetTarget(uint32_t place, uint32_t width, uint32_t height, uint32_t f
         SayOnce(fmt::format("a render target of {}x{}", width, height));
         return nullptr;
     }
-    const uint32_t host_w = HostW(width), host_h = height * g_scale;
+    const uint32_t host_w = HostW(width), host_h = HostH(height);
     image.texture = g_device->createTexture(depth ? plume::RenderTextureDesc::DepthTarget(host_w, host_h, host)
                                                   : plume::RenderTextureDesc::ColorTarget(host_w, host_h, host));
     if (image.texture == nullptr) return nullptr;
@@ -2702,6 +2850,7 @@ struct Recorded {
     const plume::RenderPipeline* pipeline = nullptr;
     bool layout = false, viewport_valid = false, scissor_valid = false;
     bool viewport_centred = false, scissor_centred = false;   // the game's 2D in the centre block
+    int viewport_side = 0, scissor_side = 0;                  // or moved from it to an edge
     plume::RenderViewport viewport;
     plume::RenderRect scissor;
 };
@@ -2902,9 +3051,15 @@ bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFo
 // in no picture the game draws: here it goes into the last copy into the
 // window. Rally's ramp lifts the middle (128 shows as 140). Returns whether
 // there is a ramp to apply; false for one that changes nothing.
-// RL_PLUME_NO_GAMMA=1 leaves it out.
+// [Graphics] gamma_ramp = off, or RL_PLUME_NO_GAMMA=1 for one run, leaves it out.
 bool PrepareGammaRamp(const uint8_t* device) {
-    static const bool off = std::getenv("RL_PLUME_NO_GAMMA") != nullptr;
+    static const bool env_off = std::getenv("RL_PLUME_NO_GAMMA") != nullptr;
+    const bool off = env_off || !g_gamma_ramp_request.load();
+    static bool said_off = false;
+    if (off != said_off) {
+        said_off = off;
+        REXLOG_WARN("rl_plume: display gamma ramp {}", off ? "off" : "on");
+    }
     if (off || device == nullptr || !EnsureBlit() || g_blit_ps_ramp == nullptr) return false;
     const uint8_t* ramp = device + 15280;
     const uint64_t hash = Fnv(ramp, 1536);
@@ -2992,7 +3147,7 @@ uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t) {
             image.slot = 0;
         }
         auto texture = g_device->createTexture(
-            plume::RenderTextureDesc::ColorTarget(HostW(depth.width), depth.height * g_scale, format));
+            plume::RenderTextureDesc::ColorTarget(HostW(depth.width), HostH(depth.height), format));
         if (texture == nullptr) return 0;
         image.slot = TakeTextureSlot();
         if (image.slot == 0) return 0;
@@ -3967,6 +4122,7 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     if (!OpenFrame()) return kNoMemory;
 
     const Hud2DKind hud2d = Hud2DKindOf(vs_hash, targets.color->width, call.up_data != 0);
+    int hud_side = 0;   // a piece of the race HUD that went to an edge of the picture (rl_hud.cpp)
 
     // Where each stream's vertices are in guest memory.
     part.emplace(kTimeVertices);
@@ -4017,6 +4173,13 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         if (src.data == nullptr || src.stride == 0) return kNoMemory;
         for (const ElementPlan& e : layout.plan) {
             if (e.slot == slot && e.src_offset + e.src_bytes > src.stride) return kVertexLayout;
+        }
+    }
+    if (Trace2DNow()) {
+        for (const ElementPlan& e : layout.plan) {
+            if (e.slot != 0 || !e.position || e.float_components < 2) continue;
+            Trace2D(ctx, base, vs_hash, ps_hash, targets.color->width, targets.color->height, call.up_data != 0,
+                    sources[0].data, sources[0].stride, sources[0].size, e.src_offset);
         }
     }
 
@@ -4198,7 +4361,8 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
                 }
             }
             if (slot == 0 && squeeze_position >= 0) {
-                Squeeze2DVertices(vb.cpu, host_count, host_stride, uint32_t(squeeze_position), squeeze_texcoord);
+                hud_side =
+                    Squeeze2DVertices(vb.cpu, host_count, host_stride, uint32_t(squeeze_position), squeeze_texcoord);
             }
             views[slot] = plume::RenderVertexBufferView(vb.buffer->at(vb.offset), host_count * host_stride);
         }
@@ -4369,7 +4533,7 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // given yet (they take one number). Not seen on screen (2026-12-22: the
     // start line at 21:9 with the across number instead differs only by the
     // waving grass and the clock).
-    const float pixel_scale = 1.0f / float(g_scale);
+    const float pixel_scale = 720.0f / float(g_wide_h);
     std::memcpy(&shared[17][1], &pixel_scale, sizeof(pixel_scale));
     std::memcpy(cb_shared.cpu, shared, sizeof(shared));
 
@@ -4427,28 +4591,33 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
             }
         }
         viewport_centred = HudQuadInside(sources[0].data, sources[0].stride, sources[0].size, position_offset);
+        if (viewport_centred && rl_hud::RingAtEdge()) hud_side = 1;
     }
-    const bool scissor_centred = (hud2d == k2D || hud2d == k2DLayer || viewport_centred) &&
+    const bool scissor_centred = Hud2DOn() && (hud2d == k2D || hud2d == k2DLayer || viewport_centred) &&
                                  LoadBE32(device + dev::kScissorEnable) != 0;
-    if (!g_rec.viewport_valid || g_rec.viewport_centred != viewport_centred || g_rec.viewport.x != viewport.x ||
+    const int viewport_side = viewport_centred ? hud_side : 0, scissor_side = scissor_centred ? hud_side : 0;
+    if (!g_rec.viewport_valid || g_rec.viewport_centred != viewport_centred ||
+        g_rec.viewport_side != viewport_side || g_rec.viewport.x != viewport.x ||
         g_rec.viewport.y != viewport.y || g_rec.viewport.width != viewport.width ||
         g_rec.viewport.height != viewport.height || g_rec.viewport.minDepth != viewport.minDepth ||
         g_rec.viewport.maxDepth != viewport.maxDepth) {
         const plume::RenderViewport host_viewport =
-            viewport_centred ? CentredViewport(viewport) : HostViewport(viewport);
+            viewport_centred ? CentredViewport(viewport, viewport_side) : HostViewport(viewport);
         g_cmd->setViewports(&host_viewport, 1);
         g_rec.viewport = viewport;
         g_rec.viewport_valid = true;
         g_rec.viewport_centred = viewport_centred;
+        g_rec.viewport_side = viewport_side;
     }
-    if (!g_rec.scissor_valid || g_rec.scissor_centred != scissor_centred || g_rec.scissor.left != scissor.left ||
-        g_rec.scissor.top != scissor.top || g_rec.scissor.right != scissor.right ||
+    if (!g_rec.scissor_valid || g_rec.scissor_centred != scissor_centred || g_rec.scissor_side != scissor_side ||
+        g_rec.scissor.left != scissor.left || g_rec.scissor.top != scissor.top || g_rec.scissor.right != scissor.right ||
         g_rec.scissor.bottom != scissor.bottom) {
-        const plume::RenderRect host_scissor = scissor_centred ? CentredRect(scissor) : HostRect(scissor);
+        const plume::RenderRect host_scissor = scissor_centred ? CentredRect(scissor, scissor_side) : HostRect(scissor);
         g_cmd->setScissors(&host_scissor, 1);
         g_rec.scissor = scissor;
         g_rec.scissor_valid = true;
         g_rec.scissor_centred = scissor_centred;
+        g_rec.scissor_side = scissor_side;
     }
     g_cmd->setVertexBuffers(0, views, uint32_t(layout.streams.size()), layout.slots.data());
     if (call.indexed) {
@@ -4529,7 +4698,7 @@ void RecordPassDump(HostImage& image, uint32_t address) {
     }
     PassDump d;
     d.width = HostW(image.width);
-    d.height = image.height * g_scale;
+    d.height = HostH(image.height);
     d.row_texels = (d.width + 63u) & ~63u;   // rows of a multiple of 256 bytes
     d.address = address;
     d.index = uint32_t(g_pass_dumps.size());
@@ -4629,8 +4798,8 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
             image.slot = 0;
         }
         auto texture = g_device->createTexture(
-            scaled ? plume::RenderTextureDesc::ColorTarget(HostW(dest.width), dest.height * g_scale, host_format)
-                   : plume::RenderTextureDesc::Texture2D(HostW(dest.width), dest.height * g_scale, 1, host_format));
+            scaled ? plume::RenderTextureDesc::ColorTarget(HostW(dest.width), HostH(dest.height), host_format)
+                   : plume::RenderTextureDesc::Texture2D(HostW(dest.width), HostH(dest.height), 1, host_format));
         if (texture == nullptr) return;
         image.slot = TakeTextureSlot();
         if (image.slot == 0) return;
@@ -4696,18 +4865,18 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
     } else if (x1 > x0 && y1 > y0) {
         Transition(*source, plume::RenderTextureLayout::COPY_SOURCE);
         Transition(image, plume::RenderTextureLayout::COPY_DEST);
-        const int32_t k = int32_t(g_scale);
-        // Across, HostX rounds each edge on its own, so a box that lands at a
-        // different x than it starts at could come out a pixel wider than the
-        // room left in the destination: kept inside it (D3D12 refuses the copy
-        // otherwise). At 16:9 nothing is cut.
-        const int32_t hx0 = HostX(x0), hdx = HostX(dx);
+        // HostX and HostY round each edge on their own, so a box that lands at
+        // a different place than it starts at could come out a pixel larger
+        // than the room left in the destination: kept inside it (D3D12 refuses
+        // the copy otherwise). At 16:9 and a whole number nothing is cut.
+        const int32_t hx0 = HostX(x0), hdx = HostX(dx), hy0 = HostY(y0), hdy = HostY(dy);
         const int32_t hx1 = std::min(HostX(x1), hx0 + int32_t(HostW(image.width)) - hdx);
-        if (hx1 > hx0) {
-            const plume::RenderBox box(hx0, y0 * k, hx1, y1 * k);
+        const int32_t hy1 = std::min(HostY(y1), hy0 + int32_t(HostH(image.height)) - hdy);
+        if (hx1 > hx0 && hy1 > hy0) {
+            const plume::RenderBox box(hx0, hy0, hx1, hy1);
             g_cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(image.texture.get()),
                                      plume::RenderTextureCopyLocation::Subresource(source->texture.get()),
-                                     uint32_t(hdx), uint32_t(dy * k), 0, &box);
+                                     uint32_t(hdx), uint32_t(hdy), 0, &box);
         }
         g_fb_dirty = true;
         source->fresh = false;
@@ -4775,6 +4944,7 @@ std::unique_ptr<plume::RenderDescriptorSet> g_imgui_smp_linear;
 std::unique_ptr<plume::RenderDescriptorSet> g_imgui_smp_nearest;
 rex::ui::ImGuiDrawer* g_imgui_drawer = nullptr;   // the SDK's drawer, handed over by main.cpp (not owned)
 std::function<void()> g_imgui_predraw;            // app hook, runs inside SwapLocked before each overlay Draw
+std::function<void()> g_imgui_prepare;            // app hook, outside the overlay's pass (SetOverlayPrepare)
 bool g_imgui_font_warmed = false;                 // the font atlas has been uploaded
 // Valid only while the overlay pass records (set around ImGuiDrawer::Draw).
 plume::RenderCommandList* g_imgui_cmd = nullptr;
@@ -4992,6 +5162,8 @@ class PlumeImmediateDrawer : public rex::ui::ImmediateDrawer {
 
         if (g_imgui_cmd != nullptr) {
             // The overlay pass is recording: no copy now. Filled at the next OverlayBeforeAcquire.
+            REXLOG_WARN("rl_plume: overlay texture {}x{} made INSIDE the overlay pass; filled at the next frame", width,
+                        height);
             std::lock_guard<std::mutex> lock(g_imgui_pending_mutex);
             g_imgui_pending.push_back(tex.get());
             return tex;
@@ -5121,6 +5293,10 @@ void OverlayBeforeAcquire() {
         rex::ui::AppUIDrawContext warm(1280, 720);
         g_imgui_drawer->Draw(warm);
     }
+    // Textures the app has for the overlay (not before the font atlas is up: the
+    // first texture that is made marks it as done), then those a dialog asked for
+    // during the last pass.
+    if (g_imgui_prepare && g_imgui_font_warmed) g_imgui_prepare();
     FlushOverlayUploads();
 }
 
@@ -5147,6 +5323,7 @@ void RecordOverlay(uint32_t backbuffer_w, uint32_t backbuffer_h) {
 void OverlayShutdown() {
     g_imgui_drawer = nullptr;   // the SDK's object: merely dropped
     g_imgui_predraw = nullptr;
+    g_imgui_prepare = nullptr;
     g_imgui_cmd = nullptr;
     g_imgui_pipeline.reset();
     g_imgui_layout.reset();
@@ -5202,7 +5379,13 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
             const float shown_w = float(front->width) * g_aspect / (16.0f / 9.0f);
             const float fit = std::min(sw / shown_w, sh / float(front->height));
             const float w = shown_w * fit, h = float(front->height) * fit;
-            const plume::RenderViewport viewport((sw - w) * 0.5f, (sh - h) * 0.5f, w, h);
+            plume::RenderViewport viewport((sw - w) * 0.5f, (sh - h) * 0.5f, w, h);
+            if (g_window_sized && std::fabs(w - float(g_wide_w)) < 1.5f && std::fabs(h - float(g_wide_h)) < 1.5f) {
+                // Drawn for this window: a copy, one pixel to one.
+                viewport = plume::RenderViewport(std::floor((sw - float(g_wide_w)) * 0.5f),
+                                                 std::floor((sh - float(g_wide_h)) * 0.5f), float(g_wide_w),
+                                                 float(g_wide_h));
+            }
             const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
             const bool ramp = PrepareGammaRamp(rl_guest_mem::Resolve(base, ctx.r3.u32, 15280 + 1536));
             Blit(*front, g_backbuffer_fbs[index].get(), kColorFormat, viewport, whole, 1.0f, true, false, 0.0f, 0, -1,
@@ -5273,15 +5456,10 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     // here, between two frames: every picture the game draws into is let go and
     // made again at the new size as the next frame asks for it. Nothing may
     // still be running against them.
-    const uint32_t wanted = WantedScale();
     const float wanted_aspect = rl_aspect::Wanted();
-    if (wanted != g_scale || WideWidth(wanted, wanted_aspect) != g_wide_w || wanted_aspect != g_aspect) {
-        for (uint32_t i = 0; i < 2; ++i) {
-            if (g_fence_pending[i]) {
-                g_queue->waitForCommandFence(g_fences[i].get());
-                g_fence_pending[i] = false;
-            }
-        }
+    const FrameSize wanted = WantedFrame(wanted_aspect);
+    if (wanted.w != g_wide_w || wanted.h != g_wide_h || wanted.window != g_window_sized || wanted_aspect != g_aspect) {
+        WaitForFramesInFlight();
         for (auto& [address, image] : g_resolved) ReleaseTextureSlot(image.slot);
         for (auto& [key, view] : g_depth_views) ReleaseTextureSlot(view.image.slot);
         g_framebuffers.clear();
@@ -5291,11 +5469,7 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
         g_bound_fb = nullptr;
         g_fb_dirty = true;
         g_rec = Recorded();
-        g_scale = wanted;
-        g_aspect = wanted_aspect;
-        g_wide_w = WideWidth(g_scale, g_aspect);
-        REXLOG_WARN("rl_plume: internal resolution {} times the game's, picture shape {:.4f}:1 ({}x{})", g_scale,
-                    g_aspect, g_wide_w, 720 * g_scale);
+        TakeFrameSize(wanted, wanted_aspect);
     }
     // Slots given back while this set's last frame was recorded: free now, and
     // pointed at the white texel until something takes them.
@@ -5377,6 +5551,18 @@ void SetOverlayPreDraw(std::function<void()> fn) {
     g_imgui_predraw = std::move(fn);
 }
 
+void SetOverlayPrepare(std::function<void()> fn) {
+    std::lock_guard<RendererMutex> lock(g_mutex);
+    g_imgui_prepare = std::move(fn);
+}
+
+bool TryBetweenDraws(const std::function<void()>& fn) {
+    std::unique_lock<RendererMutex> lock(g_mutex, std::try_to_lock);
+    if (!lock.owns_lock()) return false;
+    fn();
+    return true;
+}
+
 // The set-up window's frame: daytona_recomp's PresentOverlayOnly on this
 // renderer's objects. No game frame is open (the game has not started), so the
 // frame's own command list and fence are free; the frame is waited for before
@@ -5430,6 +5616,11 @@ bool PresentOverlayOnly() {
 }
 
 void SetVsync(bool on) { g_vsync_request.store(on); }
+bool Vsync() { return TearFreePresent(); }
+void WindowPixels(uint32_t& width, uint32_t& height) {
+    width = g_window_w_shown.load();
+    height = g_window_h_shown.load();
+}
 
 void SetShaderFileFolder(const std::filesystem::path& folder) {
     std::lock_guard<std::mutex> lock(g_shaders_mutex);
@@ -5454,11 +5645,11 @@ void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size) {
 }
 
 void SetAnisotropicFiltering(int level) { g_aniso_request.store(level); }
+void SetGammaRamp(bool on) { g_gamma_ramp_request.store(on); }
 void SetInternalResolutionScale(int scale) { g_scale_request.store(scale); }
-int InternalResolutionScale() { return int(g_scale); }
 void InternalSize(uint32_t& width, uint32_t& height) {
     width = g_wide_w;
-    height = 720 * g_scale;
+    height = g_wide_h;
 }
 
 void SetHostWindow(void* native_handle) {

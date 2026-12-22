@@ -40,8 +40,10 @@ void AfterRaceTicks(uint8_t* acc);
 // From the game's XInputGetState, after it ran (`user` as the game asked,
 // `state_ea` its X_INPUT_STATE): paused, the game is handed a pad at rest
 // (connected, nothing pressed); afterwards the release rule below applies. The
-// keyboard and the mouse buttons reach the game only here: the SDK's keyboard
-// driver turns them into buttons, triggers and sticks of user 0's pad.
+// same while the settings menu has the input (rl_menu.h), with no pause: the
+// race and the sound go on. The keyboard and the mouse buttons reach the game
+// only here: the SDK's keyboard driver turns them into buttons, triggers and
+// sticks of user 0's pad.
 void FilterPad(uint8_t* base, uint32_t user, uint32_t state_ea);
 
 // From the game's XInputGetKeystroke(Ex): true = hand the game "no keystroke"
@@ -56,12 +58,19 @@ bool DropKeystrokes();
 // What is "held": each of the 16 buttons, each trigger past XInput's trigger
 // threshold, each stick out of XInput's dead zone (bits 16..19 of the masks).
 // At every read the game makes while not paused, Filter notes what the game
-// was handed. Arm() is called when the pause (or the menu) ends; at the next
+// was handed. Arm() is called when the pause ends; at the next
 // read, whatever is held now that the game had NOT been handed held before the
 // pause is kept from it (button up, trigger 0, stick centred) until it has been
 // seen let go once. What the game already saw held (the accelerator held
 // through the menu, a steering stick) carries on at once: it is no new press.
-// Not thread-safe: the caller keeps Arm and Filter apart.
+// After the settings menu (AfterMenu) it is another rule, the library's
+// (ports_menu.h, "Input"): only BUTTONS held now are kept, all of them, for the
+// game was handed none while the menu was open and would take each for a new
+// press. The triggers and the sticks act as soon as the menu gives the input
+// back: a player who closes the menu with the accelerator down wants to drive
+// on. The menu gives it back when no key, no button and no stick past half way
+// is held any more, or one second after the close (the library's rule).
+// Not thread-safe: the caller keeps Arm, AfterMenu and Filter apart.
 // RL_TEST_PAUSE_RELEASE=off turns the rule off (a control for its test).
 struct PadReading {
     uint16_t buttons = 0;
@@ -75,6 +84,8 @@ public:
     static uint32_t Held(const PadReading& r);
     // The pause has ended: applied at the next Filter.
     void Arm();
+    // The settings menu has given the input back: likewise.
+    void AfterMenu();
     // What the game is about to be handed, changed in place. Returns the parts
     // kept from it (0: untouched).
     uint32_t Filter(PadReading& r, uint32_t user);
@@ -83,6 +94,7 @@ private:
     uint32_t seen_ = 0;      // held in what the game was last handed
     uint32_t kept_ = 0;      // held at the resume, new to the game, not yet let go
     bool armed_ = false;
+    bool after_menu_ = false;
 };
 
 }  // namespace rl_pause

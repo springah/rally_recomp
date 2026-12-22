@@ -6,6 +6,8 @@
 // KeDelayExecutionThread; sub_821A4058 is its SetWaitableTimer (handle, due
 // time, period in ms, ...), which calls NtSetTimerEx.
 
+#include "rl_timing_probe.h"
+
 #include "rally_init.h"
 #include "rl_pause.h"
 
@@ -53,6 +55,32 @@ void Note(uint32_t asked_ms, double took_ms) {
 }
 
 }  // namespace
+
+namespace rl_timing {
+
+HookTime::HookTime() : start_(On() ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
+
+HookTime::~HookTime() {
+    if (!On()) return;
+    // One thread: the game's, which presents.
+    static int calls = 0, over = 0;
+    static double sum = 0.0, longest = 0.0;
+    static std::chrono::steady_clock::time_point reported = start_;
+    const auto now = std::chrono::steady_clock::now();
+    const double ms = std::chrono::duration<double, std::milli>(now - start_).count();
+    ++calls;
+    sum += ms;
+    longest = std::max(longest, ms);
+    over += ms > 1.0 ? 1 : 0;
+    if (now - reported < std::chrono::seconds(5)) return;
+    REXLOG_WARN("rl_timing: the overlay's hook in the last 5 s: {} calls, {:.4f} ms each, the longest {:.3f} ms, {} over 1 ms",
+                calls, sum / calls, longest, over);
+    reported = now;
+    calls = over = 0;
+    sum = longest = 0.0;
+}
+
+}  // namespace rl_timing
 
 REX_HOOK_RAW(sub_821BB3F0) {
     if (!On()) {

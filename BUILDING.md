@@ -71,12 +71,23 @@ cmake --build out/build/win-amd64-release --target rally
 
 The [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) is a submodule at
 `thirdparty/rexglue-sdk`, pinned at a recorded commit of the
-[springah/rexglue-sdk](https://github.com/springah/rexglue-sdk) fork
-(branch `fix/win-repeating-timer` at `56ae554`: daytona_recomp v1.2.16's
-pin plus two changes this game needs, the `physical_alloc_slack` setting and
-repeating timers that hold their period on Windows, without which a race
-runs at about half speed). Set `REXSDK_DIR` at
-configure time to build against another checkout.
+[springah/rexglue-sdk](https://github.com/springah/rexglue-sdk) fork (branch
+`unified/main`). This game needs two changes of it: the `physical_alloc_slack`
+setting (`02c6106`), and repeating timers that hold their period on Windows,
+without which a race runs at about half speed. Both are in `unified/main`; the
+second is `a42ceee`, the commit this repository pins. An SDK without it builds
+and runs, too slowly. Set `REXSDK_DIR` at configure time to build against
+another checkout.
+
+The in-game settings menu is the `ports_menu` library, shared with the sibling
+ports, a source folder of its own that is expected in `thirdparty/ports_menu`;
+with it elsewhere, add `-DRALLY_PORTS_MENU_DIR=<path>` to the first line of
+step 3. It uses the Dear ImGui the SDK builds. Its second part,
+`ports_menu_rexglue` (folder `rexglue/`), has what any game on this SDK needs
+around the menu; `src/rl_menu*` has this game's settings, pages and words. The
+library is not a submodule yet, so a clone does not bring it, and `build.ps1`
+needs it in `thirdparty/ports_menu` (or a build folder that was configured with
+the path once).
 
 Function-entry seeds the analyzer cannot find on its own live in
 `rally_functions.toml`.
@@ -174,9 +185,12 @@ on Windows (a test switch; it draws the same pictures). When D3D12 offers no
 device the renderer tries Vulkan by itself; when neither works a message box
 says so and the game ends.
 
-Under the native renderer F4 opens the settings screen, and `rally.ini` beside
-the executable (written at the first run) holds the settings, with the same
-sections and keys as daytona_recomp's `daytona.ini`.
+Under the native renderer F4 (or Start+Back, or both sticks pressed in) opens
+the settings menu, which `src/rl_menu*.cpp` fills, and `rally.ini` beside the
+executable (written at the first run) holds the settings, with the same
+sections and keys as daytona_recomp's `daytona.ini`. The game goes on behind the
+menu and gets no input while it is open. Under the emulated renderer F4 opens the
+SDK's own settings dialog.
 
 Switches for looking into the native renderer (environment variables):
 
@@ -191,7 +205,9 @@ Switches for looking into the native renderer (environment variables):
   draw with that shader and how many were written directly.
   `RL_PLUME_LOG_LAYOUTS=1` logs each vertex layout the renderer builds.
 - `RL_PACING_LOG=1` logs the game's own frame pacing values at Swap and the
-  sleeps and timers it asks for (works with the emulated renderer too).
+  sleeps and timers it asks for (works with the emulated renderer too), how near
+  the sound came to running dry, and what the overlay's hook (the settings menu)
+  took of the game's frame.
 - `RL_PLUME_SYNC=1` waits for the GPU at every frame, `RL_PLUME_NO_KEPT_BUFFERS=1`
   converts vertices at every draw, `RL_PLUME_SKIP_INDEXED=1` skips the indexed
   draws: for comparing frame times. `RL_PLUME_NO_CULL=1` draws both faces of
@@ -199,7 +215,7 @@ Switches for looking into the native renderer (environment variables):
 - `RL_PLUME_LOG_CONVERTED=1` lists, in each report, the buffers whose vertices
   were converted at the draw instead of kept, and why.
 - `RL_PLUME_SCALE=2` draws at that internal resolution whatever `[Graphics]
-  internal_resolution_scale` says (0 = the window's), and
+  internal_resolution_scale` says (0 = the window's own size), and
   `RL_TEST_SCALE=<swap>:<scale>` picks that scale at that swap, as the settings
   row would.
 - `RL_ASPECT=21:9` draws the picture at that shape whatever `[Graphics]
@@ -212,8 +228,15 @@ Switches for looking into the native renderer (environment variables):
   that off (the 2D stretched with the picture, as before it).
   `[Display] resolution` in `rally.ini` sets the window's size, also over
   `--window_width` / `--window_height` on the command line.
+- `RL_HUD_POSITION=edges` (or `centre`) places the race HUD so whatever `[Graphics]
+  hud_position` says, and `RL_TEST_HUD_POSITION=<swap>:edges[,<swap>:centre...]`
+  picks it at those swaps, as the settings row would. For finding out what makes a
+  piece of the HUD (`src/rl_hud.cpp`): `RL_HUD_LOG=1` names, once each, the places
+  in the game that add a quad to a 2D list, and
+  `RL_PLUME_TRACE_2D=<swap>[,<swap>...]` lists the 2D draws of those frames.
 - `RL_PLUME_NO_GAMMA=1` leaves the game's display gamma ramp out of the last
-  copy into the window, and `RL_GAMMA_LOG=1` prints some of the ramp's entries.
+  copy into the window whatever `[Graphics] gamma_ramp` says, and
+  `RL_GAMMA_LOG=1` prints some of the ramp's entries.
   `RL_PLUME_ANISO=<n>` overrides `[Graphics] anisotropic_filtering` (-1 the
   game's, 0 none, 2 to 16), `RL_PLUME_LOG_SAMPLERS=1` lists each sampler's
   settings as it is first made, and `RL_PLUME_TEST_BIAS=<levels>` adds to every
@@ -235,16 +258,53 @@ Switches for looking into the native renderer (environment variables):
   each stage instead of the ones its shaders read, `RL_PLUME_SET_ALL=1` makes
   every draw set all of its state again, and `RL_PLUME_TIME_ALL=1` times every
   frame for the "ms a frame" report instead of one in eight: for comparing.
-- `RL_SETTINGS_TEXT_SIZE=large` (or `larger`) sets the settings screen's text
-  size for one run.
-- `RL_TEST_OPEN_SETTINGS=<swap>` opens the settings screen at that swap, and
-  `RL_TEST_SAVE_SETTINGS=<name>=<value>` then sets that setting and saves: for
-  checks that need no key press.
+- `RL_MENU_SCRIPT="40:F4 42:Down 43:Pad.A 44:Pad.L3+R3 45:Pad.Start+Back:3500
+  50:Click.640x360"` drives the settings menu: at those seconds and for 150 ms or
+  the given number of milliseconds a key (the names the `keybind_*` settings
+  use), pad buttons (`Up Down Left Right Start Back L3 R3 LB RB A B X Y`, joined
+  with `+`), or the left mouse button at a point of the window. Only the menu gets
+  them, never the game, and nothing is sent to any window; a row that would open a
+  browser or a folder, or start the program again, only says so in the log of such
+  a run. The log says what each press did and where the cursor went (`menu:` and
+  `menu script:` lines). `REX_PAD_SCRIPT` and `MNK_KEY_SCRIPT` (the SDK's) press
+  what the menu and the game both read.
+- `RL_INPUT_LOG=1` logs every change in what the game is handed of a pad (the
+  keyboard's keys are a pad to it).
+- `RL_VIDEO_MODE_LOG=1` logs what the game is told is the console's video mode,
+  at its start, at every new window size and whenever it changes, and whether the
+  game went into its own 4:3 mode (it asks at its start only). It is 1280x720
+  whatever the window is, unless a video mode is given by hand
+  (`--video_mode_width`, `--video_mode_height`, or the two as flat lines of
+  `rally.ini`).
+- `RL_KEY_TEST="40:F7 50:F11:2000"` taps a key the way the window delivers it (or
+  holds it for those milliseconds, with the keyboard's repeats): the settings
+  menu gets it first, then the key binds (achievements, fullscreen).
+- `RL_CLICK_TEST=30:640,700` clicks once at that place of the SDK's settings
+  screen, 30 seconds in (only with `--gpu_plugin=xenos`; nothing is sent to any
+  window). Look at a picture first: it presses whatever is there.
+- `RL_TEST_FULLSCREEN=<swap>:<1|0>[,<swap>:<1|0>...]` goes into fullscreen (1) or
+  back to a window (0) at those swaps, as F11 would; the choice is written to
+  `[Display] fullscreen` at once.
+- `RL_TEST_ACHIEVEMENTS=<seconds>` writes the game's achievements to the log that
+  long after the first picture and shows the "Achievement unlocked" notice for
+  the first one; it unlocks nothing (`src/rl_achievements.h`).
+- `RL_TEST_UPDATE_CHECK=<seconds>` asks for the newest release that long after the
+  first picture, as a button in the running game would, and logs the answer; with
+  `RL_TEST_UPDATE_RESTART=1` a newer one is followed by the restart into the
+  Updates page. `RECOMP_UPDATE_TEST_URL=http://127.0.0.1:<port>` stands in for
+  GitHub in every check (`src/update/self_update.h`): set it for any test, and only
+  with it does `RL_TEST_UPDATE_INSTALL=1` press "Download and install" on the
+  Updates page (`rally.exe --update`), and `RL_TEST_UPDATE_CLOSE=Installing` (or
+  `Downloading`, `Unpacking`) quit at that stage by the same way out as the page's
+  own Quit (the window's close button is not pressed; it asks the same question).
+  Do this in a copy of the program folder only: it replaces files.
+- `RL_KEEP_LOGS=<n>` keeps the newest n files in `logs/` instead of 20 (0 keeps
+  them all).
 - `RL_TEST_PAUSE=<start>,<length>[;<start>,<length>...]` pauses the game for
   that many seconds from that many seconds after the process started: a trial
   of the pause the shared options menu will ask for (`src/rl_pause.h`). Paused,
   no task of the game runs, the last picture is presented again at the game's
-  rate (the F4 overlay still opens and draws over it), the race makes no step
+  rate (the settings menu still opens and draws over it), the race makes no step
   and the game's sound is held. `RL_TEST_PAUSE_CLOCK=1` also holds the game's
   own clock, so menu timers (the title's wait before the attract demo) do not
   count the pause; `RL_TEST_PAUSE_SOUND=keep` leaves the sound running.
@@ -253,7 +313,10 @@ Switches for looking into the native renderer (environment variables):
   only once it has been let go (`RL_TEST_PAUSE_RELEASE=off` turns that off, as
   a control). The SDK's `MNK_KEY_SCRIPT="38:Return 46:Space:3000"` holds
   keyboard keys through the key binds without touching the desktop, for these
-  checks.
+  checks. Scripted keys need no focus, but otherwise obey what real ones do: while
+  the port claims the keyboard (`InputSystem::SetKeyboardClaimedCallback`: the
+  settings menu, for as long as it is open) or, under `--gpu_plugin=xenos`,
+  while an overlay dialog has the keyboard, none of them reaches the game.
 - `RL_TEST_NO_DEVICE=1` acts as if neither D3D12 nor Vulkan were there, and
   `RL_TEST_NO_COMPILER=1` as if the two compiler libraries were missing: for
   seeing the start-up messages on a PC that has everything.
@@ -320,7 +383,7 @@ worked; `RL_SETUP_FREE_BYTES=<n>` pretends the disk has that much room;
 
 The keyboard drives as in daytona_recomp: steer with Left / Right or A / D,
 accelerate with Up or W, brake with Down or S; Space (or 2) is A, Backspace
-(or 4) is B, Return or Escape is Start. Every key can be changed in F4. A
-steering wheel is left alone unless `[Wheel] enabled = true` is in `rally.ini`
-(or the "wheel" row in F4 is ticked and saved): this port has not been tried
+(or 4) is B, Return or Escape is Start. The keys can be changed in
+the settings menu (Controls, Keyboard keys). A steering wheel is left alone
+unless `[Wheel] enabled = true` is in `rally.ini`: this port has not been tried
 with one yet.

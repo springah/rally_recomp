@@ -93,6 +93,7 @@ set(RALLY_SOURCES
     src/rl_shader_build.cpp
     src/rl_frame_rate.cpp
     src/rl_aspect.cpp
+    src/rl_hud.cpp
     src/rl_profile.cpp
     src/rl_guest_mem.cpp
     # Sound that goes on in silence when no playback device opens (RL_NOAUDIO=1:
@@ -115,7 +116,20 @@ set(RALLY_SOURCES
     src/launcher/file_picker.cpp
     src/launcher/game_source.cpp
     src/launcher/launcher_dialog.cpp
+    src/launcher/launcher_update_page.cpp
     src/launcher/tar_extract.cpp
+    # The update check: the updater shared with the sibling ports (keep the
+    # copies identical) and this port's side of it.
+    src/update/self_update.cpp
+    src/rl_updates.cpp
+    # The game's achievements under the native renderer: the list as data, the
+    # "unlocked" notice, the answer to the game's own menu entry.
+    src/rl_achievements.cpp
+    src/rl_menu.cpp
+    src/rl_menu_keys.cpp
+    src/rl_menu_settings.cpp
+    # [Display] startup_hint: the keys worth knowing, for the first ten seconds.
+    src/rl_start_hint.cpp
 )
 
 set(RALLY_MANIFEST_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.manifest")
@@ -171,8 +185,34 @@ target_link_libraries(rexgpu-plume PRIVATE rexruntime)
 # stays in as the reference it is checked against.
 rexglue_setup_target(rally GPU_PLUGINS xenos plume)
 
-# The native renderer's own libraries.
-target_link_libraries(rally PRIVATE plume smolv)
+# ports_menu: the in-game settings menu shared by the recomp ports (Dear ImGui
+# only, names no game), and its second part for games on this SDK
+# (ports_menu_rexglue), built because the SDK's target is named here. It takes the
+# include folders of the ImGui the SDK builds and links none of its own: the one
+# in rexruntime is the only one.
+set(RALLY_PORTS_MENU_DIR "${CMAKE_SOURCE_DIR}/thirdparty/ports_menu" CACHE PATH "Path to the ports_menu source tree")
+if(NOT EXISTS "${RALLY_PORTS_MENU_DIR}/CMakeLists.txt")
+    message(FATAL_ERROR
+        "The ports_menu library is not in ${RALLY_PORTS_MENU_DIR}.\n"
+        "  Configure with -DRALLY_PORTS_MENU_DIR=<its source folder> (see BUILDING.md)")
+endif()
+set(PMENU_IMGUI_TARGET imgui CACHE STRING "The SDK's Dear ImGui" FORCE)
+set(PMENU_BUILD_TESTHOST OFF CACHE BOOL "" FORCE)
+set(PMENU_REXGLUE_TARGETS rex::runtime CACHE STRING "The SDK" FORCE)
+add_subdirectory("${RALLY_PORTS_MENU_DIR}" "${CMAKE_BINARY_DIR}/ports_menu" EXCLUDE_FROM_ALL)
+if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
+    # As for the other sources (see the path maps above), for a copy outside this tree.
+    set(_menu_map "-ffile-prefix-map=${RALLY_PORTS_MENU_DIR}=./ports_menu")
+    if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
+        set(_menu_map "/clang:${_menu_map}")
+    endif()
+    foreach(_part ports_menu ports_menu_rexglue)
+        target_compile_options(${_part} PRIVATE "${_menu_map}")
+    endforeach()
+endif()
+
+# The native renderer's own libraries, and the menu.
+target_link_libraries(rally PRIVATE plume smolv ports_menu_rexglue ports_menu)
 
 # XenosRecomp's shader translator (MIT, thirdparty/xenosrecomp/README.md), built
 # in so the game's shaders can be translated on the player's machine
@@ -234,6 +274,11 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex")
 endif()
 
 target_include_directories(rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
+# src/update/self_update.cpp on Windows: WinHTTP for the download, BCrypt for its
+# SHA-256 and the shell to open a page.
+if(WIN32)
+    target_link_libraries(rally PRIVATE winhttp bcrypt shell32)
+endif()
 
 # A link map beside the executable (rally.map): with no debug information in a
 # release build, it is how a crash address is turned into a function name.

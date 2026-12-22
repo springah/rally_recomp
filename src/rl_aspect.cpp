@@ -78,10 +78,11 @@
 #include "rally_init.h"
 #include "rl_guest_mem.h"
 #include "rl_plume.h"
-#include "rl_settings.h"
 
 #include <rex/hook.h>
+#include <rex/kernel/xboxkrnl/video.h>
 #include <rex/logging.h>
+#include <rex/system/xvideo.h>
 
 #include <algorithm>
 #include <atomic>
@@ -107,9 +108,37 @@ constexpr float kWidest = 32.0f / 9.0f;
 
 std::mutex g_text_mutex;
 std::string g_in_force = "16:9";            // what Setting() answers (RL_ASPECT included)
-std::string g_picked = "16:9";              // the file's or the F4 row's: what a save writes
-std::optional<std::string> g_file_text;     // what rally.ini holds (nullopt: no such key)
 std::string g_env_note;                     // RL_ASPECT not understood: logged later, the log is not open yet
+
+// What the game is told when it asks for the console's video mode (it does so at
+// its start). 1280x720 whatever the window is (rl_settings.cpp,
+// SetNewFileDefaults): logged at every new window size that differs from it, and
+// always with RL_VIDEO_MODE_LOG=1.
+void LogVideoMode(uint32_t window_w, uint32_t window_h) {
+  static const bool always = std::getenv("RL_VIDEO_MODE_LOG") != nullptr;
+  rex::system::X_VIDEO_MODE mode;
+  rex::kernel::xboxkrnl::VdQueryVideoMode(&mode);
+  const uint32_t w = mode.display_width, h = mode.display_height, wide = mode.is_widescreen, hd = mode.is_hi_def;
+  if (!always && w == 1280 && h == 720) return;
+  REXLOG_WARN("video mode: window {}x{}; the game is told {}x{}, widescreen {}, high definition {}", window_w, window_h, w,
+              h, wide, hd);
+}
+
+// RL_VIDEO_MODE_LOG=1: every change of what the game would be told, with either
+// renderer (the emulated one shows its picture in that mode's shape). From the
+// game's own frame.
+void LogVideoModeChange() {
+  static const bool on = std::getenv("RL_VIDEO_MODE_LOG") != nullptr;
+  if (!on) return;
+  static uint32_t last_w = 0, last_h = 0;   // g_game_mutex held
+  rex::system::X_VIDEO_MODE mode;
+  rex::kernel::xboxkrnl::VdQueryVideoMode(&mode);
+  const uint32_t w = mode.display_width, h = mode.display_height, wide = mode.is_widescreen;
+  if (w == last_w && h == last_h) return;
+  last_w = w;
+  last_h = h;
+  REXLOG_WARN("video mode: from now on the game would be told {}x{}, widescreen {}", w, h, wide);
+}
 
 std::atomic<float> g_wanted{kSixteenNine};
 std::atomic<bool> g_follows_window{false};  // the setting in force is `auto`
@@ -121,7 +150,7 @@ std::string Normalised(std::string_view text) {
   while (lead < t.size() && std::isspace(static_cast<unsigned char>(t[lead]))) ++lead;
   t.erase(0, lead);
   for (char& c : t) c = char(std::tolower(static_cast<unsigned char>(c)));
-  if (t == "window") t = "auto";   // the F4 row's word for it
+  if (t == "window") t = "auto";
   return t;
 }
 
@@ -173,14 +202,12 @@ bool SetFromIni(const std::string* text) {
     if (aspect < 0.0f) {
       ok = false;
     } else {
-      g_file_text = t;
-      g_picked = t;
       g_in_force = t;
       g_follows_window.store(aspect == 0.0f);
       g_wanted.store(aspect == 0.0f ? kSixteenNine : aspect);   // `auto` takes the window's shape once there is one
     }
   }
-  // RL_ASPECT=21:9: this run only, the file's value is kept for a save.
+  // RL_ASPECT=21:9: this run only; the file is left as it is.
   if (const char* v = std::getenv("RL_ASPECT"); v != nullptr && *v != '\0') {
     const std::string t = Normalised(v);
     const float aspect = Parse(t);
@@ -200,10 +227,6 @@ bool Pick(std::string_view text) {
   const std::string t = Normalised(text);
   const float aspect = Parse(t);
   if (aspect < 0.0f) return false;
-  {
-    std::lock_guard<std::mutex> lock(g_text_mutex);
-    g_picked = t;
-  }
   TakeUp(t, aspect, "the settings");
   return true;
 }
@@ -228,6 +251,7 @@ void SetWindowSize(uint32_t width, uint32_t height) {
   if (still < 4 && ++still == 4) {
     g_window_w.store(width);
     g_window_h.store(height);
+    LogVideoMode(width, height);
   }
   if (still < 4 || !g_follows_window.load()) return;
   const float shape = ShapeOfWindow(width, height);
@@ -243,22 +267,6 @@ void LogStartupNote() {
     REXLOG_WARN("aspect: aspect_ratio = {} is not used with the emulated renderer; the picture stays 16:9",
                 Setting());
   }
-}
-
-bool SaveKey(const std::filesystem::path& path, std::string* why) {
-  std::string now;
-  {
-    std::lock_guard<std::mutex> lock(g_text_mutex);
-    now = g_picked;
-  }
-  const bool changed = g_file_text ? *g_file_text != now : now != "16:9";
-  if (!changed) return true;
-  if (!rl_settings::SaveKey(path, "Graphics", "aspect_ratio", now)) {
-    if (why != nullptr) *why = "aspect_ratio could not be written";
-    return false;
-  }
-  g_file_text = now;
-  return true;
 }
 
 }  // namespace rl_aspect
@@ -306,6 +314,7 @@ void ApplyLocked(uint8_t* base) {
     said_env = true;
     rl_aspect::LogStartupNote();   // here: when the setting was read the log was not open
   }
+  rl_aspect::LogVideoModeChange();
   const float want = GameShape();
   if (want == g_applied) return;
   if (!rl_guest_mem::Readable(kDisplay, 32)) return;
@@ -328,6 +337,10 @@ void ApplyLocked(uint8_t* base) {
 // the aspect from the table (16:9): the wanted shape goes in after it.
 REX_HOOK_RAW(sub_825C3258) {
   __imp__sub_825C3258(ctx, base);
+  if (std::getenv("RL_VIDEO_MODE_LOG") != nullptr) {
+    REXLOG_WARN("video mode: what the game made of it: display index {} (1 = wide, 0 = its 4:3 mode)",
+                LoadU32(base, kAspectIndex));
+  }
   std::lock_guard<std::mutex> lock(g_game_mutex);
   ApplyLocked(base);
   if (LoadU32(base, kAspectIndex) == 1 && IsOldShape(LoadF32(base, kAspectNow))) {

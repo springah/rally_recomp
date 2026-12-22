@@ -102,6 +102,16 @@ std::string Setting() {
     return std::to_string(s);
 }
 
+int MonitorCount() {
+    int count = 0;
+#if defined(_WIN32)
+    count = GetSystemMetrics(SM_CMONITORS);
+#elif defined(__linux__)
+    if (SDL_DisplayID* displays = SDL_GetDisplays(&count)) SDL_free(displays);
+#endif
+    return count;
+}
+
 void ReadDisplayRate(void* native_window) {
     double hz = 0.0;
     if (native_window != nullptr) g_window.store(native_window);

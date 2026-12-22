@@ -71,29 +71,58 @@ CONTROLS
       Back              Tab
       menus             arrows or WASD to move, Space or Enter to choose,
                         Backspace to go back
-  Every key can be changed in the settings (F4, below).
+  The keys can be changed in the settings (F4, below): Controls, Keyboard
+  keys.
 
   Steering wheels: off in this build. This port has not been tried with a
-  wheel yet. enabled = true under [Wheel] in rally.ini (or the wheel row in
-  the F4 settings, saved) lets the game use one; plug it in before starting
-  the game. Reports are welcome, but expect rough edges.
+  wheel yet. enabled = true under [Wheel] in rally.ini lets the game use one;
+  plug it in before starting the game. Reports are welcome, but expect rough
+  edges.
 
 SETTINGS AND LOGS
-  Press F4 for the settings: controls, display, picture. "Save to config"
-  writes rally.ini for you; "Reset all to defaults" gives the settings of a
-  new install. F4 again closes the settings.
+  Press F4 for the settings; on a pad Start and Back together, or both sticks
+  pressed in. The same closes them again. Esc and B go back one step, and close
+  them from the list on the left. The D-pad or the arrow keys move, A or
+  Enter chooses, LB and RB go from one page to the next; the mouse works too.
+  The game goes on behind the settings, a race as well, but gets no input
+  while they are open, and for up to a second after they close if a key, a
+  button or a stick is still held. A change works at once, or at the next
+  start where the row says so, and is written to rally.ini when the settings
+  close; "Undo changes" takes back what was changed since they were opened.
+  "Reset all settings" on the Debug page gives the settings of a new install.
+  Holding Start and Back for three seconds ends the game.
 
-  F11 switches between fullscreen and a window. To start in fullscreen next
-  time, press "Save to config" in F4 while in fullscreen (or set
-  fullscreen = true under [Display] in rally.ini).
+  F7 shows the achievements: the game's own list, and which of them you have.
+
+  F11 switches between fullscreen and a window, and the game starts the same
+  way next time (fullscreen under [Display] in rally.ini).
 
   rally.ini is next to rally.exe; the game writes it on its first start. Edit
   it by hand, then restart - the file is read at startup. It covers window
   size, fullscreen, monitor, vsync and frame rate under [Display]; internal
-  resolution, the picture's shape (aspect_ratio: 16:9 as on the console, or
-  16:10, 21:9, 32:9, auto for the window's shape) and texture filtering
-  under [Graphics]; folders under [Storage]; and the log level under
-  [Diagnostics]. Most settings have a line of explanation above them.
+  resolution, the picture's shape (aspect_ratio: 16:9 as on the console,
+  auto for the window's shape, or 16:10, 21:9, 32:9, 4:3), where the race HUD
+  sits on a wide picture (hud_position), texture filtering and the console's
+  colours (gamma_ramp) under [Graphics]; folders under [Storage]; and the log
+  level under [Diagnostics]. Most settings have a line of explanation above
+  them.
+
+  For ten seconds after the start the picture shows the keys worth knowing;
+  startup_hint = false under [Display] turns that off.
+
+NEW VERSIONS
+  Press "Check now" on the Updates page of the settings (F4), or start
+  rally.exe --update  (or press "Check for updates" in the set-up window).
+  It asks GitHub for the newest release and, when there is a newer one,
+  offers to download it and put it in place while the game is closed. Your
+  game files, saves and rally.ini are not touched. Nothing is asked of the
+  network before that.
+  While it installs, do not end the program, switch the PC off or start
+  rally.exe a second time. (The window's close button waits until the files
+  are in order, for up to a minute.) If rally.exe is missing after an update
+  that was cut off, or does not start, unzip the download over the folder.
+  By hand: unzip the new version over the old folder; keep your assets\
+  folder, rally.ini and cache\.
 
 WHERE THINGS ARE
   - Your game files: assets\ next to rally.exe (or the folder in rally.ini
@@ -104,7 +133,7 @@ WHERE THINGS ARE
   - Prepared shaders: cache\ next to rally.exe (cache_path under [Storage]).
     Deleting the folder is safe: the next start prepares them again.
   - Logs: logs\rally_NNN.log next to rally.exe. Every start writes a new one;
-    old ones are not deleted for you, so clear the folder now and then.
+    the newest 20 are kept.
 
 IF SOMETHING IS MISSING
   - "the shader compiler is missing": dxcompiler.dll or dxil.dll is not next
@@ -123,11 +152,16 @@ STATUS - THIS IS AN EARLY BUILD
   The title screen, the menus, races on the Tropical, Canyon and Alpine
   stages in Quick Race, Time Attack, and Classic on the Desert stage have
   been driven by a scripted pad and draw correctly, and the attract loop runs
-  through its demos. Not tried yet: a real controller, sound by ear, a whole
-  Championship, the Lakeside stage. There is no Xbox LIVE, so the game's online parts cannot
-  connect. There is no updater: new versions are new
-  downloads; keep your assets\ folder, rally.ini and cache\ when you move to
-  one (your saves are in Documents and stay where they are).
+  through its demos. All of that was done by test scripts and looked at in
+  pictures. Not tried yet, by anybody:
+    - playing by hand, with a real controller, keyboard, mouse or wheel;
+    - the settings menu by hand;
+    - the sound by ear. The test runs were muted, and a few of them logged
+      short gaps in the sound, which would be heard as ticks;
+    - an achievement that was really earned, and an update from a real release;
+    - a whole Championship, the Lakeside stage, races of two or more players
+      (and the race HUD at the edges of the screen in those).
+  There is no Xbox LIVE, so the game's online parts cannot connect.
   Worth reporting, with as much detail as you can: anything that freezes or
   stops updating while the window stays open; anything that looks wrong on
   screen (missing geometry, wrong colours, flicker, HUD over the wrong

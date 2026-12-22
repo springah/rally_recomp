@@ -5,9 +5,9 @@
  * daytona_recomp's set-up window (itself the sibling ports' launcher, asura_recomp, futari_recomp; BSD 3-Clause), with
  * this port's text. An ImGuiDialog (the SDK's overlay stack) shown from ReXApp::OnFinalizePaths before the game's
  * executable is loaded. Three pages: Setup (what will be read, add files / folders / a typed path / a dropped file),
- * Working (worker thread, progress bar, current item, Cancel) and Done (summary, Play, Quit). Daytona's fourth page,
- * Updates, is left out: this port has no updater yet. No settings page, no shader step (the shaders are built when
- * the game first draws, with their own notice).
+ * Working (worker thread, progress bar, current item, Cancel) and Done (summary, Play, Quit), plus an Updates page
+ * (launcher_update_page.cpp, over src/update/self_update.h: nothing is asked of the network until the player opens
+ * it). No settings page, no shader step (the shaders are built when the game first draws, with their own notice).
  *
  * UI thread throughout: the drawer that draws it is driven from the UI thread while it is up (main.cpp), so a
  * dropped file and a button press never race.
@@ -17,9 +17,12 @@
 #include <rex/ui/imgui_dialog.h>
 
 #include <atomic>
+#include <chrono>
 #include <filesystem>
 #include <functional>
+#include <future>
 #include <memory>
+#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -29,8 +32,17 @@ struct ImFont;
 
 #include "launcher/file_picker.h"
 #include "launcher/game_source.h"
+#include "update/self_update.h"
 
 namespace rally::launcher {
+
+// Starts this program once more with this run's command line plus --update, so that its set-up window opens on the
+// Updates page (a "Quit and update" in the running game hands the install over to it: the install replaces the exe,
+// which cannot happen in the running game). The caller quits right after a true. Windows only: false elsewhere, and
+// when the program could not be started.
+bool RestartOnUpdatePage();
+// The same for the program at `exe`, with this run's arguments; what they told the set-up window to do is left out.
+bool Restart(const std::filesystem::path& exe, bool on_update_page);
 
 class LauncherDialog final : public rex::ui::ImGuiDialog {
  public:
@@ -55,6 +67,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
     std::vector<KnownImage> images;     // the executable(s) this program holds the code for
     std::filesystem::path auto_source;  // --rally_setup_source: install from this at once, then play
     bool auto_no_copy = false;          // --rally_setup_no_copy: the scripted route plays from where it is
+    recomp::update::Config update;      // which repository and bundle the Updates page asks about
+    bool open_update = false;           // --update: open on the Updates page and check at once
     ImFont* (*pick_font)(float display_height) = nullptr;  // the overlay font for a window this tall; may be null
     std::function<void(const std::filesystem::path& game_root)>
         on_play;  // UI thread; the dialog closes itself right after
@@ -68,6 +82,12 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
 
   static LauncherDialog* instance() { return instance_; }
 
+  // Every orderly way out of the program asks here first (UI thread). True while an update is being installed: a
+  // program that ends as the files are exchanged can leave none in place. The first call stops a download and puts a
+  // line on the page; the window then closes by itself (CloseDue), after kLongestHold in any case.
+  bool HoldsClose();
+  bool CloseDue() const;
+
   // A file or folder dropped on the window (UI thread).
   void AddSource(const std::filesystem::path& path);
 
@@ -79,7 +99,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
   void OnClose() override;
 
  private:
-  enum class Page { kSetup, kWorking, kDone };
+  enum class Page { kSetup, kWorking, kDone, kUpdate };
   struct SourceRow {
     std::filesystem::path path;
     bool automatic = false;  // the gamedata folder
@@ -89,6 +109,8 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
   void DrawSetup();
   void DrawWorking();
   void DrawDone();
+  void DrawUpdate();
+  void StartUpdateCheck();
 
   void StartInstall(std::vector<std::filesystem::path> sources, bool records_stamp, bool no_copy);
   std::filesystem::path PlayRoot() const;
@@ -104,6 +126,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
   Env env_;
   Page page_ = Page::kSetup;
   bool auto_started_ = false;
+  bool update_opened_ = false;
   bool play_existing_ = false;  // asked-for window with a game in place: offer Play
   bool focus_pending_ = true;
   std::function<void()> after_release_;
@@ -127,6 +150,18 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
   std::vector<std::string> log_;
   std::string current_;
   float fraction_ = -1.0f;
+
+  // Updates page.
+  std::future<recomp::update::Release> update_check_;
+  recomp::update::Release update_release_;
+  bool update_answered_ = false;
+  std::future<recomp::update::InstallResult> update_install_;
+  std::shared_ptr<recomp::update::Progress> update_progress_;
+  recomp::update::InstallResult update_result_;
+  bool update_installed_ = false;
+  static constexpr std::chrono::seconds kLongestHold{60};
+  std::optional<std::chrono::steady_clock::time_point> close_asked_;   // during an install
+  bool InstallGoesOn() const;
 
   static inline LauncherDialog* instance_ = nullptr;
 };

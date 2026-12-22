@@ -11,9 +11,14 @@ emulation. No game files are included: you bring your own copy.
 > **Status: early.** The game builds, starts, and plays: the title screen, the
 > menus, races on the Tropical, Canyon and Alpine stages in Quick Race, Time
 > Attack, and Classic on the Desert stage have been driven by a scripted pad
-> and draw correctly, and the attract loop runs through its demos. Not tried
-> yet: a real controller, sound by ear, a whole Championship, the Lakeside
-> stage. Nothing is released.
+> and draw correctly, and the attract loop runs through its demos. Everything so
+> far was done by test scripts and looked at in pictures. **Not tried yet, by
+> anybody:** playing it by hand, with a real controller, keyboard, mouse or
+> steering wheel; the settings menu by hand; the sound by ear (test runs were
+> muted, and some logged a few short gaps in the sound); an achievement that was
+> really earned; an update from a real release; a whole Championship; the
+> Lakeside stage; races of two or more players; Linux and the Steam Deck.
+> Nothing is released.
 
 > **Built with heavy use of AI coding tools.** A hobby project: expect rough
 > edges. No warranty.
@@ -31,10 +36,12 @@ picture features below rest on it.
 | Native renderer (D3D12 / Vulkan), no GPU emulation | Done, and the default |
 | Any window size, fullscreen (F11) | Done |
 | Render above 720p (`internal_resolution_scale`, or follow the window) | Done |
-| Ultrawide: a wider picture, not a stretched one (`aspect_ratio`), with the HUD and menus kept in proportion | Done |
+| Ultrawide: a wider picture, not a stretched one (`aspect_ratio`), with the HUD and menus kept in proportion, and the race HUD at the edges of the screen if you like (`hud_position`) | Done |
 | More than 60 pictures a second in the menus and more than 30 in a race, with the game still running at its proper speed (`refresh_rate = display`) | Done |
 | Anisotropic texture filtering | Done |
-| Settings screen (F4) and `rally.ini` | Done |
+| In-game settings menu for keyboard, pad and mouse (F4 or Start+Back), and `rally.ini` | Built; run by script only |
+| The game's achievements: a list (F7) and a notice when one is unlocked | Built; run by script only |
+| Check for a newer version, from the settings or `rally.exe --update` | Built; tried against a stand-in only, there is no release yet |
 | First start with no developer steps: a set-up window unpacks your own copy | Done |
 | Steam Deck / Linux | Not yet: Windows first |
 
@@ -49,6 +56,10 @@ On Windows, with your own package:
 ```powershell
 .\build.ps1 -GameSource "D:\path\to\your\content\package" -Run
 ```
+
+This needs the `ports_menu` library (the settings menu) in
+`thirdparty/ports_menu`. It is not published yet and a clone does not bring it:
+without it the configure step stops and says so.
 
 [BUILDING.md](BUILDING.md) has the prerequisites, the game files and the steps
 by hand.

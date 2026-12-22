@@ -1,0 +1,24 @@
+// The keys worth knowing (settings, fullscreen, achievements), shown at the top of the first
+// pictures of a run for ten seconds, as in daytona_recomp. The SDK shows such a
+// line under its own presenter only; under the native renderer this is it.
+// [Display] startup_hint = false in rally.ini turns it off.
+#pragma once
+
+struct ImFont;
+namespace rex::ui {
+class ImGuiDrawer;
+}
+
+namespace rl_start_hint {
+
+// The game's thread, from the overlay's pre-draw hook, at every picture: shows
+// the line at the first call and does nothing afterwards. `pick_font` gives the
+// overlay's font for a window height. `ini_trouble` is how many lines of
+// rally.ini were not understood: that is said even with the keys switched off,
+// because the log is the only other place that says it.
+void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float display_height), int ini_trouble);
+
+// Before the drawer goes: a line still up is taken away.
+void Shutdown();
+
+}  // namespace rl_start_hint
