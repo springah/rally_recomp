@@ -100,6 +100,9 @@ set(RALLY_SOURCES
     src/rl_null_audio.cpp
     # RL_PACING_LOG=1: the sleeps and timers the game asks for, and what it gets.
     src/rl_timing_probe.cpp
+    # RL_TEST_PAUSE=<start s>,<length s>: the game paused for a while (a trial
+    # of the pause hook the shared options menu needs).
+    src/rl_pause.cpp
     # RL_AUTOPILOT_SCRIPT="25:Start 30:A ...": scripted pad presses for an
     # unattended test run (off by default).
     src/rl_autopilot.cpp

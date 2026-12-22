@@ -10,6 +10,7 @@
 #include "rl_aspect.h"
 #include "rl_null_audio.h"
 #include "rl_overlay_font.h"
+#include "rl_pause.h"
 #include "rl_plume.h"
 #include "rl_prepare.h"
 #include "rl_settings.h"
@@ -411,6 +412,10 @@ class RallyApp : public rex::ReXApp {
   void OnPostSetup() override {
     rl_settings::OnPostSetup();
     rl_settings::InstallOverlayRows();
+    // The sound is held while the game is paused (rl_pause.h; only a test switch pauses it so far).
+    if (rex::Runtime* rt = runtime()) {
+      rl_pause::SetAudioSystem(static_cast<rex::audio::AudioSystem*>(rt->audio_system()));
+    }
     if (!rl_plume::Enabled() || imgui_drawer() != nullptr || window() == nullptr) return;
     EnsureOverlayStack();   // made already when the set-up window was shown
     rex::ui::SetSettingsOverlayFontPicker(&PickOverlayFont);

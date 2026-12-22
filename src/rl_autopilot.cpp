@@ -14,6 +14,7 @@
 // answering for user 0, the script's pad is reported as connected.
 
 #include "rally_init.h"
+#include "rl_pause.h"
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -156,4 +157,6 @@ REX_HOOK_RAW(sub_824F4C70) {
     const uint32_t state_ea = ctx.r4.u32;
     __imp__sub_824F4C70(ctx, base);
     rl_autopilot::AfterGetState(ctx, base, user, state_ea);
+    // Paused (rl_pause.h): a pad at rest. Only when it answered (r3 == 0).
+    if (ctx.r3.u32 == 0) rl_pause::FilterPad(base, state_ea);
 }

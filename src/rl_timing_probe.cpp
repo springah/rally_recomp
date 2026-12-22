@@ -7,6 +7,7 @@
 // time, period in ms, ...), which calls NtSetTimerEx.
 
 #include "rally_init.h"
+#include "rl_pause.h"
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -189,12 +190,16 @@ REX_HOOK_RAW(sub_82681310) {
         const uint32_t n = p != nullptr ? uint32_t(std::strtoul(p, nullptr, 10)) : 3u;
         return n >= 1 && n <= 8 ? n : 3u;
     }();
-    if (tick_cap != 1 && static_cast<uint32_t>(ctx.lr) == 0x826D80F4) {
+    const bool race_worker = static_cast<uint32_t>(ctx.lr) == 0x826D80F4;
+    if (tick_cap != 1 && race_worker) {
         uint8_t* cap = base + ctx.r3.u32 + 32;
         if (cap[0] == 0 && cap[1] == 0 && cap[2] == 0 && cap[3] == 1) cap[3] = uint8_t(tick_cap);
     }
     if (!On()) {
+        uint8_t* acc = base + ctx.r3.u32;
         __imp__sub_82681310(ctx, base);
+        // Paused (rl_pause.h): the steps just made are dropped.
+        if (race_worker) rl_pause::AfterRaceTicks(acc);
         return;
     }
     const uint32_t acc = ctx.r3.u32;
@@ -203,6 +208,7 @@ REX_HOOK_RAW(sub_82681310) {
     const uint32_t last_now = ProbeBE32(p + 20);   // the low word of the 64-bit time at +16
     const uint32_t now = static_cast<uint32_t>(ctx.r4.u64);
     __imp__sub_82681310(ctx, base);
+    if (race_worker) rl_pause::AfterRaceTicks(base + acc);
     const uint32_t used_after = ProbeBE32(p + 4), made_after = ProbeBE32(p + 8);
     std::lock_guard<std::mutex> lock(g_mutex);
     Ticks& t = g_ticks[acc];

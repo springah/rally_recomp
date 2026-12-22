@@ -240,6 +240,14 @@ Switches for looking into the native renderer (environment variables):
 - `RL_TEST_OPEN_SETTINGS=<swap>` opens the settings screen at that swap, and
   `RL_TEST_SAVE_SETTINGS=<name>=<value>` then sets that setting and saves: for
   checks that need no key press.
+- `RL_TEST_PAUSE=<start>,<length>[;<start>,<length>...]` pauses the game for
+  that many seconds from that many seconds after the process started: a trial
+  of the pause the shared options menu will ask for (`src/rl_pause.h`). Paused,
+  no task of the game runs, the last picture is presented again at the game's
+  rate (the F4 overlay still opens and draws over it), the race makes no step
+  and the game's sound is held. `RL_TEST_PAUSE_CLOCK=1` also holds the game's
+  own clock, so menu timers (the title's wait before the attract demo) do not
+  count the pause; `RL_TEST_PAUSE_SOUND=keep` leaves the sound running.
 - `RL_TEST_NO_DEVICE=1` acts as if neither D3D12 nor Vulkan were there, and
   `RL_TEST_NO_COMPILER=1` as if the two compiler libraries were missing: for
   seeing the start-up messages on a PC that has everything.
