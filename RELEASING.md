@@ -1,0 +1,116 @@
+# Releasing SEGA Rally Online Arcade (Windows)
+
+How a Windows zip is cut, checked and handed over. The kit is daytona_recomp's
+(its `PORTS.md`, "Build & stage" and "Releases"), adapted: `scripts/stage_release.ps1`
+stages the zip and refuses anything that must not ship, and
+`scripts/gen_third_party_notices.sh` writes `THIRD-PARTY-NOTICES.txt`. Nothing
+here uploads, tags or publishes; those are separate steps, by hand.
+
+Windows only for now. There is no Linux / AppImage kit and no updater.
+
+## What a release zip holds
+
+`SEGA-Rally-Online-Arcade-PC-v<version>.zip`, one root folder of the same name:
+
+| File | From |
+|------|------|
+| `rally.exe` | the `win-amd64-release` build (one exe: the SDK runtime, both renderers and the shader translator are linked in; `RALLY_STATIC_RUNTIME` ON, the default) |
+| `dxcompiler.dll`, `dxil.dll` | Microsoft's DirectX Shader Compiler release, unchanged (`-DxcDir`) |
+| `RUN.txt` | [`docs/RUN.release.txt`](docs/RUN.release.txt), the player's instructions |
+| `THIRD-PARTY-NOTICES.txt` | the repo's [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) with the DXC release's licence files appended |
+| `assets/PUT_GAME_FILES_HERE.txt` | written by the script; the folder is otherwise empty |
+
+Never in it: game data of any kind (`assets/`, `extracted/`, `generated/`, the
+package, `default.xex`), `rally.ini` (the game writes its own at the first
+start), `cache/` and `rally_shaders.bin` (made from the game's data: never
+share it), `rl_shaders/`, logs, `rally.map`, saves. The script refuses all of
+them by name, and refuses any file that holds a user folder or this machine's
+user name.
+
+## The DirectX Shader Compiler and its licence files
+
+The game translates its shaders on the player's PC at the first start
+(`src/rl_shader_build.cpp`), so the zip carries Microsoft's two compiler
+libraries. They must be the ones from an official DirectXShaderCompiler
+release, and that release's licence files must ship with them.
+
+The two DLLs used so far are from DXC **v1.8.2407** (July 2024):
+`dxcompiler.dll` 1.8.2407.7 and `dxil.dll` 101.8.2407.12, both
+Microsoft-signed. The copy in `thirdparty/dxc-bin` of a XenosRecomp checkout
+holds the DLLs but no licence file, so it cannot be used for a release on its
+own.
+
+1. From https://github.com/microsoft/DirectXShaderCompiler/releases, take the
+   Windows zip of release v1.8.2407 (`dxc_2024_07_31.zip`) and unpack it into a
+   folder of its own, outside the repository.
+2. It holds `bin\x64\dxcompiler.dll`, `bin\x64\dxil.dll` and, at its top, the
+   licence files. The script looks for `LICENSE-LLVM.txt`, `LICENSE-MIT.txt`
+   and `LICENSE-MS.txt` there; if the release names them differently, pass the
+   names with `-DxcLicenseFiles`. (`LICENSE-MS.txt` is the one that covers
+   `dxil.dll`; read it before the first release.)
+3. Pass that folder as `-DxcDir`. The script checks that both DLLs are
+   Microsoft-signed and from one release, and appends every licence file to
+   the zip's `THIRD-PARTY-NOTICES.txt`.
+
+A newer DXC release works the same way; run the game with its DLLs first.
+
+## Step by step
+
+1. **Version.** Set it in `CMakeLists.txt`: `project(rally VERSION X.Y.Z ...)`.
+   It goes into the window title (`SEGA Rally Online Arcade vX.Y.Z`) and the
+   exe's version information (`src/rally.rc.in`). The stage script never
+   changes it; it refuses when the version asked for, `CMakeLists.txt`, the
+   build tree and the exe disagree.
+2. **SDK pin.** The `thirdparty/rexglue-sdk` and `thirdparty/plume` commits must
+   be pushed where a public clone reaches them (the LGPL offer in the notices
+   points there).
+3. **Build.** `.\build.ps1` (or `scripts\incbuild.ps1` after a small change) builds
+   `out\build\win-amd64-release\`. A release build is that preset with
+   `RALLY_STATIC_RUNTIME` ON (the default); no other option is needed.
+4. **Notices.** After any submodule move, regenerate and commit:
+
+   ```sh
+   bash scripts/gen_third_party_notices.sh > THIRD-PARTY-NOTICES.txt
+   ```
+
+   The stage script refuses when the committed file differs from a fresh run.
+5. **Stage.**
+
+   ```powershell
+   .\scripts\stage_release.ps1 X.Y.Z -DxcDir <the unpacked DXC release>
+   ```
+
+   It writes `out\release\SEGA-Rally-Online-Arcade-PC-vX.Y.Z\`, the `.zip` and
+   `.zip.sha256`, then unzips the zip and boots it for 40 s against
+   `extracted\` (window title, log without errors, and the shader file built
+   from the bundle's own compiler). `-SkipBoot` skips that; `-BootGameData`
+   names another game folder. `-TestWithoutDxcLicences` stages without the
+   licence files for a test of the kit only: the result is named
+   `...-NOT-FOR-RELEASE` and must never be published.
+6. **Hand checks before publishing** (about ten minutes):
+   - Unzip the zip into a new folder (not the build tree) and start `rally.exe`
+     with nothing else in it: the set-up window opens. Install from your own
+     package; the boot screens show "Preparing shaders: n of m"; the game
+     reaches the title.
+   - On a fresh save folder the game asks about brightness after Start: answer
+     it, reach a race, drive, and listen.
+   - F4 opens and closes the settings; "Save to config" writes `rally.ini`.
+     F11 switches fullscreen. A pad and the keyboard both drive.
+   - Quit and start again: it goes straight into the game, no shader notice.
+   - Rename `dxcompiler.dll` and `dxil.dll` aside and delete `cache\`: a message
+     box names the two files and the game ends. Put them back.
+   - Read `RUN.txt` and `THIRD-PARTY-NOTICES.txt` in the zip once more (the
+     DXC licence texts are at the end of the notices).
+   - Compare the zip's file list with the previous release's, if there is one,
+     and account for every difference.
+   - Look at the exe's icon in Explorer (none yet: see below).
+7. **Publish** (by hand): tag the commit the zip was built from, make a GitHub
+   Release and attach the zip and its `.sha256`. A release asset is public the
+   moment it is uploaded, so every check above comes first.
+
+## Icon
+
+`src/rally.rc.in` embeds `src/rally.ico` when that file exists at configure
+time (`CMakeLists.txt` sets `RALLY_ICON_LINE`); there is none yet, so the exe
+has Windows' default icon and the stage script warns. Add an icon of the
+port's own (never one made from the game's artwork), reconfigure and rebuild.

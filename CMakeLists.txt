@@ -116,6 +116,16 @@ set(RALLY_SOURCES
 )
 
 set(RALLY_MANIFEST_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.manifest")
+# The exe's icon: src/rally.ico when it is there (none yet; see src/rally.rc.in).
+# The absolute path goes into the generated .rc so the resource compiler finds
+# it whatever its working folder. Reconfigure after adding or removing the file.
+set(RALLY_ICON_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.ico")
+if(EXISTS "${RALLY_ICON_ABS}")
+    set(RALLY_ICON_LINE "1 ICON \"${RALLY_ICON_ABS}\"")
+    message(STATUS "rally: icon ${RALLY_ICON_ABS}")
+else()
+    set(RALLY_ICON_LINE "// no icon: src/rally.ico is not there")
+endif()
 if(WIN32)
     enable_language(RC)
     configure_file(

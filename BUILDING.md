@@ -85,6 +85,11 @@ After a change to the hand-written sources, `scripts\incbuild.ps1` rebuilds only
 what changed (no code generation; `build.ps1` regenerates everything and the
 whole game compiles again).
 
+To make a zip for players from the release build, see
+[RELEASING.md](RELEASING.md): `scripts\stage_release.ps1 <version> -DxcDir
+<DirectXShaderCompiler release folder>`, with the hand checks before
+publishing. The version is `project(rally VERSION ...)` in `CMakeLists.txt`.
+
 ## Tools for looking into a run
 
 - `rally.map` is written beside `rally.exe`. `python scripts/resolve_map.py

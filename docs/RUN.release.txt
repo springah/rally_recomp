@@ -1,0 +1,144 @@
+SEGA Rally Online Arcade (recompiled) - public build for Windows
+Xbox 360 / XBLA (2011) statically recompiled for PC. No game data is
+included - no content package, no game executable, no textures, no audio;
+you must own the game and supply your own copy. This build does contain the
+game's own program code, recompiled, so it is only for people who own the
+game: do not redistribute it.
+Releases, source and bug reports: https://github.com/springah/rally_recomp
+
+UNZIP IT FIRST
+  Unzip the whole folder somewhere you can write to (your Documents, or a
+  games folder; not Program Files). Keep rally.exe, dxcompiler.dll and
+  dxil.dll together in that folder: the game needs all three.
+
+ADD YOUR GAME
+  SEGA Rally Online Arcade is an XBLA title, so there is no disc. What you
+  need is the LIVE / STFS content package for the game, copied off your OWN
+  Xbox 360's storage (it is a file with no extension and a long hexadecimal
+  name, in Content\0000000000000000\58410AC2\000D0000\; its first four bytes
+  are the letters LIVE).
+
+  Start rally.exe. With no game beside it, it opens a set-up window:
+    - press "Add a file..." (or "Add a folder...") and pick the package, or
+      drop the package on the window, or type its path and press Add. A zip /
+      7z / rar file that holds the package works too, and so does a folder
+      the package was already unpacked to.
+    - or, before you start, put the package in a folder named gamedata next
+      to rally.exe: it is then listed for you.
+    - press Install. The game (about 1.3 GB) is unpacked into assets\ next to
+      rally.exe, and Play starts it. Your own file is only read.
+  For a folder that is already unpacked there is also "Play from where it
+  is": nothing is copied, and rally.ini remembers the folder ([Storage]
+  game_path). Files are recognised by what they hold, not by their name. A
+  version of the game other than the one this build was made from is refused.
+
+  To open the set-up window again later:  rally.exe --rally_setup
+
+  By hand: put the unpacked package in assets\ so that assets\default.xex and
+  the rest of the files sit directly inside it - the whole package, not just
+  default.xex, because the game reads its data from that folder.
+
+TO PLAY
+  Double-click rally.exe. Once the game is in place it starts straight away;
+  the set-up window only appears when there is no game to play.
+
+  The FIRST start prepares the game's shaders for your graphics card: the
+  boot screens show "Preparing shaders: n of m" at the bottom left for a few
+  seconds (longer on a slow processor). The result is kept in the cache
+  folder next to rally.exe, so later starts skip it. Not frozen, just
+  preparing.
+
+REQUIREMENTS
+  - Windows 10/11 x64 with a Direct3D 12 GPU. When Direct3D 12 is not
+    there, the game tries Vulkan by itself.
+  Nothing else to install. The game is rally.exe; dxcompiler.dll and
+  dxil.dll beside it are Microsoft's DirectX Shader Compiler, which the game
+  uses to prepare its shaders.
+
+CONTROLS
+  An Xbox controller is read as the console reads it (left stick steers,
+  right trigger accelerates, left trigger brakes, A chooses, B goes back,
+  Start pauses); it has had little testing so far, see STATUS.
+  On the keyboard:
+      steer             Left / Right arrows, or A / D
+      accelerate        Up arrow, or W
+      brake             Down arrow, or S
+      A / B             Space (or 2) / Backspace (or 4)
+      X / Y             1 / 3
+      LB / RB           Ctrl / Shift, or Q / E
+      D-pad             5 6 7 8
+      Start (pause)     Enter, or Esc
+      Back              Tab
+      menus             arrows or WASD to move, Space or Enter to choose,
+                        Backspace to go back
+  Every key can be changed in the settings (F4, below).
+
+  Steering wheels: off in this build. This port has not been tried with a
+  wheel yet. enabled = true under [Wheel] in rally.ini (or the wheel row in
+  the F4 settings, saved) lets the game use one; plug it in before starting
+  the game. Reports are welcome, but expect rough edges.
+
+SETTINGS AND LOGS
+  Press F4 for the settings: controls, display, picture. "Save to config"
+  writes rally.ini for you; "Reset all to defaults" gives the settings of a
+  new install. F4 again closes the settings.
+
+  F11 switches between fullscreen and a window. To start in fullscreen next
+  time, press "Save to config" in F4 while in fullscreen (or set
+  fullscreen = true under [Display] in rally.ini).
+
+  rally.ini is next to rally.exe; the game writes it on its first start. Edit
+  it by hand, then restart - the file is read at startup. It covers window
+  size, fullscreen, monitor, vsync and frame rate under [Display]; internal
+  resolution, the picture's shape (aspect_ratio: 16:9 as on the console, or
+  16:10, 21:9, 32:9, auto for the window's shape) and texture filtering
+  under [Graphics]; folders under [Storage]; and the log level under
+  [Diagnostics]. Most settings have a line of explanation above them.
+
+WHERE THINGS ARE
+  - Your game files: assets\ next to rally.exe (or the folder in rally.ini
+    [Storage] game_path, if you chose "Play from where it is").
+  - Settings: rally.ini next to rally.exe.
+  - Saved games: a folder named rally in your Documents folder
+    (user_data_path under [Storage] in rally.ini moves it).
+  - Prepared shaders: cache\ next to rally.exe (cache_path under [Storage]).
+    Deleting the folder is safe: the next start prepares them again.
+  - Logs: logs\rally_NNN.log next to rally.exe. Every start writes a new one;
+    old ones are not deleted for you, so clear the folder now and then.
+
+IF SOMETHING IS MISSING
+  - "the shader compiler is missing": dxcompiler.dll or dxil.dll is not next
+    to rally.exe (some antivirus programs move files away, and some unzip
+    tools leave files out). Unzip the download again, keep the three files
+    together and start the game again.
+  - "could not start its graphics": this PC offered neither Direct3D 12 nor
+    Vulkan. Install the latest driver for your graphics card from its maker
+    (AMD, Intel or NVIDIA) and start the game again.
+  - The set-up window says your copy is a different version: this build is
+    made from one version of the game's program and cannot run another.
+  - Anything else: the newest file in logs\ says what went wrong. It is the
+    most useful thing to attach to a bug report.
+
+STATUS - THIS IS AN EARLY BUILD
+  The title screen, the menus, races on the Tropical, Canyon and Alpine
+  stages in Quick Race, Time Attack, and Classic on the Desert stage have
+  been driven by a scripted pad and draw correctly, and the attract loop runs
+  through its demos. Not tried yet: a real controller, sound by ear, a whole
+  Championship, the Lakeside stage. There is no Xbox LIVE, so the game's online parts cannot
+  connect. There is no updater: new versions are new
+  downloads; keep your assets\ folder, rally.ini and cache\ when you move to
+  one (your saves are in Documents and stay where they are).
+  Worth reporting, with as much detail as you can: anything that freezes or
+  stops updating while the window stays open; anything that looks wrong on
+  screen (missing geometry, wrong colours, flicker, HUD over the wrong
+  thing); sound that cuts out or distorts. Say what you were doing and which
+  stage, and attach the newest file from logs\.
+
+LICENCES
+  This build links third-party open-source components (including FFmpeg and
+  libmspack under the LGPL-2.1) and ships Microsoft's DirectX Shader Compiler
+  (dxcompiler.dll, dxil.dll). Their licences, and the LGPL's written offer of
+  source, are in THIRD-PARTY-NOTICES.txt beside this file.
+
+Built with heavy use of AI tooling. Hobby project, no warranty. SEGA owns all
+rights to SEGA Rally Online Arcade.
