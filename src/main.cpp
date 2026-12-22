@@ -6,6 +6,7 @@
 // the native renderer is checked against, as in daytona_recomp.
 
 #include "rally_init.h"
+#include "rl_aspect.h"
 #include "rl_null_audio.h"
 #include "rl_overlay_font.h"
 #include "rl_plume.h"
@@ -27,6 +28,7 @@
 
 #include <imgui.h>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
@@ -34,6 +36,8 @@
 #include <filesystem>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 // The overlay's drawer, for the "are the pads taken by a dialog" question the
@@ -225,6 +229,28 @@ class RallyApp : public rex::ReXApp {
       static uint64_t scale_swaps = 0;
       if (scale_test.first != 0 && ++scale_swaps == scale_test.first) {
         rl_settings::PickInternalResolution(scale_test.second);
+      }
+      // RL_TEST_ASPECT=<swap>:<shape>[,<swap>:<shape>...]: that picture shape
+      // from that swap on, as the settings row would set it (21:9, 4:3, auto ...).
+      static const std::vector<std::pair<uint64_t, std::string>> aspect_test = [] {
+        std::vector<std::pair<uint64_t, std::string>> steps;
+        const char* p = std::getenv("RL_TEST_ASPECT");
+        std::string text = p != nullptr ? p : "";
+        for (size_t at = 0; at < text.size();) {
+          const size_t comma = std::min(text.find(',', at), text.size());
+          const std::string item = text.substr(at, comma - at);
+          const size_t colon = item.find(':');
+          if (colon != std::string::npos) {
+            steps.emplace_back(std::strtoull(item.substr(0, colon).c_str(), nullptr, 10), item.substr(colon + 1));
+          }
+          at = comma + 1;
+        }
+        return steps;
+      }();
+      static uint64_t aspect_swaps = 0;
+      ++aspect_swaps;
+      for (const auto& [at, shape] : aspect_test) {
+        if (at == aspect_swaps && !rl_aspect::Pick(shape)) REXLOG_WARN("rally: RL_TEST_ASPECT {} not understood", shape);
       }
       // RL_TEST_SAVE_SETTINGS=<name>=<value>: a second later set that setting
       // and save, as the screen's "Save to config" would.

@@ -32,6 +32,7 @@
 
 #include "rl_plume.h"
 
+#include "rl_aspect.h"
 #include "rl_blit_blobs.h"
 #include "rl_device.h"
 #include "rl_frame_rate.h"
@@ -280,6 +281,12 @@ bool HaveWindow() { return false; }
 #endif
 uint32_t g_scale = 1;                  // the internal resolution (see HostViewport)
 std::atomic<int> g_scale_request{1};   // 0 = as many as fill the window's height
+// The picture's shape (rl_aspect.cpp): the game's camera has it, and every
+// picture is made wider than g_scale alone would make it by the same factor
+// (see HostX). g_wide_w is the host width of a picture the game makes 1280
+// wide: 1280 * g_scale at 16:9.
+float g_aspect = 16.0f / 9.0f;
+uint32_t g_wide_w = 1280;
 std::atomic<int> g_aniso_request{-1};  // anisotropic filtering: -1 the game's, 0 none, else 2 to 16
 
 bool g_frame_open = false;   // g_cmd is between begin() and end()
@@ -1263,13 +1270,28 @@ uint32_t WantedScale() {
     return uint32_t(std::clamp(wanted, 1, 6));
 }
 
+// The host width of a picture the game makes 1280 wide, at `scale` and the
+// shape `aspect`: 1280 * scale at 16:9 exactly, else 720 * scale * aspect to a
+// multiple of 8, so that the pictures of half, a quarter and an eighth of the
+// screen (the blur chain's) are whole numbers of host pixels too. The camera
+// has the shape exactly; the picture is within 4 pixels of it, and the present
+// shows it at the exact shape.
+uint32_t WideWidth(uint32_t scale, float aspect) {
+    if (std::fabs(aspect - 16.0f / 9.0f) < 0.001f) return 1280 * scale;
+    const double w = 720.0 * double(scale) * double(aspect);
+    return std::max<uint32_t>(8, uint32_t(std::lround(w / 8.0)) * 8);
+}
+
 bool InitLocked() {
     if (g_init_attempted) return g_init_ok;
     g_init_attempted = true;
 
     g_scale = WantedScale();
-    if (g_scale != 1) {
-        REXLOG_WARN("rl_plume: internal resolution {} times the game's ({}x{})", g_scale, 1280 * g_scale, 720 * g_scale);
+    g_aspect = rl_aspect::Wanted();
+    g_wide_w = WideWidth(g_scale, g_aspect);
+    if (g_scale != 1 || g_wide_w != 1280 * g_scale) {
+        REXLOG_WARN("rl_plume: internal resolution {} times the game's, picture shape {:.4f}:1 ({}x{})", g_scale,
+                    g_aspect, g_wide_w, 720 * g_scale);
     }
 
     // RL_TEST_NO_DEVICE=1: as if neither D3D12 nor Vulkan were there, a test of
@@ -1494,13 +1516,165 @@ void ArenaRewind() {
 // sizes are the game's, and the texture coordinates are fractions anyway.
 // Fixed when the renderer starts ([Graphics] internal_resolution_scale); g_scale
 // is defined with the other globals above.
+//
+// The picture's shape ([Graphics] aspect_ratio, rl_aspect.cpp) scales X apart
+// from Y: a game x becomes HostX(x) = x * g_wide_w / 1280, rounded to the
+// nearest whole host pixel, and so does every width. The game still thinks in
+// 1280x720 and every picture it draws into is widened alike (the 512x512 and
+// shadow passes too: they are sampled by fractions, so a wider one is only
+// sharper across), which keeps every pass consistent with the others. One rule
+// for picture sizes, rectangles and viewport edges: a resolve copies exact
+// boxes between pictures, and box and picture must agree to the pixel. At 16:9
+// g_wide_w is 1280 * g_scale and HostX(x) is x * g_scale exactly.
+int32_t HostX(int32_t x) {
+    return int32_t(std::floor(double(x) * double(g_wide_w) / 1280.0 + 0.5));
+}
+uint32_t HostW(uint32_t width) { return uint32_t(HostX(int32_t(width))); }
+// A viewport edge: a whole game pixel lands where HostX puts it.
+float HostXf(float x) {
+    const float whole = std::round(x);
+    if (std::fabs(x - whole) < 1e-4f && std::fabs(whole) < 65536.0f) return float(HostX(int32_t(whole)));
+    return float(double(x) * double(g_wide_w) / 1280.0);
+}
 plume::RenderViewport HostViewport(const plume::RenderViewport& v) {
     const float s = float(g_scale);
-    return plume::RenderViewport(v.x * s, v.y * s, v.width * s, v.height * s, v.minDepth, v.maxDepth);
+    const float x0 = HostXf(v.x), x1 = HostXf(v.x + v.width);
+    return plume::RenderViewport(x0, v.y * s, x1 - x0, v.height * s, v.minDepth, v.maxDepth);
 }
 plume::RenderRect HostRect(const plume::RenderRect& r) {
     const int32_t s = int32_t(g_scale);
-    return plume::RenderRect(r.left * s, r.top * s, r.right * s, r.bottom * s);
+    return plume::RenderRect(HostX(r.left), r.top * s, HostX(r.right), r.bottom * s);
+}
+
+// The wide picture, stage two: the game's 2D (HUD, menus, text, the title logo,
+// the loading box, result tables) in the centre 16:9 block of a picture of any
+// other shape, so that it keeps the console's proportions. This is the ONE
+// place that decides it (Hud2DKindOf, HudQuadInside) and places it
+// (Squeeze2DVertices, CentredViewport, CentredRect); Draw calls them.
+//
+// How the game draws its 2D (frame dumps and draw traces, 2026-12-22): all
+// of it but the rev counter's ring (k2DViewport below) is a DrawVerticesUP
+// with the vertex shader 4a2932a7..., whatever
+// the pixel shader, whose positions are already the screen's -1..1 (the shader
+// passes them through), into a 1280-wide target: the picture shown, or a
+// 1280x720 layer that is then laid over the picture with the vertex shader
+// 96e85b58..., mostly whole (a full-screen quad) but during menu transitions
+// piece by piece (a quad over one element, its texture coordinates the
+// element's place in the layer). The same 2D shader also draws into the small
+// offscreen pictures of a race (768x512, 384x256): those are not the screen,
+// and the width rule leaves them alone.
+//
+// The rule, vertex by vertex (one draw can hold a full-screen strip and a
+// small panel together, as the loading box does): a position on a side edge
+// of the screen (|x| within 0.995..1.005; the game puts its edges half a pixel
+// out, -1.0004 and 0.9996) stays where it is; any other, past the edge too, is
+// squeezed towards the centre into the 16:9 block. So what covers the whole
+// screen (fades, solid backdrops, the loading pictures, which come as two
+// pieces with a seam inside) still covers the whole wider picture, stretched
+// across it, and everything else keeps its proportions; a piece that reaches
+// past the edge at 16:9 shows a little more of itself at the sides. The same
+// down the picture when it is narrower than 16:9 (4:3): the block is then as
+// wide as the picture and centred down it. A piece of the layer laid on with
+// 96e85b gets its texture coordinates moved the same way as its corners, so it
+// still finds its element in the (squeezed) layer. At 16:9 nothing is
+// touched. RL_ASPECT_HUD=0 turns it off (stage one: the 2D stretched with the
+// picture).
+bool Hud2DOn() {
+    static const bool off = [] {
+        const char* p = std::getenv("RL_ASPECT_HUD");
+        return p != nullptr && p[0] == '0';
+    }();
+    return !off && g_wide_w != 1280 * g_scale;
+}
+// The centre block: host pixels per game pixel (both ways), its corner, and
+// the squeeze of the screen's -1..1 across (kx) and down (ky).
+struct CentreBlock {
+    double k = 1.0, x0 = 0.0, y0 = 0.0;
+    float kx = 1.0f, ky = 1.0f;
+};
+CentreBlock GetCentreBlock() {
+    CentreBlock b;
+    b.k = std::min(double(g_wide_w) / 1280.0, double(g_scale));
+    b.x0 = std::floor((double(g_wide_w) - 1280.0 * b.k) * 0.5 + 0.5);
+    b.y0 = std::floor((720.0 * double(g_scale) - 720.0 * b.k) * 0.5 + 0.5);
+    b.kx = float(1280.0 * b.k / double(g_wide_w));
+    b.ky = float(b.k / double(g_scale));
+    return b;
+}
+// A scissor rectangle of the game's (in its 1280x720 pixels) in the block.
+plume::RenderRect CentredRect(const plume::RenderRect& r) {
+    const CentreBlock b = GetCentreBlock();
+    auto x = [&](int32_t v) { return int32_t(std::floor(b.x0 + v * b.k + 0.5)); };
+    auto y = [&](int32_t v) { return int32_t(std::floor(b.y0 + v * b.k + 0.5)); };
+    return plume::RenderRect(x(r.left), y(r.top), x(r.right), y(r.bottom));
+}
+// A viewport of the game's (in its 1280x720 pixels) in the block.
+plume::RenderViewport CentredViewport(const plume::RenderViewport& v) {
+    const CentreBlock b = GetCentreBlock();
+    return plume::RenderViewport(float(b.x0 + v.x * b.k), float(b.y0 + v.y * b.k), float(v.width * b.k),
+                                 float(v.height * b.k), v.minDepth, v.maxDepth);
+}
+constexpr uint64_t kVs2D = 0x4a2932a751d9bb63ull;      // the game's 2D
+constexpr uint64_t kVsLayer = 0x96e85b58a9ca6823ull;   // the 2D layer laid on the picture
+constexpr uint64_t kVsQuad = 0x219c554973579045ull;    // the post chain's quads; once the rev counter's ring
+// k2DViewport: the rev counter's ring (the bar that fills with the revs) is the
+// one piece of the race HUD not drawn as 2D above: an indexed quad of four
+// vertices in a vertex buffer of its own, drawn with the post chain's quad
+// shader, its corners already the screen's -1..1 like the 2D's. The buffer may
+// be kept converted and shared, so its vertices are left as they are and the
+// draw gets a viewport squeezed into the block instead (the same mapping, for
+// a piece that touches no edge).
+enum Hud2DKind { kNot2D = 0, k2D = 1, k2DLayer = 2, k2DViewport = 3 };
+Hud2DKind Hud2DKindOf(uint64_t vs_hash, uint32_t target_width, bool up) {
+    if (!Hud2DOn() || target_width != 1280) return kNot2D;
+    if (up && vs_hash == kVs2D) return k2D;
+    if (up && vs_hash == kVsLayer) return k2DLayer;
+    if (!up && vs_hash == kVsQuad) return k2DViewport;   // still to be checked: HudQuadInside
+    return kNot2D;
+}
+// The quad shader's indexed draw is the HUD's when its buffer is a handful of
+// vertices, all inside the screen (the post chain covers it whole).
+bool HudQuadInside(const uint8_t* data, uint32_t stride, uint32_t size, int32_t position_offset) {
+    if (data == nullptr || stride < 8 || position_offset < 0 || size < stride || size / stride > 16) return false;
+    for (uint32_t v = 0; v < size / stride; ++v) {
+        for (uint32_t k = 0; k < 2; ++k) {
+            const uint32_t w = LoadBE32(data + size_t(v) * stride + uint32_t(position_offset) + 4 * k);
+            float c;
+            std::memcpy(&c, &w, 4);
+            if (!(std::fabs(c) < 0.995f)) return false;
+        }
+    }
+    return true;
+}
+// The host vertices of such a draw, already converted: position (two floats
+// at position) and, for a layer piece, texture coordinates (two floats at
+// texcoord, or -1 for none).
+void Squeeze2DVertices(uint8_t* vertices, uint32_t count, uint32_t stride, uint32_t position, int32_t texcoord) {
+    const CentreBlock b = GetCentreBlock();
+    // On an edge: within about three game pixels of it. Only ON it: a piece
+    // that reaches past the edge (the ring that grows out of the rev counter
+    // at a gear change) is squeezed whole, or it would be pulled out of shape.
+    auto on_edge = [](float c) {
+        const float a = std::fabs(c);
+        return a >= 0.995f && a <= 1.005f;
+    };
+    for (uint32_t i = 0; i < count; ++i) {
+        uint8_t* v = vertices + size_t(i) * stride;
+        float p[2];
+        std::memcpy(p, v + position, sizeof(p));
+        const bool keep_x = on_edge(p[0]), keep_y = on_edge(p[1]);
+        if (!keep_x) p[0] *= b.kx;
+        if (!keep_y) p[1] *= b.ky;
+        std::memcpy(v + position, p, sizeof(p));
+        if (texcoord >= 0) {
+            // Texture coordinates run 0..1 across the layer, down from its top.
+            float t[2];
+            std::memcpy(t, v + texcoord, sizeof(t));
+            if (!keep_x) t[0] = 0.5f + (t[0] - 0.5f) * b.kx;
+            if (!keep_y) t[1] = 0.5f + (t[1] - 0.5f) * b.ky;
+            std::memcpy(v + texcoord, t, sizeof(t));
+        }
+    }
 }
 
 struct HostImage {
@@ -2477,7 +2651,7 @@ HostImage* GetTarget(uint32_t place, uint32_t width, uint32_t height, uint32_t f
         SayOnce(fmt::format("a render target of {}x{}", width, height));
         return nullptr;
     }
-    const uint32_t host_w = width * g_scale, host_h = height * g_scale;
+    const uint32_t host_w = HostW(width), host_h = height * g_scale;
     image.texture = g_device->createTexture(depth ? plume::RenderTextureDesc::DepthTarget(host_w, host_h, host)
                                                   : plume::RenderTextureDesc::ColorTarget(host_w, host_h, host));
     if (image.texture == nullptr) return nullptr;
@@ -2527,6 +2701,7 @@ bool FindTargets(const uint8_t* device, const uint8_t* base, DrawTargets& out) {
 struct Recorded {
     const plume::RenderPipeline* pipeline = nullptr;
     bool layout = false, viewport_valid = false, scissor_valid = false;
+    bool viewport_centred = false, scissor_centred = false;   // the game's 2D in the centre block
     plume::RenderViewport viewport;
     plume::RenderRect scissor;
 };
@@ -2817,7 +2992,7 @@ uint32_t DepthBytesView(HostImage& depth, const DecodedTexture& t) {
             image.slot = 0;
         }
         auto texture = g_device->createTexture(
-            plume::RenderTextureDesc::ColorTarget(depth.width * g_scale, depth.height * g_scale, format));
+            plume::RenderTextureDesc::ColorTarget(HostW(depth.width), depth.height * g_scale, format));
         if (texture == nullptr) return 0;
         image.slot = TakeTextureSlot();
         if (image.slot == 0) return 0;
@@ -2852,6 +3027,7 @@ struct ElementPlan {
     FeedKind kind = kFeedCopy;
     uint32_t float_components = 0;
     bool position = false;
+    bool texcoord0 = false;   // the first texture coordinates (Squeeze2DVertices)
 };
 
 // How a vertex shader is fed from a declaration. The host vertex holds only
@@ -2919,6 +3095,7 @@ const VertexLayout& GetLayout(const ShaderRecord& vs, const Decl& decl) {
         e.kind = feed.kind;
         e.float_components = feed.float_components;
         e.position = fe.usage == 0 && fe.usage_index == 0;
+        e.texcoord0 = fe.usage == 5 && fe.usage_index == 0;
         out.host_strides[slot] += (feed.dst_bytes + 3u) & ~3u;
         out.plan.push_back(e);
         out.elements.emplace_back(SemanticName(fe.usage), fe.usage_index, VulkanLocation(fe.usage, fe.usage_index),
@@ -3789,6 +3966,8 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
 
     if (!OpenFrame()) return kNoMemory;
 
+    const Hud2DKind hud2d = Hud2DKindOf(vs_hash, targets.color->width, call.up_data != 0);
+
     // Where each stream's vertices are in guest memory.
     part.emplace(kTimeVertices);
     struct StreamSource {
@@ -3968,6 +4147,17 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         const auto convert_start =
             g_timing_now ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point();
         static std::vector<uint8_t> scratch;
+        // The game's 2D, when the picture is not 16:9 (see Hud2DKindOf): where
+        // its position and texture coordinates are in the host vertex.
+        int32_t squeeze_position = -1, squeeze_texcoord = -1;
+        if (hud2d == k2D || hud2d == k2DLayer) {
+            for (const ElementPlan& e : layout.plan) {
+                if (e.slot != 0 || e.kind != kFeedCopy || e.endian != 2 || e.float_components < 2) continue;
+                if (e.position) squeeze_position = int32_t(e.dst_offset);
+                if (e.texcoord0 && hud2d == k2DLayer) squeeze_texcoord = int32_t(e.dst_offset);
+            }
+            if (hud2d == k2DLayer && squeeze_texcoord < 0) squeeze_position = -1;
+        }
         for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
             const StreamSource& src = sources[slot];
             const uint32_t host_stride = layout.host_strides[slot];
@@ -4006,6 +4196,9 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
                         }
                     }
                 }
+            }
+            if (slot == 0 && squeeze_position >= 0) {
+                Squeeze2DVertices(vb.cpu, host_count, host_stride, uint32_t(squeeze_position), squeeze_texcoord);
             }
             views[slot] = plume::RenderVertexBufferView(vb.buffer->at(vb.offset), host_count * host_stride);
         }
@@ -4171,6 +4364,11 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     const float alpha_ref = alpha_to_mask ? 0.5f : LoadBEFloat(device + dev::kAlphaRef);
     std::memcpy(&shared[17][0], &alpha_ref, sizeof(alpha_ref));
     // Game pixels per host pixel, for the shaders that read the pixel position.
+    // When the picture's shape is not 16:9 this is right down the picture
+    // only: across it would be 1280 / g_wide_w, which the shaders are not
+    // given yet (they take one number). Not seen on screen (2026-12-22: the
+    // start line at 21:9 with the across number instead differs only by the
+    // waving grass and the clock).
     const float pixel_scale = 1.0f / float(g_scale);
     std::memcpy(&shared[17][1], &pixel_scale, sizeof(pixel_scale));
     std::memcpy(cb_shared.cpu, shared, sizeof(shared));
@@ -4218,20 +4416,39 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         scissor.right = std::clamp(int32_t(LoadBE32(r + 8)), scissor.left, scissor.right);
         scissor.bottom = std::clamp(int32_t(LoadBE32(r + 12)), scissor.top, scissor.bottom);
     }
-    if (!g_rec.viewport_valid || g_rec.viewport.x != viewport.x || g_rec.viewport.y != viewport.y ||
-        g_rec.viewport.width != viewport.width || g_rec.viewport.height != viewport.height ||
-        g_rec.viewport.minDepth != viewport.minDepth || g_rec.viewport.maxDepth != viewport.maxDepth) {
-        const plume::RenderViewport host_viewport = HostViewport(viewport);
+    // The game's 2D in the centre block (Hud2DKindOf): its vertices were
+    // squeezed when they were converted; a scissor of its own goes with them.
+    bool viewport_centred = false;
+    if (hud2d == k2DViewport) {
+        int32_t position_offset = -1;
+        for (const ElementPlan& e : layout.plan) {
+            if (e.slot == 0 && e.position && e.kind == kFeedCopy && e.endian == 2 && e.float_components >= 2) {
+                position_offset = int32_t(e.src_offset);
+            }
+        }
+        viewport_centred = HudQuadInside(sources[0].data, sources[0].stride, sources[0].size, position_offset);
+    }
+    const bool scissor_centred = (hud2d == k2D || hud2d == k2DLayer || viewport_centred) &&
+                                 LoadBE32(device + dev::kScissorEnable) != 0;
+    if (!g_rec.viewport_valid || g_rec.viewport_centred != viewport_centred || g_rec.viewport.x != viewport.x ||
+        g_rec.viewport.y != viewport.y || g_rec.viewport.width != viewport.width ||
+        g_rec.viewport.height != viewport.height || g_rec.viewport.minDepth != viewport.minDepth ||
+        g_rec.viewport.maxDepth != viewport.maxDepth) {
+        const plume::RenderViewport host_viewport =
+            viewport_centred ? CentredViewport(viewport) : HostViewport(viewport);
         g_cmd->setViewports(&host_viewport, 1);
         g_rec.viewport = viewport;
         g_rec.viewport_valid = true;
+        g_rec.viewport_centred = viewport_centred;
     }
-    if (!g_rec.scissor_valid || g_rec.scissor.left != scissor.left || g_rec.scissor.top != scissor.top ||
-        g_rec.scissor.right != scissor.right || g_rec.scissor.bottom != scissor.bottom) {
-        const plume::RenderRect host_scissor = HostRect(scissor);
+    if (!g_rec.scissor_valid || g_rec.scissor_centred != scissor_centred || g_rec.scissor.left != scissor.left ||
+        g_rec.scissor.top != scissor.top || g_rec.scissor.right != scissor.right ||
+        g_rec.scissor.bottom != scissor.bottom) {
+        const plume::RenderRect host_scissor = scissor_centred ? CentredRect(scissor) : HostRect(scissor);
         g_cmd->setScissors(&host_scissor, 1);
         g_rec.scissor = scissor;
         g_rec.scissor_valid = true;
+        g_rec.scissor_centred = scissor_centred;
     }
     g_cmd->setVertexBuffers(0, views, uint32_t(layout.streams.size()), layout.slots.data());
     if (call.indexed) {
@@ -4311,7 +4528,7 @@ void RecordPassDump(HostImage& image, uint32_t address) {
         return;
     }
     PassDump d;
-    d.width = image.width * g_scale;
+    d.width = HostW(image.width);
     d.height = image.height * g_scale;
     d.row_texels = (d.width + 63u) & ~63u;   // rows of a multiple of 256 bytes
     d.address = address;
@@ -4412,8 +4629,8 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
             image.slot = 0;
         }
         auto texture = g_device->createTexture(
-            scaled ? plume::RenderTextureDesc::ColorTarget(dest.width * g_scale, dest.height * g_scale, host_format)
-                   : plume::RenderTextureDesc::Texture2D(dest.width * g_scale, dest.height * g_scale, 1, host_format));
+            scaled ? plume::RenderTextureDesc::ColorTarget(HostW(dest.width), dest.height * g_scale, host_format)
+                   : plume::RenderTextureDesc::Texture2D(HostW(dest.width), dest.height * g_scale, 1, host_format));
         if (texture == nullptr) return;
         image.slot = TakeTextureSlot();
         if (image.slot == 0) return;
@@ -4480,10 +4697,18 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
         Transition(*source, plume::RenderTextureLayout::COPY_SOURCE);
         Transition(image, plume::RenderTextureLayout::COPY_DEST);
         const int32_t k = int32_t(g_scale);
-        const plume::RenderBox box(x0 * k, y0 * k, x1 * k, y1 * k);
-        g_cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(image.texture.get()),
-                                 plume::RenderTextureCopyLocation::Subresource(source->texture.get()),
-                                 uint32_t(dx * k), uint32_t(dy * k), 0, &box);
+        // Across, HostX rounds each edge on its own, so a box that lands at a
+        // different x than it starts at could come out a pixel wider than the
+        // room left in the destination: kept inside it (D3D12 refuses the copy
+        // otherwise). At 16:9 nothing is cut.
+        const int32_t hx0 = HostX(x0), hdx = HostX(dx);
+        const int32_t hx1 = std::min(HostX(x1), hx0 + int32_t(HostW(image.width)) - hdx);
+        if (hx1 > hx0) {
+            const plume::RenderBox box(hx0, y0 * k, hx1, y1 * k);
+            g_cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(image.texture.get()),
+                                     plume::RenderTextureCopyLocation::Subresource(source->texture.get()),
+                                     uint32_t(hdx), uint32_t(dy * k), 0, &box);
+        }
         g_fb_dirty = true;
         source->fresh = false;
     }
@@ -4962,8 +5187,11 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
             if (it != g_resolved.end() && it->second.format == kColorFormat) front = &it->second;
         }
         // The picture, as large as fits the window with its shape kept; black
-        // where it is not.
+        // where it is not. Its shape is the game's size made wider by the
+        // picture's shape (g_aspect against the game's 16:9), not the host
+        // texture's, which is within a few pixels of it (WideWidth).
         const float sw = float(g_swapchain->getWidth()), sh = float(g_swapchain->getHeight());
+        rl_aspect::SetWindowSize(g_swapchain->getWidth(), g_swapchain->getHeight());
         const plume::RenderTextureBarrier to_target(backbuffer, plume::RenderTextureLayout::COLOR_WRITE);
         g_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_target, 1);
         g_cmd->setFramebuffer(g_backbuffer_fbs[index].get());
@@ -4971,8 +5199,9 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
         g_fb_dirty = true;
         g_cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
         if (front != nullptr) {
-            const float fit = std::min(sw / float(front->width), sh / float(front->height));
-            const float w = float(front->width) * fit, h = float(front->height) * fit;
+            const float shown_w = float(front->width) * g_aspect / (16.0f / 9.0f);
+            const float fit = std::min(sw / shown_w, sh / float(front->height));
+            const float w = shown_w * fit, h = float(front->height) * fit;
             const plume::RenderViewport viewport((sw - w) * 0.5f, (sh - h) * 0.5f, w, h);
             const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
             const bool ramp = PrepareGammaRamp(rl_guest_mem::Resolve(base, ctx.r3.u32, 15280 + 1536));
@@ -5039,10 +5268,14 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     g_retired_sets[g_slot].clear();
     g_retired[g_slot].clear();
 
-    // A new internal resolution takes effect here, between two frames: every
-    // picture the game draws into is let go and made again at the new size as
-    // the next frame asks for it. Nothing may still be running against them.
-    if (const uint32_t wanted = WantedScale(); wanted != g_scale) {
+    // A new internal resolution, or a new shape of the picture (the game's
+    // camera takes it at its next projection, rl_aspect.cpp), takes effect
+    // here, between two frames: every picture the game draws into is let go and
+    // made again at the new size as the next frame asks for it. Nothing may
+    // still be running against them.
+    const uint32_t wanted = WantedScale();
+    const float wanted_aspect = rl_aspect::Wanted();
+    if (wanted != g_scale || WideWidth(wanted, wanted_aspect) != g_wide_w || wanted_aspect != g_aspect) {
         for (uint32_t i = 0; i < 2; ++i) {
             if (g_fence_pending[i]) {
                 g_queue->waitForCommandFence(g_fences[i].get());
@@ -5059,7 +5292,10 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
         g_fb_dirty = true;
         g_rec = Recorded();
         g_scale = wanted;
-        REXLOG_WARN("rl_plume: internal resolution {} times the game's ({}x{})", g_scale, 1280 * g_scale, 720 * g_scale);
+        g_aspect = wanted_aspect;
+        g_wide_w = WideWidth(g_scale, g_aspect);
+        REXLOG_WARN("rl_plume: internal resolution {} times the game's, picture shape {:.4f}:1 ({}x{})", g_scale,
+                    g_aspect, g_wide_w, 720 * g_scale);
     }
     // Slots given back while this set's last frame was recorded: free now, and
     // pointed at the white texel until something takes them.
@@ -5168,6 +5404,10 @@ void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size) {
 void SetAnisotropicFiltering(int level) { g_aniso_request.store(level); }
 void SetInternalResolutionScale(int scale) { g_scale_request.store(scale); }
 int InternalResolutionScale() { return int(g_scale); }
+void InternalSize(uint32_t& width, uint32_t& height) {
+    width = g_wide_w;
+    height = 720 * g_scale;
+}
 
 void SetHostWindow(void* native_handle) {
 #ifdef _WIN32

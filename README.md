@@ -5,11 +5,14 @@ on Windows, built on the [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk),
 the same way as [daytona_recomp](https://github.com/springah/daytona_recomp).
 No game files are included: you bring your own copy.
 
+![A race on the Tropical stage in a 21:9 window](docs/race-21x9.jpg)
+
 > **Status: early.** The game builds, starts, and plays: title screen, menus,
-> saving, and a race on the Tropical stage have been driven by a scripted pad
-> and draw correctly, and the attract loop runs through its demos. Not tried
-> yet: a real controller, sound by ear, the other stages and modes, split
-> screen. It draws through its own native renderer (D3D12, or Vulkan)
+> saving, and races on the Tropical, Canyon, Alpine and Desert stages in
+> Championship, Quick Race, Time Attack and Classic have been driven by a
+> scripted pad and draw correctly, and the attract loop runs through its
+> demos. Not tried yet: a real controller, sound by ear, the Lakeside stage.
+> It draws through its own native renderer (D3D12, or Vulkan)
 > ([the plan](docs/NOTES_native_renderer_plan.md)); the SDK's emulated GPU
 > stays in, behind `--gpu_plugin=xenos`, as the reference to check it against.
 > Nothing is released.

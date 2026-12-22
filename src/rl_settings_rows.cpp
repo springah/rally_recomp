@@ -5,6 +5,7 @@
 // is the same as there, so the two ports look alike.
 
 #include "rl_settings_rows.h"
+#include "rl_aspect.h"
 #include "rl_frame_rate.h"
 #include "rl_plume.h"
 #include "rl_settings.h"
@@ -198,8 +199,36 @@ void DrawOverlayDisplayRows() {
       }
       ImGui::EndCombo();
     }
-    const int in_force = rl_plume::InternalResolutionScale();
-    ImGui::TextDisabled("drawn at %d x %d", 1280 * in_force, 720 * in_force);
+    uint32_t drawn_w = 0, drawn_h = 0;
+    rl_plume::InternalSize(drawn_w, drawn_h);
+    ImGui::TextDisabled("drawn at %u x %u", drawn_w, drawn_h);
+  }
+
+  if (rl_plume::Enabled()) {
+    // Daytona's row, with this port's shapes. Takes effect at once (the game's
+    // camera at its next projection, the renderer at its next frame).
+    static constexpr std::pair<const char*, const char*> kShapes[] = {
+        {"16:9", "16:9  (as on the console)"}, {"16:10", "16:10"}, {"21:9", "21:9"}, {"32:9", "32:9"},
+        {"4:3", "4:3"},                        {"auto", "Window  (the window's shape)"}};
+    const std::string picked = rl_aspect::Setting();
+    std::string shown = picked;   // a shape typed into the ini (3440:1440, 2.37 ...) is shown as it is
+    for (const auto& [value, label] : kShapes) {
+      if (picked == value) shown = label;
+    }
+    row("Aspect ratio",
+        "The picture's shape. 16:9 is the console's. Window takes the shape of the\n"
+        "window (the monitor's when fullscreen) and follows it when the window is\n"
+        "resized. A wider shape shows more of the track to the sides, a narrower one\n"
+        "less; nothing in the 3D is stretched. For now the HUD and the menus are\n"
+        "stretched with the picture. Takes effect at once.");
+    if (ImGui::BeginCombo("##rl_aspect", shown.c_str())) {
+      for (const auto& [value, label] : kShapes) {
+        const bool selected = picked == value;
+        if (ImGui::Selectable(label, selected)) rl_aspect::Pick(value);
+        if (selected) ImGui::SetItemDefaultFocus();
+      }
+      ImGui::EndCombo();
+    }
   }
 
   if (rl_plume::Enabled()) {
@@ -250,6 +279,7 @@ void InstallOverlayRows() {
     g_text_steps.store(0);
     rl_frame_rate::Set("game");
     PickInternalResolution(1);
+    rl_aspect::Pick("16:9");
   });
 }
 
@@ -319,6 +349,7 @@ bool SaveScale(const std::filesystem::path& path, std::string* why);
 bool SaveWithRows(const std::filesystem::path& path, std::string* why) {
   if (!Save(path, why)) return false;
   if (!SaveScale(path, why)) return false;
+  if (!rl_aspect::SaveKey(path, why)) return false;
   // [Display] settings_text_size is not an SDK setting, so Save does not know it. Written
   // when the file already has the key, and added to a file that lacks it only when not
   // "normal" (a new file is not cluttered by a setting nobody touched).

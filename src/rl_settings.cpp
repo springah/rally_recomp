@@ -3,6 +3,7 @@
 // today, so that the two ports share them and later features land on the same
 // keys:
 //   [Display]     resolution, fullscreen, monitor, vsync, startup_hint
+//   [Graphics]    internal_resolution_scale, aspect_ratio, anisotropic_filtering
 //   [Wheel]       enabled
 //   [Storage]     cache_path, user_data_path, game_path
 //   [Diagnostics] log_level, log_max_files, log_max_file_size_mb
@@ -16,6 +17,7 @@
 // Ported from daytona_recomp's src/main.cpp.
 
 #include "rl_settings.h"
+#include "rl_aspect.h"
 #include "rl_plume.h"
 #include "rl_frame_rate.h"
 #include "rl_settings_rows.h"
@@ -173,6 +175,12 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# following the window when it is resized or goes fullscreen. The F4\n"
        << "# settings change it at once.\n"
        << "internal_resolution_scale = 1\n"
+       << "# The shape of the picture: 16:9 (as on the console), 16:10, 21:9, 32:9, 4:3,\n"
+       << "# any width:height from 4:3 to 32:9, or auto (the shape of the window). A\n"
+       << "# wider setting shows MORE of the track to the sides, not a stretched\n"
+       << "# picture. For now the HUD and the menus are stretched sideways with it.\n"
+       << "# The F4 settings change it at once.\n"
+       << "aspect_ratio = 16:9\n"
        << "# How textures seen at a slant are filtered: app (what the game asks for), off,\n"
        << "# or 2, 4, 8, 16 for every texture. Higher keeps the road and distant ground\n"
        << "# sharper. Read when the game starts.\n"
@@ -364,6 +372,10 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
   if (const std::string* text = ini_value("graphics.internal_resolution_scale");
       !SetInternalResolutionFromIni(text)) {
     NoteBadIniValue("graphics.internal_resolution_scale", *text, "a whole number from 1 to 6, or window");
+  }
+  // Also reads RL_ASPECT, the test switch, when the file has no key.
+  if (const std::string* text = ini_value("graphics.aspect_ratio"); !rl_aspect::SetFromIni(text)) {
+    NoteBadIniValue("graphics.aspect_ratio", *text, "W:H, a number or auto, from 4:3 to 32:9");
   }
 
   if (const std::string* text = ini_value("graphics.anisotropic_filtering")) {

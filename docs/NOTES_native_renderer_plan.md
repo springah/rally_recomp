@@ -226,13 +226,64 @@ Deck's 800), not the window's exact size. Not judged: the cost on a slower
 graphics card, the shadow map and the blur chain being larger too (they are
 scaled with everything else), point sprites.
 
+**Aspect ratio, stage one: built** (`src/rl_aspect.cpp`, 2026-12-22).
+`[Graphics] aspect_ratio` in `rally.ini`, Daytona's key (`16:9` default, any
+`W:H` or number from 4:3 to 32:9, or `auto` for the window's shape), a row on
+the F4 screen next to Internal resolution, taken up at the next frame;
+`RL_ASPECT` and `RL_TEST_ASPECT` for tests. The 3D scene has the wanted shape
+with the game's vertical view (more scenery at the sides, nothing stretched,
+culling widened with it); the HUD and the menus are kept at 16:9 by stage two
+(below). How, "anamorphic" as the game's own 4:3 mode: the game keeps
+drawing 1280x720 and only its camera gets the wanted aspect, through a hook on
+its one perspective builder (`sub_825BF6D8`; its four callers are the main
+camera, init, a culling frustum of the main camera and a visibility test, none
+a shadow or reflection camera) and the one other reader of the aspect float
+(`sub_82758B28`, a view-space quad); the table the float comes from is in
+read-only memory and cannot be written. The renderer makes every picture
+`g_wide_w / 1280` times the game's width (`HostX`, one rounding rule for
+picture sizes, rectangles, viewports and resolve boxes) and `g_scale` times
+its height, and the present shows it at the exact shape. At 16:9 every number
+is what it was. Known and left: the pixel-position shaders get one scale for
+both axes (wrong across when not 16:9; not seen on screen), and the blur and
+glow are stretched sideways with the picture. Checked: 16:9 unchanged against
+the build before, 21:9, 32:9 and 4:3 standing and driving, title and menus,
+Vulkan, internal resolution 2, changes of shape and scale mid-race.
+
+**Aspect ratio, stage two: built** (`src/rl_plume.cpp`, `Hud2DKindOf` and the
+comment above it, 2026-12-22). At any shape but 16:9 the game's 2D sits in the
+centre 16:9 block of the picture (at 4:3, the block is as wide as the picture
+and centred down it), and what covers the whole screen still covers the whole
+picture. The game's 2D is all DrawVerticesUP with one vertex shader
+(4a2932a7...) whose positions are already the screen's -1..1, into a 1280-wide
+target (the picture, or a 1280x720 layer laid on later with 96e85b58...). The
+rule works vertex by vertex, because one draw can hold a full-screen strip and
+a small panel together: a corner ON a side edge stays, every other corner
+(past the edge too) is squeezed towards the centre; a layer piece laid on with
+96e85b gets its texture coordinates moved alike. The rev counter's ring is the
+one HUD piece drawn otherwise (an indexed quad with the post chain's shader
+219c5549..., from a small vertex buffer of its own): that draw gets a squeezed
+viewport instead. So fades, solid backdrops, the loading pictures, the
+leaderboard rows and the TIME OVER banner's strip fill the wider picture
+(stretched), and the HUD, text, logos, boxes and tables keep their shape. The
+menus' backdrop, preview card and card stack, the AT/MT cards and the course
+arrows are 3D and were right already. `RL_ASPECT_HUD=0` turns stage two off.
+Known: at 4:3 the menus' 3D preview card keeps its size while the 2D around it
+shrinks to the block, so it covers the menu's subtitle line (a camera that keeps
+the game's width of view below 16:9 would fix it); a piece that slides in from
+past the edge shows in the side strips before it reaches the 16:9 block. Not
+built: a "HUD at the edges" option (Daytona's `hud_position`); it would mean
+moving the corners right of the centre right and those left of it left instead
+of squeezing them, per piece rather than per vertex (the game draws each HUD
+element as its own draw in the race, so a per-draw rule on its centre would
+do).
+
 **The settings screen, tidied as Daytona's** (`src/rl_settings_rows.cpp`,
 2026-12-22): the same settings hidden or moved under "Show advanced settings",
 the same labels, and the rows of the port's own in the Display section: Window
 size, Settings text size (`[Display] settings_text_size`: normal, large,
 larger; at once) and Frame rate. "Reset all to defaults" puts those back too.
-Left out until Rally has the feature: aspect ratio, HUD position, internal
-resolution, the wheel and stick rows, and the rule that grows the text when
+Left out until Rally has the feature (internal resolution and aspect ratio
+have since been added): HUD position, the wheel and stick rows, and the rule that grows the text when
 the window is shown smaller than it is (Steam Deck). Checked on screen through
 the test switches; the F4 key and a pad have still not been pressed for real.
 

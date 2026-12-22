@@ -197,6 +197,16 @@ Switches for looking into the native renderer (environment variables):
   internal_resolution_scale` says (0 = the window's), and
   `RL_TEST_SCALE=<swap>:<scale>` picks that scale at that swap, as the settings
   row would.
+- `RL_ASPECT=21:9` draws the picture at that shape whatever `[Graphics]
+  aspect_ratio` says (`W:H`, a number, or `auto` for the window's shape; 4:3 to
+  32:9), and `RL_TEST_ASPECT=<swap>:<shape>[,<swap>:<shape>...]` picks those
+  shapes at those swaps, as the settings row would (for a change mid-run).
+  At any shape but 16:9 the game's 2D (HUD, menus, text, loading box, result
+  tables) is drawn in the centre 16:9 block and what covers the whole screen
+  still does (`Hud2DKindOf` in `src/rl_plume.cpp`); `RL_ASPECT_HUD=0` turns
+  that off (the 2D stretched with the picture, as before it).
+  `[Display] resolution` in `rally.ini` sets the window's size, also over
+  `--window_width` / `--window_height` on the command line.
 - `RL_PLUME_NO_GAMMA=1` leaves the game's display gamma ramp out of the last
   copy into the window, and `RL_GAMMA_LOG=1` prints some of the ramp's entries.
   `RL_PLUME_ANISO=<n>` overrides `[Graphics] anisotropic_filtering` (-1 the

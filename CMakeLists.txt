@@ -92,6 +92,7 @@ set(RALLY_SOURCES
     src/rl_settings_rows.cpp
     src/rl_shader_build.cpp
     src/rl_frame_rate.cpp
+    src/rl_aspect.cpp
     src/rl_profile.cpp
     src/rl_guest_mem.cpp
     # Sound that goes on in silence when no playback device opens (RL_NOAUDIO=1:

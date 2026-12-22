@@ -44,6 +44,9 @@ void SetAnisotropicFiltering(int level);
 // builder threads, if the shader compiler is beside the executable.
 void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size);
 int InternalResolutionScale();
+// The size the game's 1280x720 frame is drawn at now: the internal resolution
+// times 720 lines, and as wide as the picture's shape (rl_aspect) asks for.
+void InternalSize(uint32_t& width, uint32_t& height);
 
 // Where rally_shaders.bin is kept: the cache folder ([Storage] cache_path). Made
 // when it is first written. Set before the game starts. When it has no file, one
