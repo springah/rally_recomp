@@ -35,6 +35,22 @@
 //   * RL_TEST_PAUSE_CLOCK=1 also holds the game's QueryPerformanceCounter, so
 //     its menu timers do not count the pause (without it the title went to
 //     the attract demo one second after a 30 s pause).
+//
+// Input. The game's only input calls are XamInputGetState (through
+// sub_824F4C70, and sub_824F4C68 which nothing calls directly),
+// XamInputGetCapabilities (no key or button in it), XamInputSetState
+// (rumble) and XamInputGetKeystrokeEx (through sub_824F4D60 / sub_824F4D80,
+// which nothing calls directly); no Hid* (keyboard or mouse) import. The SDK's
+// keyboard driver turns the bound keys and mouse buttons into user 0's pad,
+// merged with the real pads inside XamInputGetState, so FilterPad sees the
+// keyboard too. The overlay, F4, F11 and the SDK's hotkeys read the keyboard
+// on the host side, before any of this, and are not affected.
+//   * paused: any pad read is answered at rest, any keystroke call drains the
+//     SDK's queue and answers "none";
+//   * resumed: the first keystroke call drains the queue again (what was typed
+//     during the pause), and the release rule (rl_pause.h) keeps from the game
+//     what is held at the resume and was not held before the pause, until it
+//     is let go.
 
 #include "rl_pause.h"
 
@@ -96,6 +112,21 @@ std::atomic<uint64_t> g_owed_us{0};   // to add to the race's "last call" time a
 
 // Counted while paused, said at the resume.
 std::atomic<uint64_t> g_worker_calls{0}, g_steps_dropped{0}, g_pad_reads{0}, g_update_lists_skipped{0};
+std::atomic<uint64_t> g_keystrokes_dropped{0};
+
+// The release rule, one per user the game reads (0..3; any other index, 4).
+std::mutex g_release_mutex;
+ReleaseRule g_release[5];
+std::atomic<bool> g_drain_keystrokes{false};   // the first keystroke call after a resume drains the queue
+std::atomic<uint64_t> g_keystroke_calls{0};
+
+bool ReleaseRuleOn() {
+    static const bool on = [] {
+        const char* v = std::getenv("RL_TEST_PAUSE_RELEASE");
+        return !(v != nullptr && std::strcmp(v, "off") == 0);
+    }();
+    return on;
+}
 std::atomic<bool> g_trim_first_ticks{false};   // the race worker's first call after a resume
 
 // The task lists not walked while paused: list address, caller, walks skipped.
@@ -222,6 +253,7 @@ void Begin(const PPCContext& ctx, uint8_t* base) {
     g_worker_calls = 0;
     g_steps_dropped = 0;
     g_pad_reads = 0;
+    g_keystrokes_dropped = 0;
     g_update_lists_skipped = 0;
     for (SkippedList& s : g_skipped) {
         s.list = 0;
@@ -257,6 +289,13 @@ void End(const PPCContext& ctx, uint8_t* base) {
     if (g_race_this_at_pause != 0) g_owed_us.store(paused_us);
     g_log_steps_after_resume.store(12);
     g_trim_first_ticks.store(true);
+    if (ReleaseRuleOn()) {
+        std::lock_guard<std::mutex> lock(g_release_mutex);
+        for (ReleaseRule& r : g_release) r.Arm();
+    } else {
+        REXLOG_WARN("rl_pause: RL_TEST_PAUSE_RELEASE=off: what is held at the resume reaches the game at once");
+    }
+    g_drain_keystrokes.store(true);
     g_paused.store(false);
     if (g_audio_held) {
         if (rex::audio::AudioSystem* audio = g_audio.load()) audio->Resume();
@@ -265,9 +304,11 @@ void End(const PPCContext& ctx, uint8_t* base) {
     const double host_s = std::chrono::duration<double>(clock::now() - g_pause_host).count();
     REXLOG_WARN("rl_pause: resumed at {:.2f} s after {:.2f} s ({:.3f} s on the game's clock): {} pictures presented "
                 "again, {} walks of the update list skipped, {} race steps dropped in {} calls of the race "
-                "worker, {} pad reads answered at rest",
+                "worker, {} pad reads answered at rest, {} keystrokes dropped ({} keystroke calls by the game "
+                "so far)",
                 SecondsSinceStart(), host_s, double(paused_us) * 1e-6, g_held_presents, g_update_lists_skipped.load(),
-                g_steps_dropped.load(), g_worker_calls.load(), g_pad_reads.load());
+                g_steps_dropped.load(), g_worker_calls.load(), g_pad_reads.load(), g_keystrokes_dropped.load(),
+                g_keystroke_calls.load());
     for (const SkippedList& s : g_skipped) {
         if (s.list.load() == 0) continue;
         REXLOG_WARN("rl_pause:   task list {:08X} (walked from {:08X}): {} walks skipped", s.list.load(),
@@ -349,11 +390,113 @@ void AfterRaceTicks(uint8_t* acc) {
     }
 }
 
-void FilterPad(uint8_t* base, uint32_t state_ea) {
-    if (!g_paused.load() || state_ea == 0) return;
-    g_pad_reads.fetch_add(1);
-    // X_INPUT_STATE: packet u32 @0, buttons u16 @4, triggers @6 @7, sticks s16 @8..15.
-    std::memset(base + state_ea + 4, 0, 12);
+uint32_t ReleaseRule::Held(const PadReading& r) {
+    // XInput's own thresholds (XINPUT_GAMEPAD_TRIGGER_THRESHOLD and the two
+    // sticks' dead zones).
+    const auto out = [](int16_t x, int16_t y, int dead) { return std::abs(int(x)) > dead || std::abs(int(y)) > dead; };
+    uint32_t held = r.buttons;
+    if (r.left_trigger > 30) held |= kLeftTrigger;
+    if (r.right_trigger > 30) held |= kRightTrigger;
+    if (out(r.lx, r.ly, 7849)) held |= kLeftStick;
+    if (out(r.rx, r.ry, 8689)) held |= kRightStick;
+    return held;
+}
+
+void ReleaseRule::Arm() { armed_ = true; }
+
+uint32_t ReleaseRule::Filter(PadReading& r, uint32_t user) {
+    const uint32_t held = Held(r);
+    if (armed_) {
+        armed_ = false;
+        kept_ = held & ~seen_;
+        REXLOG_WARN("rl_pause: release rule, user {}: held at the resume {:05X}, of which the game saw held before the "
+                    "pause {:05X}; kept from the game until let go: {:05X}",
+                    user, held, held & seen_, kept_);
+    } else if (kept_ != 0 && (kept_ & ~held) != 0) {
+        REXLOG_WARN("rl_pause: release rule, user {}: {:05X} let go, it reaches the game again; still kept: {:05X}",
+                    user, kept_ & ~held, kept_ & held);
+    }
+    kept_ &= held;
+    if (kept_ != 0) {
+        r.buttons = uint16_t(r.buttons & ~kept_);
+        if (kept_ & kLeftTrigger) r.left_trigger = 0;
+        if (kept_ & kRightTrigger) r.right_trigger = 0;
+        if (kept_ & kLeftStick) r.lx = r.ly = 0;
+        if (kept_ & kRightStick) r.rx = r.ry = 0;
+    }
+    seen_ = held & ~kept_;
+    return kept_;
+}
+
+void FilterPad(uint8_t* base, uint32_t user, uint32_t state_ea) {
+    if (state_ea == 0) return;
+    // X_INPUT_STATE (big-endian): packet u32 @0, buttons u16 @4, triggers @6 @7, sticks s16 @8..15.
+    uint8_t* pad = base + state_ea + 4;
+    if (g_paused.load()) {
+        g_pad_reads.fetch_add(1);
+        std::memset(pad, 0, 12);
+        return;
+    }
+    const auto load16 = [](const uint8_t* p) { return uint16_t((p[0] << 8) | p[1]); };
+    const auto store16 = [](uint8_t* p, uint16_t v) {
+        p[0] = uint8_t(v >> 8);
+        p[1] = uint8_t(v);
+    };
+    PadReading r;
+    r.buttons = load16(pad);
+    r.left_trigger = pad[2];
+    r.right_trigger = pad[3];
+    r.lx = int16_t(load16(pad + 4));
+    r.ly = int16_t(load16(pad + 6));
+    r.rx = int16_t(load16(pad + 8));
+    r.ry = int16_t(load16(pad + 10));
+    uint32_t kept;
+    {
+        std::lock_guard<std::mutex> lock(g_release_mutex);
+        kept = g_release[user < 4 ? user : 4].Filter(r, user);
+    }
+    if (kept == 0) return;
+    store16(pad, r.buttons);
+    pad[2] = r.left_trigger;
+    pad[3] = r.right_trigger;
+    store16(pad + 4, uint16_t(r.lx));
+    store16(pad + 6, uint16_t(r.ly));
+    store16(pad + 8, uint16_t(r.rx));
+    store16(pad + 10, uint16_t(r.ry));
+}
+
+bool DropKeystrokes() {
+    const uint64_t calls = g_keystroke_calls.fetch_add(1);
+    if (calls == 0) REXLOG_WARN("rl_pause: the game asked for a keystroke (XInputGetKeystroke) for the first time");
+    if (g_paused.load()) return true;
+    return g_drain_keystrokes.exchange(false);
+}
+
+static void NoteKeystrokeDropped() { g_keystrokes_dropped.fetch_add(1); }
+
+// The game's XInputGetKeystroke(Ex) wrappers, paused or just resumed: the SDK's
+// queue (the keyboard driver queues a key-down and a key-up for each bound key
+// pressed, whether the game reads them or not) is read to the end and dropped,
+// and the game is told there is none.
+static void KeystrokeCall(PPCContext& ctx, uint8_t* base, void (*call)(PPCContext&, uint8_t*)) {
+    if (!DropKeystrokes()) {
+        call(ctx, base);
+        return;
+    }
+    const uint64_t r3 = ctx.r3.u64, r4 = ctx.r4.u64, r5 = ctx.r5.u64;
+    uint32_t result = 0x10D2;   // X_ERROR_EMPTY
+    for (int i = 0; i < 64; ++i) {
+        ctx.r3.u64 = r3;
+        ctx.r4.u64 = r4;
+        ctx.r5.u64 = r5;
+        call(ctx, base);
+        if (ctx.r3.u32 != 0) {   // X_ERROR_EMPTY, or no device: the queue is empty
+            result = ctx.r3.u32;
+            break;
+        }
+        NoteKeystrokeDropped();
+    }
+    ctx.r3.u64 = result;
 }
 
 }  // namespace rl_pause
@@ -377,6 +520,20 @@ REX_HOOK_RAW(sub_821AFAD8) {
     StoreBE32(base + out, uint32_t(v >> 32));
     StoreBE32(base + out + 4, uint32_t(v));
 }
+
+// The game's input calls besides XInputGetState (sub_824F4C70, hooked in
+// rl_autopilot.cpp). None of them has a direct caller in the game's code
+// (searched 2026-12-22); they are covered in case one is reached through a
+// pointer. XInputGetState with flags: `b XamInputGetState` (user r3, flags r4,
+// state r5); it answered (r3 == 0): paused, a pad at rest; then the release rule.
+REX_HOOK_RAW(sub_824F4C68) {
+    const uint32_t user = ctx.r3.u32, state_ea = ctx.r5.u32;
+    __imp__sub_824F4C68(ctx, base);
+    if (ctx.r3.u32 == 0) rl_pause::FilterPad(base, user, state_ea);
+}
+// XInputGetKeystrokeEx(&user, flags, keystroke) and XInputGetKeystroke(user, flags, keystroke).
+REX_HOOK_RAW(sub_824F4D60) { rl_pause::KeystrokeCall(ctx, base, __imp__sub_824F4D60); }
+REX_HOOK_RAW(sub_824F4D80) { rl_pause::KeystrokeCall(ctx, base, __imp__sub_824F4D80); }
 
 // The scene task's frame (begin, its own draw lists, end, present): counted, so
 // that a pause before the first picture holds nothing.

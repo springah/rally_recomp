@@ -248,6 +248,12 @@ Switches for looking into the native renderer (environment variables):
   and the game's sound is held. `RL_TEST_PAUSE_CLOCK=1` also holds the game's
   own clock, so menu timers (the title's wait before the attract demo) do not
   count the pause; `RL_TEST_PAUSE_SOUND=keep` leaves the sound running.
+  Paused, the game reads no key, button or keystroke; after the pause, a key or
+  button held then that the game did not see held before the pause reaches it
+  only once it has been let go (`RL_TEST_PAUSE_RELEASE=off` turns that off, as
+  a control). The SDK's `MNK_KEY_SCRIPT="38:Return 46:Space:3000"` holds
+  keyboard keys through the key binds without touching the desktop, for these
+  checks.
 - `RL_TEST_NO_DEVICE=1` acts as if neither D3D12 nor Vulkan were there, and
   `RL_TEST_NO_COMPILER=1` as if the two compiler libraries were missing: for
   seeing the start-up messages on a PC that has everything.

@@ -157,6 +157,8 @@ REX_HOOK_RAW(sub_824F4C70) {
     const uint32_t state_ea = ctx.r4.u32;
     __imp__sub_824F4C70(ctx, base);
     rl_autopilot::AfterGetState(ctx, base, user, state_ea);
-    // Paused (rl_pause.h): a pad at rest. Only when it answered (r3 == 0).
-    if (ctx.r3.u32 == 0) rl_pause::FilterPad(base, state_ea);
+    // Paused (rl_pause.h): a pad at rest; after a pause, the release rule. Only
+    // when it answered (r3 == 0). After the scripted presses, so a test run's
+    // pad goes through it as a real one does.
+    if (ctx.r3.u32 == 0) rl_pause::FilterPad(base, user, state_ea);
 }
