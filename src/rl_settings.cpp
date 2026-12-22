@@ -199,6 +199,7 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# Leave empty to use the platform save folder.\n"
        << "user_data_path =\n"
        << "# Where the game is played from. Leave empty for the assets folder beside rally.exe.\n"
+       << "# The set-up window fills this in when you choose \"Play from where it is\".\n"
        << "game_path =\n"
        << "\n"
        << "[Diagnostics]\n"
@@ -528,14 +529,19 @@ void ConfigurePaths(const std::filesystem::path& base_dir, rex::PathConfig& path
   SetNewFileDefaults();   // before LoadIni: a key saved in the file wins over these
   SetKeyboardDefaults();  // likewise, and before the SDK reads the file's flat keys
   LoadIni(base_dir, paths);
-  // The game data root: an explicit --game_data_root wins, then game_path, else assets beside the exe.
+  // The game data root: an explicit --game_data_root wins, then game_path; else main.cpp picks the port's own folder
+  // (assets beside the exe, or --data_root's game).
   if (paths.game_data_root.empty() && !g_ini_game_path.empty()) {
     std::error_code ec;
     if (std::filesystem::exists(g_ini_game_path, ec)) paths.game_data_root = g_ini_game_path;
     else g_ini_warnings.push_back("[storage] game_path " + rex::path_to_utf8(g_ini_game_path) +
-                                  " is not there; the assets folder beside the executable is used");
+                                  " is not there; the set-up window says so");
   }
 }
+
+std::filesystem::path IniGamePath() { return g_ini_game_path; }
+
+void WriteNewFile(const std::filesystem::path& path) { WriteDefaultIni(path); }
 
 void LogWarnings() {
   for (const std::string& note : g_ini_warnings) REXLOG_WARN("rally.ini: {}", note);

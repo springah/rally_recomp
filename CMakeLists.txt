@@ -103,6 +103,16 @@ set(RALLY_SOURCES
     # RL_AUTOPILOT_SCRIPT="25:Start 30:A ...": scripted pad presses for an
     # unattended test run (off by default).
     src/rl_autopilot.cpp
+    # --prepare: unpacks the player's XBLA package (extract_game.py's reader, in
+    # C++), as daytona_recomp's dt_prepare.
+    src/rl_prepare.cpp
+    # The set-up window (daytona_recomp's): first-run install of the player's
+    # own game files, inside rally.exe. Shown when the game data root holds no
+    # default.xex.
+    src/launcher/file_picker.cpp
+    src/launcher/game_source.cpp
+    src/launcher/launcher_dialog.cpp
+    src/launcher/tar_extract.cpp
 )
 
 set(RALLY_MANIFEST_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.manifest")
@@ -199,11 +209,14 @@ endif()
 # the quotes of a quoted definition.
 target_compile_definitions(rally PRIVATE RALLY_VERSION=${PROJECT_VERSION})
 
-# The default.xex this build was recompiled from, for a later set-up window.
+# The executable the recompiled code was made from, by its SHA-1: the set-up
+# window and --prepare install only that one (any other default.xex would run
+# the wrong code and crash somewhere later). A hash, never the file; a tree
+# configured without assets/default.xex gets no check.
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex")
     file(SHA1 "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex" RALLY_XEX_SHA1)
     target_compile_definitions(rally PRIVATE RALLY_XEX_SHA1="${RALLY_XEX_SHA1}")
-    message(STATUS "rally: recompiled from default.xex ${RALLY_XEX_SHA1}")
+    message(STATUS "rally: the set-up window accepts default.xex ${RALLY_XEX_SHA1}")
 endif()
 
 target_include_directories(rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")

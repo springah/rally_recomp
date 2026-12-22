@@ -73,6 +73,15 @@ void SetImGuiDrawer(rex::ui::ImGuiDrawer* drawer);
 std::unique_ptr<rex::ui::ImmediateDrawer> CreateImmediateDrawer();
 void SetOverlayPreDraw(std::function<void()> fn);
 
+// One frame of the overlay alone on a cleared window, for the time before the
+// game runs: the set-up window (src/launcher) is an overlay dialog, and with no
+// game there is no Swap to draw it on. Brings the device, the queue and the
+// swap chain up if they are not (SetHostWindow and SetImGuiDrawer first).
+// daytona_recomp's dt_plume::PresentOverlayOnly. Call it from one thread at a
+// time (the UI thread) and stop before the game starts. False when nothing
+// could be shown (no window size yet, no drawer).
+bool PresentOverlayOnly();
+
 void Shutdown();
 
 }  // namespace rl_plume

@@ -5377,6 +5377,58 @@ void SetOverlayPreDraw(std::function<void()> fn) {
     g_imgui_predraw = std::move(fn);
 }
 
+// The set-up window's frame: daytona_recomp's PresentOverlayOnly on this
+// renderer's objects. No game frame is open (the game has not started), so the
+// frame's own command list and fence are free; the frame is waited for before
+// returning, so the first game frame finds both as a finished frame leaves them.
+// The game's picture targets are not made here: their size is decided by the
+// first game frame.
+bool PresentOverlayOnly() {
+    std::lock_guard<RendererMutex> lock(g_mutex);
+    if (!InitLocked() || g_imgui_drawer == nullptr || g_frame_open) return false;
+    if (!BuildImGuiPass()) return false;
+    // The font atlas and any texture the last frame's dialogs asked for, before
+    // the acquire (see OverlayBeforeAcquire).
+    OverlayBeforeAcquire();
+    if (!EnsureSwapchain()) return false;
+    uint32_t index = 0;
+    if (!g_swapchain->acquireTexture(g_acquire_sems[g_slot].get(), &index) || index >= g_backbuffer_fbs.size()) {
+        return false;
+    }
+    plume::RenderTexture* backbuffer = g_swapchain->getTexture(index);
+    if (backbuffer == nullptr) return false;
+
+    g_cmd->begin();
+    const plume::RenderTextureBarrier to_target(backbuffer, plume::RenderTextureLayout::COLOR_WRITE);
+    g_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_target, 1);
+    g_cmd->setFramebuffer(g_backbuffer_fbs[index].get());
+    g_cmd->clearColor(0, plume::RenderColor(0.05f, 0.06f, 0.08f, 1.0f));
+    RecordOverlay(g_swapchain->getWidth(), g_swapchain->getHeight());
+    const plume::RenderTextureBarrier to_present(backbuffer, plume::RenderTextureLayout::PRESENT);
+    g_cmd->barriers(plume::RenderBarrierStage::GRAPHICS, nullptr, 0, &to_present, 1);
+    g_cmd->end();
+
+    // The texture uploads first (the font atlas on the first frame), then the frame.
+    const plume::RenderCommandList* lists[2] = {g_cmd, nullptr};
+    uint32_t list_count = 1;
+    if (g_upload_open[g_slot]) {
+        g_upload_cmds[g_slot]->end();
+        g_upload_open[g_slot] = false;
+        lists[0] = g_upload_cmds[g_slot].get();
+        lists[1] = g_cmd;
+        list_count = 2;
+    }
+    plume::RenderCommandSemaphore* acquire[] = {g_acquire_sems[g_slot].get()};
+    plume::RenderCommandSemaphore* rendered[] = {g_render_sems[g_slot].get()};
+    g_queue->executeCommandLists(lists, list_count, acquire, 1, rendered, 1, g_fences[g_slot].get());
+    g_queue->waitForCommandFence(g_fences[g_slot].get());
+    g_fence_pending[g_slot] = false;
+    g_swapchain->present(index, rendered, 1);
+    // What the uploads kept alive can go: the frame has run.
+    g_retired_buffers[g_slot].clear();
+    return true;
+}
+
 void SetVsync(bool on) { g_vsync_request.store(on); }
 
 void SetShaderFileFolder(const std::filesystem::path& folder) {

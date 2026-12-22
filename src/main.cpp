@@ -6,10 +6,12 @@
 // the native renderer is checked against, as in daytona_recomp.
 
 #include "rally_init.h"
+#include "launcher/launcher_dialog.h"
 #include "rl_aspect.h"
 #include "rl_null_audio.h"
 #include "rl_overlay_font.h"
 #include "rl_plume.h"
+#include "rl_prepare.h"
 #include "rl_settings.h"
 #include "rl_frame_rate.h"
 #include "rl_settings_rows.h"
@@ -17,7 +19,9 @@
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/input/input_system.h>
+#include <rex/logging.h>
 #include <rex/logging/api.h>
+#include <rex/platform/env.h>
 #include <rex/rex_app.h>
 #include <rex/runtime.h>
 #include <rex/ui/imgui_dialog.h>
@@ -25,6 +29,8 @@
 #include <rex/ui/immediate_drawer.h>
 #include <rex/ui/keybinds.h>
 #include <rex/ui/overlay/settings_overlay.h>
+#include <rex/ui/ui_event.h>
+#include <rex/ui/window.h>
 
 #include <imgui.h>
 
@@ -34,12 +40,55 @@
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
+// One folder for everything the game writes, for launchers that keep a game's
+// data with it (RecompLauncher passes its {data} folder): rally.ini, cache/,
+// the saves (saves/) and the game (game/). Empty, the default, changes
+// nothing. As daytona_recomp's, except that the logs stay beside the
+// executable (this port has no log naming of its own yet).
+REXCVAR_DEFINE_STRING(data_root, "", "Rally",
+                      "Keep settings, saves and cache here, and play the game from its game/ folder");
+
+// The setup step: `rally --prepare --game=<package> --data_root=<folder>`
+// unpacks the player's XBLA package into <folder>/game and exits, with no
+// window. See rl_prepare.h.
+REXCVAR_DEFINE_BOOL(prepare, false, "Rally",
+                    "Unpack --game into --data_root's game/ folder without a window, then exit");
+REXCVAR_DEFINE_STRING(game, "", "Rally", "Your SEGA Rally Online Arcade XBLA package, for --prepare");
+
+// The set-up window (src/launcher), the same one daytona_recomp has. It opens by
+// itself when the game data root holds no default.xex; these are the other ways in.
+REXCVAR_DEFINE_BOOL(rally_setup, false, "Rally", "Open the set-up window at start even when the game is installed");
+REXCVAR_DEFINE_STRING(rally_setup_source, "", "Rally",
+                      "Set up from this file or folder with no clicks (your package, a folder or an archive), "
+                      "then play");
+REXCVAR_DEFINE_BOOL(rally_setup_no_copy, false, "Rally",
+                    "With --rally_setup_source: play the game from where it is instead of copying it");
+
 namespace {
+
+// Where the game data root came from (RallyApp::OnConfigurePaths), for the set-up window.
+enum class RootSource { kDefault, kExplicit, kIni };
+RootSource g_root_source = RootSource::kDefault;
+// rally.ini's [Storage] game_path when the folder it names is gone.
+std::filesystem::path g_missing_game_path;
+
+// What goes after "game_path =": relative to the ini's folder when the game sits under it, else
+// the full path. UTF-8, as rl_settings reads it back. (daytona_recomp's IniGamePathText.)
+std::string IniGamePathText(const std::filesystem::path& base_dir, const std::filesystem::path& game) {
+  const auto rel = game.lexically_relative(base_dir);
+  std::filesystem::path shown = game;
+  if (!rel.empty() && *rel.begin() != "..") shown = rel;
+  shown.make_preferred();
+  return rex::path_to_utf8(shown);
+}
 // The overlay's drawer, for the "are the pads taken by a dialog" question the
 // input system asks from the game's threads.
 std::atomic<rex::ui::ImGuiDrawer*> g_pad_claim_drawer{nullptr};
@@ -121,6 +170,8 @@ class RallyApp : public rex::ReXApp {
   using rex::ReXApp::ReXApp;
 
   ~RallyApp() override {
+    // The set-up window's frame ticker posts to the UI thread; it goes first.
+    StopSetupFrames();
     // The renderer lets go of the overlay before its objects are destroyed
     // (both calls wait for a swap in progress).
     if (overlay_imgui_ != nullptr) {
@@ -135,12 +186,44 @@ class RallyApp : public rex::ReXApp {
   }
 
   static std::unique_ptr<rex::ui::WindowedApp> Create(rex::ui::WindowedAppContext& ctx) {
+    // --prepare runs here, before any window or runtime exists, and never
+    // returns. RecompLauncher passes --data_root; RECOMPLAUNCHER_DATA is the
+    // same folder. (daytona_recomp's, as are the words it prints.)
+    if (REXCVAR_GET(prepare)) {
+      std::filesystem::path data_root = rex::to_path(REXCVAR_GET(data_root));
+      if (data_root.empty()) {
+        data_root = rex::to_path(rex::platform::env::get("RECOMPLAUNCHER_DATA").value_or(""));
+      }
+#ifdef RALLY_XEX_SHA1
+      const std::string expected_xex = RALLY_XEX_SHA1;
+#else
+      const std::string expected_xex;   // a build made without assets/default.xex checks nothing
+#endif
+      const int code = rl_prepare::Run(rex::to_path(REXCVAR_GET(game)), data_root, expected_xex);
+      if (code == 0) rl_settings::WriteNewFile(data_root / "rally.ini");
+      rex::FlushLogging();
+      std::fflush(stdout);
+      std::fflush(stderr);
+      std::_Exit(code);
+    }
     return std::unique_ptr<RallyApp>(new RallyApp(ctx, "rally", PPCImageConfig));
   }
 
  protected:
   void OnConfigurePaths(rex::PathConfig& paths) override {
     const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
+    // --data_root moves rally.ini, cache/, the saves (saves/) and the game
+    // (game/) from beside the executable into that folder. Explicit
+    // --game_data_root and --user_data_root still win. Without it, nothing
+    // here changes.
+    const std::filesystem::path data_root = rex::to_path(REXCVAR_GET(data_root));
+    const std::filesystem::path base_dir = data_root.empty() ? exe_dir : data_root;
+    if (!data_root.empty()) {
+      std::error_code ec;
+      std::filesystem::create_directories(data_root, ec);
+      if (rex::cvar::GetFlagByName("user_data_root").empty()) paths.user_data_root = data_root / "saves";
+    }
+    const bool explicit_root = !paths.game_data_root.empty();
     // The whole picture shown, not the SDK's cropped safe area. A default
     // only: the command line and the settings file still win.
     rex::cvar::SetDefault("present_safe_area_x", "100");
@@ -164,15 +247,156 @@ class RallyApp : public rex::ReXApp {
     //
     // rally.ini beside the executable (made at the first run): the window's
     // size and mode, vsync, the folders, the log. Its [Storage] game_path
-    // comes between the two.
-    rl_settings::ConfigurePaths(exe_dir, paths);
+    // comes between the two: the folder the set-up window's "Play from where
+    // it is" chose, if it is still there. One that is gone is kept for the
+    // set-up window to say so.
+    rl_settings::ConfigurePaths(base_dir, paths);
+    if (explicit_root) {
+      g_root_source = RootSource::kExplicit;
+    } else if (!paths.game_data_root.empty()) {
+      g_root_source = RootSource::kIni;
+    } else if (!rl_settings::IniGamePath().empty()) {
+      g_missing_game_path = rl_settings::IniGamePath();
+    }
     if (paths.game_data_root.empty()) {
-      paths.game_data_root = exe_dir / "assets";
+      paths.game_data_root = data_root.empty() ? exe_dir / "assets" : data_root / "game";
     }
     // The translated shaders go in the cache folder, not beside the executable,
     // whose folder may not be writable.
     rl_plume::SetShaderFileFolder(paths.cache_root);
     config_path_copy_ = paths.config_path;
+  }
+
+  // UI thread; the window exists, the game has not started. The set-up window
+  // (src/launcher, daytona_recomp's) decides here. It opens when:
+  //   a) the game data root holds no default.xex (a fresh copy of the port),
+  //   b) --rally_setup,
+  //   c) --rally_setup_source=<path> (scripted: installs from that path with no
+  //      clicks, then plays),
+  //   d) the folder rally.ini's game_path names is gone.
+  // Anything else goes straight into the game, as before: a build-folder run
+  // with --game_data_root=extracted never sees it.
+  std::optional<rex::PathConfig> OnFinalizePaths(const rex::PathConfig& defaults,
+                                                 std::function<void(rex::PathConfig)> resume) override {
+    namespace launcher = rally::launcher;
+    const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
+    const std::filesystem::path data_root = rex::to_path(REXCVAR_GET(data_root));
+    const std::filesystem::path base_dir = data_root.empty() ? exe_dir : data_root;
+    const std::string auto_source = REXCVAR_GET(rally_setup_source);
+    const bool asked = REXCVAR_GET(rally_setup);
+    const bool game_missing = !g_missing_game_path.empty();
+    const bool have_game = !game_missing && launcher::GameInPlace(defaults.game_data_root);
+    // Install puts the game in the port's own folder: the game data root, unless
+    // that is a folder the player chose to play from (never written to).
+    const std::filesystem::path install_dir =
+        g_root_source != RootSource::kIni ? defaults.game_data_root
+                                          : (data_root.empty() ? exe_dir / "assets" : data_root / "game");
+    // What a set-up that was closed in the middle of opening an archive left
+    // beside it. (Not beside a folder named with --game_data_root: that one is
+    // the player's.)
+    if (const int gone = g_root_source == RootSource::kExplicit ? 0 : launcher::RemoveInstallLeftovers(install_dir);
+        gone > 0) {
+      REXLOG_WARN("Launcher: removed {} folder(s) an interrupted set-up left beside {}", gone,
+                  rex::path_to_utf8(install_dir));
+    }
+    if (have_game && !asked && auto_source.empty()) {
+      return defaults;
+    }
+
+    // Who draws it. With the emulated renderer the SDK has a drawer and a
+    // presenter that repaints by itself. Under the native renderer the app owns
+    // the overlay and nothing presents before the game runs, so this app shows
+    // the frames itself (SetupTick).
+    rex::ui::ImGuiDrawer* drawer = imgui_drawer();
+    const bool own_frames = drawer == nullptr && rl_plume::Enabled();
+    if (own_frames && window() != nullptr) {
+      rl_plume::SetHostWindow(window()->GetNativeWindowHandle());
+      EnsureOverlayStack();
+      drawer = overlay_imgui_.get();
+    }
+    if (drawer == nullptr) {
+      REXLOG_WARN("Launcher: no overlay drawer, so no set-up window; the missing game data is reported the old way");
+      return defaults;
+    }
+
+    launcher::LauncherDialog::Env env;
+    env.exe_dir = exe_dir;
+    env.base_dir = base_dir;
+    env.assets_dir = install_dir;
+    env.current_root = defaults.game_data_root;
+    env.current_is_in_place = g_root_source == RootSource::kIni;
+    env.missing_game_path = g_missing_game_path;
+    env.version = RALLY_STR(RALLY_VERSION);
+    env.native_window = window() ? window()->GetNativeWindowHandle() : nullptr;
+    env.gamedata = launcher::ScanGamedata(base_dir);
+#ifdef RALLY_XEX_SHA1
+    // The executable this build's code was made from (CMakeLists.txt hashes assets/default.xex).
+    env.images.push_back({"SEGA Rally Online Arcade (Xbox Live Arcade)", RALLY_XEX_SHA1});
+#endif
+    env.auto_source = rex::to_path(auto_source);
+    env.auto_no_copy = REXCVAR_GET(rally_setup_no_copy);
+    env.pick_font = &PickOverlayFont;
+    env.reason = !auto_source.empty() || asked ? launcher::LauncherDialog::Reason::kAsked
+                 : game_missing                ? launcher::LauncherDialog::Reason::kGameMissing
+                                               : launcher::LauncherDialog::Reason::kNoGame;
+    REXLOG_WARN("Launcher: set-up window opens ({}; game data root {}; gamedata has {} file(s); drawn by {})",
+                !auto_source.empty() ? "scripted source"
+                : game_missing       ? "the folder in rally.ini game_path is gone"
+                : asked              ? "asked for"
+                                     : "no default.xex",
+                rex::path_to_utf8(defaults.game_data_root), env.gamedata.files.size(),
+                own_frames ? "the native renderer" : "the SDK's presenter");
+    env.on_quit = [this] { RequestQuit("set-up window"); };
+    env.on_remember_game = [ini = config_path_copy_, base_dir](const std::filesystem::path& game) {
+      std::string text = game.empty() ? std::string() : IniGamePathText(base_dir, game);
+      if (text.find_first_of("#;") != std::string::npos) {
+        REXLOG_WARN("Launcher: '{}' has a # or ; in it, which rally.ini cannot hold; it is played now but not "
+                    "remembered",
+                    text);
+        text.clear();
+      }
+      if (rl_settings::SaveKey(ini, "Storage", "game_path", text)) {
+        REXLOG_WARN("Launcher: rally.ini game_path = {}", text.empty() ? "(empty: the port's own folder)" : text);
+      } else {
+        REXLOG_WARN("Launcher: rally.ini could not be updated");
+      }
+    };
+    // Play hands the paths to the SDK. Deferred, so the runtime is constructed
+    // outside the ImGui frame that pressed the button; the game starts in this
+    // same process.
+    env.on_play = [this, resume = std::move(resume), defaults, own_frames](const std::filesystem::path& game_root) {
+      REXLOG_WARN("Launcher: Play; starting the game from {}",
+                  rex::path_to_utf8(game_root.empty() ? defaults.game_data_root : game_root));
+      rex::PathConfig paths = defaults;
+      if (!game_root.empty()) paths.game_data_root = game_root;
+      app_context().CallInUIThreadDeferred([this, resume, paths, own_frames] {
+        // One more frame, now with no dialog on it: the window is cleared while
+        // the game loads, instead of showing the set-up window's last frame.
+        if (own_frames) rl_plume::PresentOverlayOnly();
+        StopSetupFrames();
+        resume(paths);
+      });
+    };
+    if (rex::ui::Window* w = window()) {
+      w->SetTitle("SEGA Rally Online Arcade v" RALLY_STR(RALLY_VERSION) " - set-up");
+    }
+    if (own_frames) {
+      // The dialog is made by the first tick that gets a frame on screen (the
+      // font atlas is uploaded by a frame with no dialog in it).
+      setup_env_ = std::make_unique<launcher::LauncherDialog::Env>(std::move(env));
+      StartSetupFrames();
+    } else {
+      new launcher::LauncherDialog(drawer, std::move(env));
+    }
+    return std::nullopt;
+  }
+
+  // A file dropped on the window goes into the set-up window's list (one file per event).
+  void OnFileDrop(rex::ui::FileDropEvent& e) override {
+    if (auto* dialog = rally::launcher::LauncherDialog::instance()) {
+      REXLOG_WARN("Launcher: file dropped: {}", rex::path_to_utf8(e.filename()));
+      dialog->AddSource(e.filename());
+    }
   }
 
   // The settings screen's "Save to config": back into rally.ini, each setting
@@ -188,12 +412,9 @@ class RallyApp : public rex::ReXApp {
     rl_settings::OnPostSetup();
     rl_settings::InstallOverlayRows();
     if (!rl_plume::Enabled() || imgui_drawer() != nullptr || window() == nullptr) return;
-    overlay_immediate_ = rl_plume::CreateImmediateDrawer();
-    overlay_imgui_ = std::make_unique<rex::ui::ImGuiDrawer>(window(), 64, &AddOverlayFonts);
+    EnsureOverlayStack();   // made already when the set-up window was shown
     rex::ui::SetSettingsOverlayFontPicker(&PickOverlayFont);
     rl_settings::SetOverlayFontsReady(true);
-    overlay_imgui_->SetImmediateDrawer(overlay_immediate_.get());
-    rl_plume::SetImGuiDrawer(overlay_imgui_.get());
 
     // While a dialog is up the pads move through it, and the game sees none.
     if (rex::Runtime* rt = runtime()) {
@@ -336,6 +557,85 @@ class RallyApp : public rex::ReXApp {
   }
 
  private:
+  // The app-owned overlay stack of the native renderer (see OnPostSetup): its
+  // own ImGuiDrawer on the renderer's ImmediateDrawer. Made once, by whichever
+  // needs it first: the set-up window or the game's start.
+  void EnsureOverlayStack() {
+    if (overlay_imgui_ != nullptr || imgui_drawer() != nullptr || window() == nullptr) return;
+    overlay_immediate_ = rl_plume::CreateImmediateDrawer();
+    overlay_imgui_ = std::make_unique<rex::ui::ImGuiDrawer>(window(), 64, &AddOverlayFonts);
+    overlay_imgui_->SetImmediateDrawer(overlay_immediate_.get());
+    rl_plume::SetImGuiDrawer(overlay_imgui_.get());
+  }
+
+  void RequestQuit(const char* source) {
+    REXLOG_WARN("Quit requested ({})", source);
+    app_context().CallInUIThread([this] {
+      if (rex::ui::Window* w = window()) w->RequestClose();
+    });
+  }
+
+  // The set-up window's frames under the native renderer (daytona_recomp's).
+  // The set-up window is an overlay dialog, and the native renderer only draws
+  // the overlay when the game presents; before the game runs nothing does. So
+  // while it is up, a small thread asks the UI thread for a frame about sixty
+  // times a second and the UI thread shows one (rl_plume::PresentOverlayOnly).
+  // Everything the dialog does therefore happens on the UI thread. (A function
+  // that re-posts itself would not do: the UI loop runs its queue until it is
+  // empty and would never get back to the window's own events.)
+  void StartSetupFrames() {
+    if (setup_frames_thread_.joinable()) return;
+    setup_frames_stop_.store(false);
+    setup_frames_active_ = true;
+    setup_frames_thread_ = std::thread([this] {
+      while (!setup_frames_stop_.load()) {
+        if (!setup_tick_queued_.exchange(true)) {
+          app_context().CallInUIThreadDeferred([this] {
+            setup_tick_queued_.store(false);
+            SetupTick();
+          });
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(16));
+      }
+    });
+  }
+
+  // UI thread (or the destructor). After this no tick shows a frame, so the
+  // renderer is the game's alone from its first frame on.
+  void StopSetupFrames() {
+    setup_frames_active_ = false;
+    setup_frames_stop_.store(true);
+    if (setup_frames_thread_.joinable()) setup_frames_thread_.join();
+  }
+
+  // UI thread, one per frame while the set-up window is up.
+  void SetupTick() {
+    if (!setup_frames_active_) return;
+    const bool shown = rl_plume::PresentOverlayOnly();
+    if (setup_env_ == nullptr) return;   // the dialog is up; that was its frame
+    if (shown) {
+      new rally::launcher::LauncherDialog(overlay_imgui_.get(), std::move(*setup_env_));
+      setup_env_.reset();
+      return;
+    }
+    // No frame yet: a window that has no size so far. Give it five seconds,
+    // then start the old way, where the SDK says what is missing.
+    if (++setup_frames_failed_ < 300) return;
+    REXLOG_WARN("Launcher: the native renderer could not show the set-up window; starting without it");
+    auto resume = std::move(setup_env_->on_play);
+    setup_env_.reset();
+    if (resume) resume({});
+  }
+
+  // The set-up window's frames (StartSetupFrames). setup_env_ holds the
+  // dialog's settings until the first frame is on screen.
+  std::unique_ptr<rally::launcher::LauncherDialog::Env> setup_env_;
+  std::thread setup_frames_thread_;
+  std::atomic<bool> setup_frames_stop_{false};
+  std::atomic<bool> setup_tick_queued_{false};
+  bool setup_frames_active_ = false;   // UI thread only
+  int setup_frames_failed_ = 0;
+
   std::filesystem::path config_path_copy_;   // where the settings screen saves (rally.ini beside the exe)
   // Destroyed in reverse order: the dialog, then the drawer, then its back end.
   std::unique_ptr<rex::ui::ImmediateDrawer> overlay_immediate_;

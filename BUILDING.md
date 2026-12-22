@@ -258,6 +258,47 @@ This draws with the native renderer; add `--gpu_plugin=xenos` for the
 emulated one. A copy of the executable with the game data in an `assets`
 folder beside it runs with no arguments.
 
+### First start without the game in place: the set-up window
+
+`rally.exe` started with no game to play (no `--game_data_root`, nothing in
+`assets` beside it, and no `[Storage] game_path` in `rally.ini`) opens the
+set-up window instead, daytona_recomp's (`src/launcher/`). It takes the
+player's own copy in any of these forms, recognised by what the files hold,
+not by their names:
+
+- the package itself (the LIVE file with the long hexadecimal name), or a
+  folder holding it, such as the `58410AC2\000D0000` folders copied off the
+  console;
+- a folder the package was unpacked to (one holding `default.xex`);
+- a zip / 7z / rar file holding either (opened with Windows' own `tar.exe`);
+- the same, dropped into a `gamedata` folder beside `rally.exe`.
+
+Install unpacks the package (in C++, `src/rl_prepare.cpp`: the reader
+`extract_game.py` uses) into `assets` beside the executable, checks that
+`default.xex` is the one this build was recompiled from (the SHA-1 that
+CMake takes from `assets/default.xex` at configure time), and starts the
+game. "Play from where it is" copies nothing and writes the folder into
+`rally.ini` `[Storage] game_path`. It also opens for `--rally_setup`, and
+when the folder `game_path` names is gone.
+
+Without the window:
+
+```sh
+rally.exe --prepare --game=<package> --data_root=<folder>
+rally.exe --data_root=<folder>
+```
+
+The first unpacks into `<folder>/game` and checks it, printing
+`progress <0-1> <text>` lines and `error: <reason>` (exit code 1) when it
+cannot; the second plays from there, with `rally.ini`, `cache` and the saves
+(`saves`) in that folder too (the logs stay beside the executable).
+
+Test switches: `--rally_setup_source=<file or folder>` installs from it with
+no clicks and plays (`--rally_setup_no_copy` plays it from where it is);
+`RL_SETUP_STAY=1` stays on the result page after a scripted set-up that
+worked; `RL_SETUP_FREE_BYTES=<n>` pretends the disk has that much room;
+`RL_SETUP_INPUT_LOG=1` logs the window's mouse clicks.
+
 The keyboard drives as in daytona_recomp: steer with Left / Right or A / D,
 accelerate with Up or W, brake with Down or S; Space (or 2) is A, Backspace
 (or 4) is B, Return or Escape is Start. Every key can be changed in F4. A

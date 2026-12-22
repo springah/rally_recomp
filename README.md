@@ -31,6 +31,18 @@ On Windows, with your own package:
 [BUILDING.md](BUILDING.md) has the prerequisites, the game files and the steps
 by hand.
 
+## First start
+
+Started with no game in place, `rally.exe` opens a set-up window that asks
+for your copy of the game: the package copied off your console (the file with
+a long hexadecimal name), a folder it was unpacked to, or a zip / 7z / rar
+holding either. It checks that it is this game and the version the program
+was made for, unpacks it into the `assets` folder beside `rally.exe`, and
+starts the game; later starts go straight in. No Python is needed for this.
+Launchers can do the same without the window:
+`rally.exe --prepare --game=<package> --data_root=<folder>`, then
+`rally.exe --data_root=<folder>` ([BUILDING.md](BUILDING.md#first-start-without-the-game-in-place-the-set-up-window)).
+
 ## Credits
 
 - [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk): Xbox 360 runtime and recompiler (Xenia-derived)
