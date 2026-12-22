@@ -2,11 +2,12 @@
 // file and product version. Generated from this template by CMake
 // (configure_file), with the version and the icon line substituted.
 //
-// The icon: put a .ico file at src/rally.ico and reconfigure. CMakeLists.txt
-// then sets @RALLY_ICON_LINE@ to `1 ICON "<absolute path>"` (resource ID 1 = the
+// The icon: src/rally.ico, made from the game's own gameicon.PNG by
+// scripts/make_icon.ps1. When that file exists at configure time, CMakeLists.txt
+// fills the icon line below with `1 ICON "<absolute path>"` (resource ID 1 = the
 // icon Explorer and the taskbar use for the exe); without the file the line is
-// empty and the exe has Windows' default icon. Do not make it from the game's
-// artwork.
+// a comment and the exe has Windows' default icon. Reconfigure after adding or
+// removing the file.
 @RALLY_ICON_LINE@
 1 VERSIONINFO
 FILEVERSION @PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,0

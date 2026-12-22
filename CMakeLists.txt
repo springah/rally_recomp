@@ -116,7 +116,8 @@ set(RALLY_SOURCES
 )
 
 set(RALLY_MANIFEST_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.manifest")
-# The exe's icon: src/rally.ico when it is there (none yet; see src/rally.rc.in).
+# The exe's icon: src/rally.ico when it is there (made from the game's
+# gameicon.PNG by scripts/make_icon.ps1; see src/rally.rc.in).
 # The absolute path goes into the generated .rc so the resource compiler finds
 # it whatever its working folder. Reconfigure after adding or removing the file.
 set(RALLY_ICON_ABS "${CMAKE_CURRENT_SOURCE_DIR}/src/rally.ico")

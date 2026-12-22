@@ -103,7 +103,7 @@ A newer DXC release works the same way; run the game with its DLLs first.
      DXC licence texts are at the end of the notices).
    - Compare the zip's file list with the previous release's, if there is one,
      and account for every difference.
-   - Look at the exe's icon in Explorer (none yet: see below).
+   - Look at the exe's icon in Explorer: the game's own icon (see below).
 7. **Publish** (by hand): tag the commit the zip was built from, make a GitHub
    Release and attach the zip and its `.sha256`. A release asset is public the
    moment it is uploaded, so every check above comes first.
@@ -111,6 +111,12 @@ A newer DXC release works the same way; run the game with its DLLs first.
 ## Icon
 
 `src/rally.rc.in` embeds `src/rally.ico` when that file exists at configure
-time (`CMakeLists.txt` sets `RALLY_ICON_LINE`); there is none yet, so the exe
-has Windows' default icon and the stage script warns. Add an icon of the
-port's own (never one made from the game's artwork), reconfigure and rebuild.
+time (`CMakeLists.txt` sets `RALLY_ICON_LINE`). The file is made from the
+game's own `gameicon.PNG` (64x64, in the extracted `Resources\DATA\Rally`
+folder) by `scripts\make_icon.ps1`, which writes 16, 24, 32, 48 and 64 pixel
+32-bit entries and a 256 pixel PNG entry:
+
+    powershell -NoProfile -ExecutionPolicy Bypass -File scripts\make_icon.ps1 -Source extracted\Resources\DATA\Rally\gameicon.PNG
+
+After changing the file, reconfigure and rebuild. If the file is missing at
+configure time the exe has Windows' default icon and the stage script warns.
