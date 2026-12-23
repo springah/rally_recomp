@@ -31,6 +31,7 @@
 #include <rex/platform/env.h>
 #include <rex/rex_app.h>
 #include <rex/runtime.h>
+#include <rex/system.h>
 #include <rex/system/kernel_state.h>
 #include <rex/ui/imgui_dialog.h>
 #include <rex/ui/imgui_drawer.h>
@@ -40,6 +41,7 @@
 #include <rex/ui/virtual_key.h>
 #include <rex/ui/window.h>
 
+#include <SDL3/SDL_timer.h>
 #include <imgui.h>
 
 #include <algorithm>
@@ -179,6 +181,20 @@ class ShaderNotice final : public rex::ui::ImGuiDialog {
 #define RALLY_STR2(x) #x
 #define RALLY_STR(x) RALLY_STR2(x)
 
+// The SDK's rex_app.cpp, which this port compiles itself, calls this in place of
+// its ShowSimpleMessageBox (CMakeLists.txt): a launch that fails puts no box on
+// the screen of an unattended run (RECOMP_NO_BOXES). It has logged the text
+// already.
+namespace rex {
+void ShowOrLogMessageBox(SimpleMessageBoxType type, std::string_view message) {
+  if (recomp::update::BoxesOff()) {
+    REXLOG_WARN("message box (not shown): {}", message);
+    return;
+  }
+  ShowSimpleMessageBox(type, message);
+}
+}  // namespace rex
+
 class RallyApp : public rex::ReXApp {
  public:
   using rex::ReXApp::ReXApp;
@@ -203,6 +219,9 @@ class RallyApp : public rex::ReXApp {
   }
 
   static std::unique_ptr<rex::ui::WindowedApp> Create(rex::ui::WindowedAppContext& ctx) {
+    // First of all, whatever this start is for: an update that an earlier run
+    // did not finish.
+    rl_updates::FinishUpdate(REXCVAR_GET(prepare));
     // --prepare runs here, before any window or runtime exists, and never
     // returns. RecompLauncher passes --data_root; RECOMPLAUNCHER_DATA is the
     // same folder. (daytona_recomp's, as are the words it prints.)
@@ -223,7 +242,6 @@ class RallyApp : public rex::ReXApp {
       std::fflush(stderr);
       std::_Exit(code);
     }
-    rl_updates::CleanUp();   // what an earlier update moved aside
     return std::unique_ptr<RallyApp>(new RallyApp(ctx, "rally", PPCImageConfig));
   }
 
@@ -302,6 +320,8 @@ class RallyApp : public rex::ReXApp {
     const std::filesystem::path data_root = rex::to_path(REXCVAR_GET(data_root));
     const std::filesystem::path base_dir = data_root.empty() ? exe_dir : data_root;
     const std::string auto_source = REXCVAR_GET(rally_setup_source);
+    rl_updates::LogNotes();
+    StartQuitTest();
     const bool update_asked = REXCVAR_GET(update);
     const bool asked = REXCVAR_GET(rally_setup) || update_asked;
     const bool game_missing = !g_missing_game_path.empty();
@@ -333,6 +353,11 @@ class RallyApp : public rex::ReXApp {
       rl_plume::SetHostWindow(window()->GetNativeWindowHandle());
       EnsureOverlayStack();
       drawer = overlay_imgui_.get();
+    }
+    // (RL_UPDATE_BOXES=1, with RECOMP_NO_BOXES: a test of the message-box route, as
+    // if there were no set-up window.)
+    if (update_asked && recomp::update::BoxesOff() && std::getenv("RL_UPDATE_BOXES") != nullptr) {
+      rl_updates::RunMessageBoxes();
     }
     if (drawer == nullptr) {
       if (update_asked) rl_updates::RunMessageBoxes();
@@ -428,14 +453,10 @@ class RallyApp : public rex::ReXApp {
   bool OnSaveSettings() override { return rl_settings::Save(config_path_copy_); }
 
   // The window's close button or Alt+F4 with the settings menu open: its changes
-  // are kept, as when it closes.
-  // The set-up window installing an update stays until its files are in order.
+  // are kept, as when it closes. (RequestClose does not come by here.)
   bool OnWindowCloseRequested() override {
-    if (auto* dialog = rally::launcher::LauncherDialog::instance(); dialog != nullptr && dialog->HoldsClose()) {
-      return false;
-    }
     if (settings_menu_) settings_menu_->SaveNow();
-    return true;
+    return MayEnd();
   }
 
   // The overlay under the native renderer. Its GPU plugin (plume) declines
@@ -593,7 +614,6 @@ class RallyApp : public rex::ReXApp {
     } else {
       config.audio_factory = REX_AUDIO_BACKEND(rl_null_audio::ResilientAudioSystem);
     }
-    if (!rl_updates::CleanUpNote().empty()) REXLOG_WARN("update: {}", rl_updates::CleanUpNote());
     rl_settings::LogWarnings();   // what rally.ini said that was not understood
     rl_settings::RemoveOldLogs();   // this run's own is open by now and counts as the newest
   }
@@ -710,6 +730,18 @@ class RallyApp : public rex::ReXApp {
     }).detach();
   }
 
+  // RL_QUIT_AFTER=<seconds>: quits by itself that long after the start, in the
+  // set-up window as in the game, by the same way out as the menu's Quit.
+  void StartQuitTest() {
+    const char* v = std::getenv("RL_QUIT_AFTER");
+    const double after = v != nullptr ? std::atof(v) : 0.0;
+    if (after <= 0.0) return;
+    std::thread([this, after] {
+      std::this_thread::sleep_for(std::chrono::milliseconds(int64_t(after * 1000.0)));
+      RequestQuit("RL_QUIT_AFTER");
+    }).detach();
+  }
+
   // RL_CLICK_TEST=<seconds>:<x>,<y>, with the emulated renderer: one click at that
   // place of the SDK's settings screen, handed to its ImGui here in the program.
   // Nothing is sent to any window and the mouse does not move.
@@ -749,10 +781,67 @@ class RallyApp : public rex::ReXApp {
   void RequestQuit(const char* source) {
     REXLOG_WARN("Quit requested ({})", source);
     app_context().CallInUIThread([this] {
-      if (auto* dialog = rally::launcher::LauncherDialog::instance(); dialog != nullptr && dialog->HoldsClose()) return;
       if (settings_menu_) settings_menu_->SaveNow();   // quit from the open menu
-      if (rex::ui::Window* w = window()) w->RequestClose();
+      if (MayEnd()) CloseWindow();
     });
+  }
+
+  void CloseWindow() {
+    if (rex::ui::Window* w = window()) w->RequestClose();
+  }
+
+  // Every way out asks this first (UI thread; daytona_recomp's). False while the
+  // set-up window's update is exchanging the program's files: the window then
+  // stays and closes by itself as soon as that is over, or after 15 s (an exchange
+  // that was cut off is put right at the next start: rl_updates::FinishUpdate).
+  // Windows does not ask when it shuts down or the user logs off: that cuts the
+  // exchange like a crash.
+  bool MayEnd() {
+    using clock = std::chrono::steady_clock;
+    using Dialog = rally::launcher::LauncherDialog;
+    Dialog* const dialog = Dialog::instance();
+    const bool waited = end_asked_ != clock::time_point{};
+    if (recomp::update::HoldExit()) {
+      if (!waited) return true;
+      const auto state = dialog != nullptr ? dialog->TakeUpdateResult() : Dialog::UpdateState::kNone;
+      if (state == Dialog::UpdateState::kFailed) {
+        // Closing now, nobody would ever know: it stays, and says why. Asked once
+        // more, it closes.
+        REXLOG_WARN("update: the install failed; the window stays open to say so");
+        recomp::update::ReleaseExit();
+        end_asked_ = {};
+        dialog->WillClose(false);
+        return false;
+      }
+      if (state != Dialog::UpdateState::kGoesOn) {
+        REXLOG_WARN("update: the files are in place; closing now");
+        return true;
+      }
+      recomp::update::ReleaseExit();   // the files are done, the answer is on its way
+    }
+    if (!waited) {
+      end_asked_ = clock::now();
+      REXLOG_WARN("update: asked to close while the files are being exchanged; waiting for that");
+      if (dialog != nullptr) dialog->WillClose(true);
+    }
+    if (clock::now() - end_asked_ >= std::chrono::seconds(15)) {
+      REXLOG_WARN("update: the exchange of the files did not end in 15 s; closing now");
+      return true;
+    }
+    if (!end_retry_) {
+      end_retry_ = SDL_AddTimer(
+                       100,
+                       [](void* self, SDL_TimerID, Uint32) -> Uint32 {
+                         auto* app = static_cast<RallyApp*>(self);
+                         app->app_context().CallInUIThread([app] {
+                           app->end_retry_ = false;
+                           if (app->MayEnd()) app->CloseWindow();
+                         });
+                         return 0;   // one shot
+                       },
+                       this) != 0;
+    }
+    return false;
   }
 
   // The set-up window's frames under the native renderer (daytona_recomp's).
@@ -791,12 +880,6 @@ class RallyApp : public rex::ReXApp {
   // UI thread, one per frame while the set-up window is up.
   void SetupTick() {
     if (!setup_frames_active_) return;
-    // Asked to close during an install, which has ended: here and not only in the
-    // dialog, which is not drawn while the window is minimised.
-    if (auto* dialog = rally::launcher::LauncherDialog::instance(); dialog != nullptr && dialog->CloseDue()) {
-      RequestQuit("set-up window, after the update");
-      return;
-    }
     const bool shown = rl_plume::PresentOverlayOnly();
     if (setup_env_ == nullptr) return;   // the dialog is up; that was its frame
     if (shown) {
@@ -825,6 +908,8 @@ class RallyApp : public rex::ReXApp {
 
   std::filesystem::path config_path_copy_;   // rally.ini: beside the exe, or in --data_root
   std::string fullscreen_saved_;   // the fullscreen setting as rally.ini last had it from this run
+  std::chrono::steady_clock::time_point end_asked_{};   // MayEnd: when it first had to say no
+  bool end_retry_ = false;                              // MayEnd: it asks again by itself
   // Destroyed in reverse order: the menu, then the drawer, then its back end.
   std::unique_ptr<rex::ui::ImmediateDrawer> overlay_immediate_;
   std::unique_ptr<rex::ui::ImGuiDrawer> overlay_imgui_;

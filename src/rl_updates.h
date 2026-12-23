@@ -22,26 +22,19 @@ namespace rl_updates {
 // scripts/stage_release.ps1 names them.
 recomp::update::Config Config();
 
-// Before anything else starts: takes away what an earlier update left behind.
-// A file that was moved aside and never replaced (an update that was cut off)
-// goes back to its name instead. It looks only whether the new file is there,
-// not whether it is whole: next to a damaged one the old copy is still removed.
-// Does nothing while another window of this program is installing, as far as it
-// can tell: one that was started by another path to the same folder, or by
-// another Windows user, it does not see.
-void CleanUp();
-// What CleanUp had to say, for the log, which was not open then; empty: nothing.
-const std::string& CleanUpNote();
-
-// Around an install: other starts of this same program keep their hands off its
-// files meanwhile (CleanUp, with its limits). False: another one is installing
-// already, or has the message boxes of RunMessageBoxes open.
-bool BeginInstall();
-void EndInstall();
+// The first thing every start does, whatever it is for: the first one after an
+// update checks the program's files and removes the old ones, and one after an
+// update that was cut off puts the old version back. Before anything reads or
+// writes beside the exe, and before a DLL that came with the program is loaded.
+// Does not return when this start must not go on: it then tells the player, or
+// starts the program anew. `command`: a start without a window (--prepare), which
+// shows no message box. Windows only; nothing elsewhere.
+void FinishUpdate(bool command);
+// What FinishUpdate had to say, for the log, which was not open then.
+void LogNotes();
 
 // --update when the set-up window cannot be shown: the same check, download and
-// install as plain message boxes, then the program ends. Says so when another
-// window is at it already. Never returns.
+// install as plain message boxes, then the program ends. Never returns.
 [[noreturn]] void RunMessageBoxes();
 
 // For a page of the menu; one thread (the overlay's). Ask starts one request

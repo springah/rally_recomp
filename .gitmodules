@@ -6,3 +6,7 @@
 	path = thirdparty/plume
 	url = https://github.com/springah/plume.git
 	branch = daytona/d3d12-fixes
+[submodule "thirdparty/ports_menu"]
+	path = thirdparty/ports_menu
+	url = https://github.com/springah/ports_menu.git
+	branch = main

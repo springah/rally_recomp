@@ -184,6 +184,11 @@ target_link_libraries(rexgpu-plume PRIVATE rexruntime)
 # The native renderer (plume) is the default; the emulated one (--gpu_plugin=xenos)
 # stays in as the reference it is checked against.
 rexglue_setup_target(rally GPU_PLUGINS xenos plume)
+# The SDK's rex_app.cpp puts up a message box when a launch fails. Through
+# ShowOrLogMessageBox (src/main.cpp) an unattended run gets it in its log instead
+# (RECOMP_NO_BOXES).
+set_source_files_properties("${REXGLUE_SHARE_DIR}/rex_app.cpp" PROPERTIES
+    COMPILE_DEFINITIONS "ShowSimpleMessageBox=ShowOrLogMessageBox")
 
 # ports_menu: the in-game settings menu shared by the recomp ports (Dear ImGui
 # only, names no game), and its second part for games on this SDK
@@ -194,7 +199,8 @@ set(RALLY_PORTS_MENU_DIR "${CMAKE_SOURCE_DIR}/thirdparty/ports_menu" CACHE PATH 
 if(NOT EXISTS "${RALLY_PORTS_MENU_DIR}/CMakeLists.txt")
     message(FATAL_ERROR
         "The ports_menu library is not in ${RALLY_PORTS_MENU_DIR}.\n"
-        "  Configure with -DRALLY_PORTS_MENU_DIR=<its source folder> (see BUILDING.md)")
+        "  It is a submodule: git submodule update --init --recursive\n"
+        "  (or configure with -DRALLY_PORTS_MENU_DIR=<another checkout of it>)")
 endif()
 set(PMENU_IMGUI_TARGET imgui CACHE STRING "The SDK's Dear ImGui" FORCE)
 set(PMENU_BUILD_TESTHOST OFF CACHE BOOL "" FORCE)
@@ -261,7 +267,12 @@ endif()
 
 # Passed unquoted and stringized in the source: the clang++ (GNU) driver strips
 # the quotes of a quoted definition.
-target_compile_definitions(rally PRIVATE RALLY_VERSION=${PROJECT_VERSION})
+# -DRALLY_TEST_VERSION=9.9.9: a build that calls itself that, the "newer release" of scripts/update_check.py.
+if(RALLY_TEST_VERSION)
+    target_compile_definitions(rally PRIVATE RALLY_VERSION=${RALLY_TEST_VERSION})
+else()
+    target_compile_definitions(rally PRIVATE RALLY_VERSION=${PROJECT_VERSION})
+endif()
 
 # The executable the recompiled code was made from, by its SHA-1: the set-up
 # window and --prepare install only that one (any other default.xex would run

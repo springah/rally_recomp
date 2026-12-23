@@ -57,9 +57,9 @@ On Windows, with your own package:
 .\build.ps1 -GameSource "D:\path\to\your\content\package" -Run
 ```
 
-This needs the `ports_menu` library (the settings menu) in
-`thirdparty/ports_menu`. It is not published yet and a clone does not bring it:
-without it the configure step stops and says so.
+The SDK, the renderer's library and the settings menu
+([ports_menu](https://github.com/springah/ports_menu)) are submodules:
+`git submodule update --init --recursive` brings them, or `build.ps1` does.
 
 [BUILDING.md](BUILDING.md) has the prerequisites, the game files and the steps
 by hand.

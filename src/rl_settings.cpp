@@ -107,6 +107,7 @@ void SetCvarBool(std::string_view name, bool value) { SetCvar(name, value ? "tru
 // What the file said that was not understood: the log is not open when the file is
 // read, so the lines wait here.
 std::vector<std::string> g_ini_warnings;
+std::filesystem::path g_saved_beside;   // the newest rally.ini.saved*, if any
 
 void NoteBadIniValue(std::string_view key, std::string_view value, std::string_view wanted) {
   const size_t dot = key.find('.');
@@ -473,16 +474,43 @@ constexpr const char* kFlatMarker = "# Changed in the in-game settings overlay (
 
 const char* FlatMarker() { return kFlatMarker; }
 
+namespace {
+
+// The file itself where `path` is a link to it.
+std::filesystem::path BehindLink(const std::filesystem::path& path) {
+  std::error_code ec;
+  if (std::filesystem::is_symlink(path, ec)) {
+    if (auto real = std::filesystem::weakly_canonical(path, ec); !ec && !real.empty()) return real;
+  }
+  return path;
+}
+
+// The newest <name>.saved, .saved2, ... beside the file (ReplaceTextFile); empty: none.
+std::filesystem::path NewestSaved(const std::filesystem::path& path) {
+  const std::filesystem::path target = BehindLink(path);
+  std::filesystem::path newest;
+  std::filesystem::file_time_type when{};
+  for (int n = 1; n < 100; ++n) {
+    std::error_code ec;
+    std::filesystem::path name = target;
+    name += ".saved" + (n > 1 ? std::to_string(n) : std::string());
+    const auto time = std::filesystem::last_write_time(name, ec);
+    if (ec || (!newest.empty() && time < when)) continue;
+    newest = std::move(name);
+    when = time;
+  }
+  return newest;
+}
+
+}  // namespace
+
 bool ReplaceTextFile(const std::filesystem::path& path, const std::string& text, std::string* why) {
   const auto fail = [why](std::string text) {
     if (why != nullptr) *why = std::move(text);
     return false;
   };
   std::error_code ec;
-  std::filesystem::path target = path;
-  if (std::filesystem::is_symlink(target, ec)) {
-    if (auto real = std::filesystem::weakly_canonical(target, ec); !ec && !real.empty()) target = std::move(real);
-  }
+  const std::filesystem::path target = BehindLink(path);
   if (std::filesystem::exists(target, ec)) {
     std::ofstream probe(target, std::ios::binary | std::ios::app);
     if (!probe) return fail("the file cannot be written (is it read-only?)");
@@ -503,8 +531,13 @@ bool ReplaceTextFile(const std::filesystem::path& path, const std::string& text,
   if (const auto status = std::filesystem::status(target, ec); !ec && std::filesystem::exists(status))
     std::filesystem::permissions(tmp, status.permissions(), ec);
   // A scanner or OneDrive may hold the file for a moment: retry, then rewrite in place.
+  // RL_TEST_INI_CUT=1, for a check: this program's first save cannot do that, and the
+  // disk fills up half way through the file itself.
+  static bool test_cut = std::getenv("RL_TEST_INI_CUT") != nullptr;
+  const bool cut_short = std::exchange(test_cut, false);
   for (int attempt = 0;; ++attempt) {
-    std::filesystem::rename(tmp, target, ec);
+    if (!cut_short) std::filesystem::rename(tmp, target, ec);
+    else ec = std::make_error_code(std::errc::permission_denied);
     if (!ec) return true;
     if (attempt == 4) break;
     std::this_thread::sleep_for(std::chrono::milliseconds(50));
@@ -513,13 +546,28 @@ bool ReplaceTextFile(const std::filesystem::path& path, const std::string& text,
   {
     std::ofstream out(target, std::ios::binary | std::ios::trunc);
     if (out) {
-      out << text;
+      out << (cut_short ? text.substr(0, text.size() / 2) : text);
       out.flush();
     }
-    if (!out) {   // the file may be cut short now: the complete one stays beside it
+    if (!out || cut_short) {
+      // The file may be cut short now. The complete one stays beside it, under a
+      // name of its own: the next save reads the short file, and writes over the
+      // .tmp.
       out.close();
-      return fail("the new file could not take its place (" + reason + ") nor be written into it; all of it is in " +
-                  rex::path_to_utf8(tmp.filename()));
+      std::filesystem::path kept = tmp;
+      for (int n = 1; n < 100; ++n) {
+        std::filesystem::path name = target;
+        name += ".saved" + (n > 1 ? std::to_string(n) : std::string());
+        if (std::filesystem::exists(name, ec)) continue;
+        std::filesystem::rename(tmp, name, ec);
+        if (!ec) kept = std::move(name);
+        break;
+      }
+      const std::string text_why = "the new file could not take its place (" + reason +
+                                   ") nor be written into it; all of it is in " + rex::path_to_utf8(kept.filename());
+      REXLOG_ERROR("{}: {}. Rename that one to {} with the game closed", rex::path_to_utf8(target.filename()), text_why,
+                   rex::path_to_utf8(target.filename()));
+      return fail(text_why);
     }
   }
   std::filesystem::remove(tmp, ec);
@@ -594,6 +642,9 @@ void ConfigurePaths(const std::filesystem::path& base_dir, rex::PathConfig& path
   SetNewFileDefaults();   // before LoadIni: a key saved in the file wins over these
   SetKeyboardDefaults();  // likewise, and before the SDK reads the file's flat keys
   LoadIni(base_dir, paths);
+  // A save that failed half way (ReplaceTextFile). Said at every start until the
+  // player has seen to it: which of the two files is the better one is his to say.
+  g_saved_beside = NewestSaved(paths.config_path);
   // The game data root: an explicit --game_data_root wins, then game_path; else main.cpp picks the port's own folder
   // (assets beside the exe, or --data_root's game).
   if (paths.game_data_root.empty() && !g_ini_game_path.empty()) {
@@ -610,6 +661,11 @@ void WriteNewFile(const std::filesystem::path& path) { WriteDefaultIni(path); }
 
 void LogWarnings() {
   for (const std::string& note : g_ini_warnings) REXLOG_WARN("rally.ini: {}", note);
+  if (!g_saved_beside.empty()) {
+    REXLOG_WARN("rally.ini: a save once failed half way: {} holds all the settings of that moment. Rename it to "
+                "rally.ini with the game closed, or delete it",
+                rex::path_to_utf8(g_saved_beside));
+  }
 }
 
 int WarningCount() { return int(g_ini_warnings.size()); }

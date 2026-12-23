@@ -48,8 +48,8 @@ and says so.
   stretch of a race that is 0 to 3 ticks in 313 (5 seconds); a hitch costs
   more. So a slow frame slows the race a little instead of being caught up,
   as on the console. The fix is commit `a42ceee` on the SDK fork's
-  `unified/main` (first made as `56ae554` on branch `fix/win-repeating-timer`),
-  which this repository pins. daytona_recomp has not been run with it.
+  `unified/main` (first made as `56ae554` on branch `fix/win-repeating-timer`);
+  the commit this repository pins, `7237ffe`, has it.
   `RL_PACING_LOG=1` prints the timer's rate, the sleeps, the steps and each
   tick counter's ticks made and thrown away.
 

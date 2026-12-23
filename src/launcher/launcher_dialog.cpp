@@ -405,7 +405,7 @@ void LauncherDialog::DrawSetup() {
     }
     ImGui::SameLine();
   }
-  if (play_existing_) {
+  if (play_existing_ && !files_changed_) {
     if (ImGui::Button("Play")) {
       AfterRelease([this] { FinishPlay(); });
     }
@@ -645,6 +645,11 @@ void LauncherDialog::PollPicker() {
 }
 
 void LauncherDialog::FinishPlay() {
+  if (files_changed_) {  // from whichever page: not this program with another version's files
+    REXLOG_WARN("Launcher: the program's files have changed; it is not started before a restart");
+    GoTo(Page::kUpdate);
+    return;
+  }
   if (env_.on_play) {
     auto play = std::move(env_.on_play);
     env_.on_play = nullptr;

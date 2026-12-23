@@ -357,6 +357,10 @@ try {
     if (-not $sdkDir -or (Slash $sdkDir) -ne ((Slash $Root) + '/thirdparty/rexglue-sdk')) {
         Fail "$Build builds against '$sdkDir', not the pinned thirdparty/rexglue-sdk submodule (reconfigure without -DREXSDK_DIR)"
     }
+    $menuDir = Get-CacheValue $cache 'RALLY_PORTS_MENU_DIR'
+    if (-not $menuDir -or (Slash $menuDir) -ne ((Slash $Root) + '/thirdparty/ports_menu')) {
+        Fail "$Build builds against '$menuDir', not the pinned thirdparty/ports_menu submodule (reconfigure without -DRALLY_PORTS_MENU_DIR)"
+    }
     $static = Get-CacheValue $cache 'RALLY_STATIC_RUNTIME'
     if ($static -notin 'ON', 'TRUE', '1') { Fail "$Build has RALLY_STATIC_RUNTIME=${static}: the bundle is one exe with the SDK runtime linked in (configure with it ON, the default)" }
     Info "build tree: Release, RALLY_STATIC_RUNTIME on, configured at $cacheVer for this checkout, SDK = the submodule"

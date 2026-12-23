@@ -92,6 +92,11 @@ SETTINGS AND LOGS
   "Reset all settings" on the Debug page gives the settings of a new install.
   Holding Start and Back for three seconds ends the game.
 
+  If a file rally.ini.saved (or .saved2 and so on) appears beside rally.ini, a
+  save failed half way (a full disk, for one): the newest of them holds all the
+  settings of that moment. Rename it to rally.ini with the game closed, or
+  delete it.
+
   F7 shows the achievements: the game's own list, and which of them you have.
 
   F11 switches between fullscreen and a window, and the game starts the same
@@ -117,10 +122,19 @@ NEW VERSIONS
   offers to download it and put it in place while the game is closed. Your
   game files, saves and rally.ini are not touched. Nothing is asked of the
   network before that.
-  While it installs, do not end the program, switch the PC off or start
-  rally.exe a second time. (The window's close button waits until the files
-  are in order, for up to a minute.) If rally.exe is missing after an update
-  that was cut off, or does not start, unzip the download over the folder.
+  An update that is cut off (a crash, a power cut) is put right by the next
+  start: it checks every program file and brings back the old version when
+  the new one is not whole. If it cannot, it says so and what to do, and does
+  not start the game. A window closed while the files are being put in place
+  waits until that is done, 15 seconds at the most; Windows shutting down does
+  not wait. If rally.exe is gone afterwards (a power cut at the wrong moment, a
+  virus scanner), rename rally.exe.old to rally.exe and start it. If rally.exe
+  is there but does not start, unzip the download over the folder and let it
+  replace every file. The zip holds no rally.ini, saved game or game file, so
+  those stay.
+  A second start while an update is being downloaded or installed waits 15
+  seconds for it, then says so and ends.
+  Do not keep a file of your own named rally.exe.old there: it is removed.
   By hand: unzip the new version over the old folder; keep your assets\
   folder, rally.ini and cache\.
 

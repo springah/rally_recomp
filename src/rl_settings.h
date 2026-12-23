@@ -71,8 +71,8 @@ bool SaveKey(const std::filesystem::path& path, const std::string& section, cons
 // Puts this text in the file in one step; false with the reason in `why`, the old
 // file untouched. Where that step is refused (a scanner holds the file) it is
 // written into the file instead; should that fail as well the complete text stays
-// beside it as <name>.tmp until the next save, which writes over it, and `why`
-// says so (a caller that passes none tells nobody).
+// beside it as <name>.saved, which no save touches again; `why` and the log name
+// it, and so does every later start.
 bool ReplaceTextFile(const std::filesystem::path& path, const std::string& text, std::string* why);
 // The comment line above the settings that stand before the first [Section].
 const char* FlatMarker();

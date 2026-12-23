@@ -5,16 +5,15 @@
  */
 #include "launcher/launcher_dialog.h"
 
-#include "rl_updates.h"
-
 #include <imgui.h>
+#include <rex/filesystem.h>
 #include <rex/logging.h>
 
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
-#include <iterator>
 #include <mutex>
+#include <utility>
 
 #ifdef _WIN32
 #ifndef WIN32_LEAN_AND_MEAN
@@ -24,7 +23,6 @@
 #define NOMINMAX
 #endif
 #include <windows.h>
-#include <shellapi.h>
 #endif
 
 namespace rally::launcher {
@@ -32,109 +30,38 @@ namespace rally::launcher {
 #ifdef _WIN32
 namespace {
 
-// One argument, quoted so that the new program reads it back as it was (the C runtime's rules: a backslash counts only
-// in front of a quote).
-void AppendArgument(std::wstring& command, const std::wstring& argument) {
-  command += L" \"";
-  size_t backslashes = 0;
-  for (const wchar_t c : argument) {
-    if (c == L'\\') {
-      ++backslashes;
-      continue;
-    }
-    command.append(c == L'"' ? backslashes * 2 + 1 : backslashes, L'\\');
-    backslashes = 0;
-    command += c;
+// Test switches belong to the run they were set for: scripted presses must not reach the Updates page, or the updated
+// program.
+void ForgetTestScripts() {
+  for (const wchar_t* name : {L"RL_AUTOPILOT_SCRIPT", L"MNK_KEY_SCRIPT", L"REX_PAD_SCRIPT", L"RL_MENU_SCRIPT",
+                              L"RL_KEY_TEST", L"RL_TEST_UPDATE_CHECK", L"RL_TEST_UPDATE_RESTART", L"RL_UPDATE_AUTO"}) {
+    SetEnvironmentVariableW(name, nullptr);
   }
-  command.append(backslashes * 2, L'\\');
-  command += L'"';
-}
-
-// This run's arguments (--data_root and the like stay as they were), without those that say what the set-up window is
-// to do: they were for this start.
-std::wstring KeptArguments() {
-  std::wstring kept;
-  int count = 0;
-  wchar_t** const all = CommandLineToArgvW(GetCommandLineW(), &count);
-  for (int i = 1; all != nullptr && i < count; ++i) {
-    const std::wstring argument = all[i];
-    const std::wstring name = argument.substr(0, argument.find(L'='));
-    if (name == L"--update" || name == L"--rally_setup" || name == L"--rally_setup_no_copy") {
-      continue;
-    }
-    if (name == L"--rally_setup_source") {
-      i += name.size() == argument.size() ? 1 : 0;  // its value is the next one
-      continue;
-    }
-    AppendArgument(kept, argument);
-  }
-  LocalFree(all);
-  return kept;
 }
 
 }  // namespace
 #endif
 
-bool Restart(const std::filesystem::path& exe, bool on_update_page) {
+const std::vector<std::string>& SetupArguments() {
+  static const std::vector<std::string> names = {"--update", "--rally_setup", "--rally_setup_source=",
+                                                 "--rally_setup_no_copy"};
+  return names;
+}
+
+bool RestartOnUpdatePage(const recomp::update::Config& updater) {
 #ifdef _WIN32
-  std::wstring command = L"\"" + exe.wstring() + L"\"" + KeptArguments() + (on_update_page ? L" --update" : L"");
-  // Test switches belong to the run they were set for: scripted presses must not reach the Updates page of the new
-  // program.
-  for (const wchar_t* name : {L"RL_AUTOPILOT_SCRIPT", L"MNK_KEY_SCRIPT", L"REX_PAD_SCRIPT", L"RL_MENU_SCRIPT",
-                              L"RL_KEY_TEST", L"RL_TEST_UPDATE_CHECK", L"RL_TEST_UPDATE_RESTART",
-                              L"RL_TEST_UPDATE_CLOSE"}) {
-    SetEnvironmentVariableW(name, nullptr);
-  }
-  STARTUPINFOW startup = {};
-  startup.cb = sizeof(startup);
-  PROCESS_INFORMATION process = {};
-  if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE, 0, nullptr, nullptr, &startup, &process)) {
-    REXLOG_WARN("update: could not start the program again (error {})", GetLastError());
-    return false;
-  }
-  REXLOG_WARN("update: started the program again{}: {} argument character(s) kept (process {})",
-              on_update_page ? " with --update" : "", KeptArguments().size(), process.dwProcessId);
-  CloseHandle(process.hThread);
-  CloseHandle(process.hProcess);
-  return true;
+  ForgetTestScripts();
+  SetEnvironmentVariableW(L"RL_QUIT_AFTER", nullptr);
+  // --data_root and the like stay as they were; what was said about the set-up window was for this start.
+  const bool started = recomp::update::Relaunch(updater, rex::filesystem::GetExecutableFolder(), SetupArguments(), nullptr,
+                                                {"--update"});
+  REXLOG_WARN("update: {}", started ? "started the program again with --update"
+                                    : "could not start the program again with --update");
+  return started;
 #else
-  (void)exe;
-  (void)on_update_page;
+  (void)updater;
   return false;
 #endif
-}
-
-bool RestartOnUpdatePage() {
-#ifdef _WIN32
-  wchar_t exe[MAX_PATH * 4] = {};
-  const DWORD length = GetModuleFileNameW(nullptr, exe, DWORD(std::size(exe)));
-  return length != 0 && length < std::size(exe) && Restart(exe, true);
-#else
-  return false;
-#endif
-}
-
-// ---------------------------------------------------------------- closing during an install
-
-bool LauncherDialog::InstallGoesOn() const {
-  return update_install_.valid() && update_install_.wait_for(std::chrono::seconds(0)) != std::future_status::ready;
-}
-
-bool LauncherDialog::HoldsClose() {
-  if (!InstallGoesOn()) {
-    return false;
-  }
-  const auto now = std::chrono::steady_clock::now();
-  if (!close_asked_) {
-    close_asked_ = now;
-    update_progress_->cancel.store(true);  // ends a download at once; the files being exchanged are not left half way
-    REXLOG_WARN("Launcher: asked to close during an update; closing once it has stopped or is in place");
-  }
-  return now - *close_asked_ < kLongestHold;
-}
-
-bool LauncherDialog::CloseDue() const {
-  return close_asked_ && (!InstallGoesOn() || std::chrono::steady_clock::now() - *close_asked_ >= kLongestHold);
 }
 
 namespace {
@@ -159,21 +86,22 @@ const ImVec4 kBad(1.0f, 0.6f, 0.5f, 1.0f);
 
 void WrappedText(const std::string& text) { ImGui::TextWrapped("%s", text.c_str()); }
 
-// RL_TEST_UPDATE_INSTALL=1: as if "Download and install" was pressed, once. Only with the updater's stand-in server
-// (RECOMP_UPDATE_TEST_URL): a test never installs a real release.
-bool TestInstall() {
-  static bool wanted = std::getenv("RL_TEST_UPDATE_INSTALL") != nullptr &&
-                       std::getenv("RECOMP_UPDATE_TEST_URL") != nullptr;
-  const bool now = wanted;
-  wanted = false;
-  return now;
+// RL_UPDATE_AUTO="install,restart" (test runs, and only with a stand-in for GitHub: RECOMP_UPDATE_TEST_URL): this page's
+// buttons as if they were pressed. install: "Download and install"; restart: "Restart now"; cancel: "Cancel" while it
+// downloads; quit: the program's own way out while the files are being exchanged. "Open the release page" cannot be.
+bool TestPresses(const char* button) {
+  static const std::string wanted = [] {
+    const char* const v = recomp::update::HasStandIn() ? std::getenv("RL_UPDATE_AUTO") : nullptr;
+    return "," + std::string(v != nullptr ? v : "") + ",";
+  }();
+  return wanted.find("," + std::string(button) + ",") != std::string::npos;
 }
 
 }  // namespace
 
 void LauncherDialog::StartUpdateCheck() {
-  if (update_check_.valid() || update_install_.valid()) {
-    return;
+  if (update_check_.valid() || update_install_.valid() || files_changed_) {
+    return;  // (files_changed_: the page goes on saying what became of the update)
   }
   update_answered_ = false;
   update_installed_ = false;
@@ -181,28 +109,29 @@ void LauncherDialog::StartUpdateCheck() {
   update_check_ = recomp::update::Check(env_.update);
 }
 
-void LauncherDialog::DrawUpdate() {
-  using Status = recomp::update::Release::Status;
-  const auto ready = [](auto& future) {
-    return future.valid() && future.wait_for(std::chrono::seconds(0)) == std::future_status::ready;
-  };
-  if (ready(update_check_)) {
-    update_release_ = update_check_.get();
-    update_answered_ = true;
-    REXLOG_WARN("Launcher: update check: {}", update_release_.message);
-  }
-  if (ready(update_install_)) {
+LauncherDialog::UpdateState LauncherDialog::TakeUpdateResult() {
+  if (update_install_.valid()) {
+    if (update_install_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+      return UpdateState::kGoesOn;
+    }
     update_result_ = update_install_.get();
     update_installed_ = true;
     update_progress_.reset();
     focus_pending_ = true;
-    rl_updates::EndInstall();
+    files_changed_ = recomp::update::Waiting(env_.exe_dir);
     REXLOG_WARN("Launcher: update install: {}", update_result_.message);
   }
-  if (CloseDue() && env_.on_quit) {
-    env_.on_quit();
-    return;
+  return !update_installed_ ? UpdateState::kNone : update_result_.ok ? UpdateState::kDone : UpdateState::kFailed;
+}
+
+void LauncherDialog::DrawUpdate() {
+  using Status = recomp::update::Release::Status;
+  if (update_check_.valid() && update_check_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+    update_release_ = update_check_.get();
+    update_answered_ = true;
+    REXLOG_WARN("Launcher: update check: {}", update_release_.message);
   }
+  TakeUpdateResult();
   const bool checking = update_check_.valid();
   const bool installing = update_install_.valid();
 
@@ -228,18 +157,16 @@ void LauncherDialog::DrawUpdate() {
     } else {
       ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), ImVec2(-1, 0), "working...");
     }
-    // RL_TEST_UPDATE_CLOSE=<stage>, for a check: this page's own way out, taken at that stage ("Downloading",
-    // "Unpacking", "Installing"). Only with the updater's stand-in server.
-    static const char* const test_close =
-        std::getenv("RECOMP_UPDATE_TEST_URL") != nullptr ? std::getenv("RL_TEST_UPDATE_CLOSE") : nullptr;
-    if (test_close != nullptr && !close_asked_ && stage == test_close && env_.on_quit) {
+    const bool exchanging = stage == "Installing";
+    if (exchanging && TestPresses("quit") && !will_close_ && env_.on_quit) {
       env_.on_quit();
     }
-    if (close_asked_) {
-      WrappedText("Closing in a moment, once the files are in order. Please do not end the program.");
+    if (exchanging) {  // too late to cancel; the way out waits for it (MayEnd in main.cpp)
+      WrappedText(will_close_ ? "The files are being put in place. This window closes by itself as soon as that is done."
+                              : "The files are being put in place.");
     } else {
       FocusHere();
-      if (ImGui::Button("Cancel") || BackPressed()) {
+      if (ImGui::Button("Cancel") || BackPressed() || (stage == "Downloading" && done > 0.0 && TestPresses("cancel"))) {
         update_progress_->cancel.store(true);
       }
     }
@@ -250,20 +177,39 @@ void LauncherDialog::DrawUpdate() {
     ImGui::Spacing();
     if (update_result_.ok) {
       FocusHere();
-      if (ImGui::Button("Restart now")) {
+      static bool auto_restart = TestPresses("restart");
+      const bool restart_now = std::exchange(auto_restart, false);
+      if (ImGui::Button("Restart now") || restart_now) {
         AfterRelease([this] {
-          if (Restart(env_.exe_dir / env_.update.exe_name, false)) {
+#ifdef _WIN32
+          ForgetTestScripts();
+#endif
+          // As this one was started (--data_root and the like), but not into the set-up window again.
+          std::string why;
+          if (recomp::update::Relaunch(env_.update, env_.exe_dir, SetupArguments(), &why)) {
             REXLOG_WARN("Launcher: the updated program was started; closing this one");
             if (env_.on_quit) {
               env_.on_quit();
             }
           } else {
             update_result_.ok = false;
-            update_result_.message = "The new program could not be started; close this window and start it yourself.";
+            update_result_.message = why;
+            files_changed_ = recomp::update::Waiting(env_.exe_dir);
+            focus_pending_ = true;
+            REXLOG_WARN("Launcher: update restart: {}", why);
           }
         });
       }
       ImGui::SameLine();
+    }
+    // The files are not this program's any more: no way from here into the game (Back leads to pages with a Play).
+    if (files_changed_) {
+      if (!update_result_.ok) {
+        FocusHere();
+      }
+      if (ImGui::Button("Quit") && env_.on_quit) {
+        env_.on_quit();
+      }
     }
   } else if (update_answered_) {
     const ImVec4 colour = update_release_.status == Status::kNewer      ? kGood
@@ -280,13 +226,10 @@ void LauncherDialog::DrawUpdate() {
                     " and the files that came with it. Your game files, saved games and rally.ini are not touched.");
         // The cursor does NOT start here (it starts on "Back", below): this window can come to the front while the
         // player is typing somewhere else, and a stray Enter must not start an install.
-        if (ImGui::Button("Download and install") || TestInstall()) {
+        static bool auto_install = TestPresses("install");
+        const bool install_now = std::exchange(auto_install, false);
+        if (ImGui::Button("Download and install") || install_now) {
           AfterRelease([this] {
-            if (!rl_updates::BeginInstall()) {
-              update_release_.status = Status::kError;
-              update_release_.message = "Another window of this program is installing an update.";
-              return;
-            }
             update_progress_ = std::make_shared<recomp::update::Progress>();
             update_install_ =
                 recomp::update::DownloadAndInstall(env_.update, update_release_, env_.exe_dir, update_progress_);
@@ -318,7 +261,7 @@ void LauncherDialog::DrawUpdate() {
       ImGui::SameLine();
     }
   }
-  if (!checking && !installing) {
+  if (!checking && !installing && !files_changed_) {
     // "Back" has the cursor before the check has answered, and when the answer offers an install (see above).
     const bool install_offered = update_answered_ && !update_installed_ && update_release_.status == Status::kNewer &&
                                  !update_release_.zip_url.empty() && !update_release_.sha_url.empty();
@@ -328,9 +271,8 @@ void LauncherDialog::DrawUpdate() {
     if (ImGui::Button("Back") || BackPressed()) {
       AfterRelease([this] { GoTo(Page::kSetup); });
     }
-    // Nothing to install (or the player chose not to): straight into the game that is in place. Not after an update
-    // went in: the files on disk are the new version's, so that one is started with "Restart now".
-    if (play_existing_ && !(update_installed_ && update_result_.ok)) {
+    // Nothing to install (or the player chose not to): straight into the game that is in place.
+    if (play_existing_) {
       ImGui::SameLine();
       if (ImGui::Button("Play")) {
         AfterRelease([this] { FinishPlay(); });

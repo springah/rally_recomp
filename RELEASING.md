@@ -66,9 +66,9 @@ A newer DXC release works the same way; run the game with its DLLs first.
    exe's version information (`src/rally.rc.in`). The stage script never
    changes it; it refuses when the version asked for, `CMakeLists.txt`, the
    build tree and the exe disagree.
-2. **SDK pin.** The `thirdparty/rexglue-sdk` and `thirdparty/plume` commits must
-   be pushed where a public clone reaches them (the LGPL offer in the notices
-   points there).
+2. **Submodule pins.** The `thirdparty/rexglue-sdk`, `thirdparty/plume` and
+   `thirdparty/ports_menu` commits must be pushed where a public clone reaches them
+   (the LGPL offer in the notices points there).
 3. **Build.** `.\build.ps1` (or `scripts\incbuild.ps1` after a small change) builds
    `out\build\win-amd64-release\`. A release build is that preset with
    `RALLY_STATIC_RUNTIME` ON (the default); no other option is needed.
@@ -107,9 +107,9 @@ A newer DXC release works the same way; run the game with its DLLs first.
    - Quit and start again: it goes straight into the game, no shader notice.
    - Move `dxcompiler.dll` and `dxil.dll` to another folder and delete `cache\`:
      a message box names the two files and the game ends. Put them back. (Do not
-     rename them to `.old` on the spot: the program takes that for an update
-     that was cut off and puts them back at its start, so the check would show
-     nothing.)
+     rename them to `.old` on the spot: that is the updater's own mark for a file
+     an update moved aside. One that is on its list it puts back or removes at the
+     next start, and the next update replaces any.)
    - Read `RUN.txt` and `THIRD-PARTY-NOTICES.txt` in the zip once more (the
      DXC licence texts are at the end of the notices).
    - Compare the zip's file list with the previous release's, if there is one,

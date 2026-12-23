@@ -74,20 +74,21 @@ The [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) is a submodule at
 [springah/rexglue-sdk](https://github.com/springah/rexglue-sdk) fork (branch
 `unified/main`). This game needs two changes of it: the `physical_alloc_slack`
 setting (`02c6106`), and repeating timers that hold their period on Windows,
-without which a race runs at about half speed. Both are in `unified/main`; the
-second is `a42ceee`, the commit this repository pins. An SDK without it builds
-and runs, too slowly. Set `REXSDK_DIR` at configure time to build against
-another checkout.
+without which a race runs at about half speed (`a42ceee`). Both are in
+`unified/main`, and in `7237ffe`, the commit this repository pins, which also puts
+locks around the overlay's lists. An SDK without the second builds and runs, too
+slowly. Set `REXSDK_DIR` at configure time to build against another checkout.
 
-The in-game settings menu is the `ports_menu` library, shared with the sibling
-ports, a source folder of its own that is expected in `thirdparty/ports_menu`;
-with it elsewhere, add `-DRALLY_PORTS_MENU_DIR=<path>` to the first line of
-step 3. It uses the Dear ImGui the SDK builds. Its second part,
-`ports_menu_rexglue` (folder `rexglue/`), has what any game on this SDK needs
-around the menu; `src/rl_menu*` has this game's settings, pages and words. The
-library is not a submodule yet, so a clone does not bring it, and `build.ps1`
-needs it in `thirdparty/ports_menu` (or a build folder that was configured with
-the path once).
+The in-game settings menu is the
+[ports_menu](https://github.com/springah/ports_menu) library, shared with the
+sibling ports: a submodule at `thirdparty/ports_menu`. To build against another
+checkout, add `-DRALLY_PORTS_MENU_DIR=<path>` to the first line of step 3. It
+uses the Dear ImGui the SDK builds. Its second part, `ports_menu_rexglue` (folder
+`rexglue/`), has what any game on this SDK needs around the menu; `src/rl_menu*`
+has this game's settings, pages and words.
+
+A clone made without `--recurse-submodules` gets all of them with
+`git submodule update --init --recursive`.
 
 Function-entry seeds the analyzer cannot find on its own live in
 `rally_functions.toml`.
@@ -293,11 +294,36 @@ Switches for looking into the native renderer (environment variables):
   `RL_TEST_UPDATE_RESTART=1` a newer one is followed by the restart into the
   Updates page. `RECOMP_UPDATE_TEST_URL=http://127.0.0.1:<port>` stands in for
   GitHub in every check (`src/update/self_update.h`): set it for any test, and only
-  with it does `RL_TEST_UPDATE_INSTALL=1` press "Download and install" on the
-  Updates page (`rally.exe --update`), and `RL_TEST_UPDATE_CLOSE=Installing` (or
-  `Downloading`, `Unpacking`) quit at that stage by the same way out as the page's
-  own Quit (the window's close button is not pressed; it asks the same question).
-  Do this in a copy of the program folder only: it replaces files.
+  with it does `RL_UPDATE_AUTO="install,restart"` press the buttons of the Updates
+  page (`rally.exe --update`; also `cancel` and `quit`). The address has to be of
+  exactly that form. Do this in a copy of the program folder only: it replaces files.
+- `RL_QUIT_AFTER=<seconds>` quits by itself, in the set-up window as in the game.
+- `RECOMP_NO_BOXES=1`, for EVERY run nobody watches: no message box of this port, the
+  updater or the SDK. The text goes to the log or to stderr as `message box (not
+  shown): ...`, and a question is answered with No (with `RECOMP_NO_BOXES=yes` and a
+  valid stand-in for GitHub, Yes). `RECOMP_NO_BOXES=0` counts as not set.
+  A stand-in for GitHub (`RECOMP_UPDATE_TEST_URL`) does the same. With it,
+  `RL_UPDATE_BOXES=1` makes `--update` take the message-box route.
+- `RL_TEST_INI_CUT=1` makes the first save of `rally.ini` fail half way.
+- The update install (`src/update/`, shared with the sibling ports: keep the copies
+  identical) has a check of its own, on Windows, in a scratch folder and against a
+  stand-in for GitHub:
+
+  ```sh
+  python scripts/update_check.py --cur <rally.exe> --new <a build that calls itself 9.9.9> --game <folder with default.xex>
+  ```
+
+  The second one is a build with `-DRALLY_TEST_VERSION=9.9.9` (never release that).
+  It needs a checkout of its own: a second build folder beside the ordinary one
+  writes the SDK's libraries into the same `out` folder as the first. The check
+  kills the program after each file operation of the exchange (not while its list is
+  written, nor in the clean-up after a good update), damages files, starts a second
+  copy, closes the window, and wants one whole version after every next start. Its
+  switches, `RL_UPDATE_AUTO` and `RECOMP_UPDATE_TEST_SWAP`, do nothing without a
+  valid `RECOMP_UPDATE_TEST_URL`. Not covered: a Windows shutdown, which does not
+  wait for the exchange, a real power cut, GitHub itself. On the message-box route
+  the install runs on the window's own thread: Windows may call the program
+  unresponsive meanwhile.
 - `RL_KEEP_LOGS=<n>` keeps the newest n files in `logs/` instead of 20 (0 keeps
   them all).
 - `RL_TEST_PAUSE=<start>,<length>[;<start>,<length>...]` pauses the game for

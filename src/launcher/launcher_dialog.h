@@ -17,12 +17,10 @@
 #include <rex/ui/imgui_dialog.h>
 
 #include <atomic>
-#include <chrono>
 #include <filesystem>
 #include <functional>
 #include <future>
 #include <memory>
-#include <optional>
 #include <string>
 #include <thread>
 #include <utility>
@@ -40,9 +38,10 @@ namespace rally::launcher {
 // Updates page (a "Quit and update" in the running game hands the install over to it: the install replaces the exe,
 // which cannot happen in the running game). The caller quits right after a true. Windows only: false elsewhere, and
 // when the program could not be started.
-bool RestartOnUpdatePage();
-// The same for the program at `exe`, with this run's arguments; what they told the set-up window to do is left out.
-bool Restart(const std::filesystem::path& exe, bool on_update_page);
+bool RestartOnUpdatePage(const recomp::update::Config& updater);
+// The arguments that told the set-up window what to do (update::Relaunch, `without`): the updated program goes on
+// without them.
+const std::vector<std::string>& SetupArguments();
 
 class LauncherDialog final : public rex::ui::ImGuiDialog {
  public:
@@ -82,11 +81,12 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
 
   static LauncherDialog* instance() { return instance_; }
 
-  // Every orderly way out of the program asks here first (UI thread). True while an update is being installed: a
-  // program that ends as the files are exchanged can leave none in place. The first call stops a download and puts a
-  // line on the page; the window then closes by itself (CloseDue), after kLongestHold in any case.
-  bool HoldsClose();
-  bool CloseDue() const;
+  // The program was asked to end while an update exchanges its files, and ends as soon as that is over (UI thread).
+  // false: it does not after all.
+  void WillClose(bool will) { will_close_ = will; }
+  // How the update stands, for the program that waits to end. Takes the result over, also while nothing is drawn.
+  enum class UpdateState { kNone, kGoesOn, kDone, kFailed };
+  UpdateState TakeUpdateResult();
 
   // A file or folder dropped on the window (UI thread).
   void AddSource(const std::filesystem::path& path);
@@ -159,9 +159,9 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
   std::shared_ptr<recomp::update::Progress> update_progress_;
   recomp::update::InstallResult update_result_;
   bool update_installed_ = false;
-  static constexpr std::chrono::seconds kLongestHold{60};
-  std::optional<std::chrono::steady_clock::time_point> close_asked_;   // during an install
-  bool InstallGoesOn() const;
+  bool will_close_ = false;
+  // The program's files are not all those of the running program any more: it must not start the game with them.
+  bool files_changed_ = false;
 
   static inline LauncherDialog* instance_ = nullptr;
 };

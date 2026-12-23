@@ -42,6 +42,7 @@
 #include "rl_guest_mem.h"
 #include "rl_imgui_blobs.h"
 #include "rl_shadow.h"   // rl_d3d9_trace's lookups
+#include "update/self_update.h"   // BoxesOff
 
 #include <rex/filesystem.h>
 #include <rex/logging.h>
@@ -451,6 +452,11 @@ std::filesystem::path OldShaderFilePath() { return rex::filesystem::GetExecutabl
     std::replace(flat.begin(), flat.end(), '\n', ' ');
     REXLOG_ERROR("rl_plume: {}", flat);
     rex::FlushLogging();
+    if (recomp::update::BoxesOff()) {   // a run nobody watches (update/self_update.h)
+        std::fprintf(stderr, "message box (not shown): %s\n", flat.c_str());
+        std::fflush(stderr);
+        std::_Exit(1);
+    }
 #ifdef _WIN32
     const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
     std::wstring wide(size_t(std::max(n, 0)), L'\0');

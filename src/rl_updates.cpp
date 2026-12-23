@@ -9,13 +9,10 @@
 #include <rex/logging/api.h>
 
 #include <chrono>
-#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
-#include <cwctype>
-#include <fstream>
 #include <future>
-#include <system_error>
+#include <utility>
 #include <vector>
 
 #ifdef _WIN32
@@ -36,41 +33,13 @@ namespace {
 
 std::future<recomp::update::Release> g_check;   // valid while a request is on its way, on the updater's own thread
 std::optional<recomp::update::Release> g_answer;
-std::string g_clean_up_note;
+std::vector<std::string> g_notes;   // what FinishUpdate had to say before there was a log file
 
-#ifdef _WIN32
-HANDLE g_installing = nullptr;
-
-// One name for each folder the program is in.
-std::wstring InstallLockName() {
-  std::wstring folder = rex::filesystem::GetExecutableFolder().lexically_normal().wstring();
-  uint64_t hash = 14695981039346656037ull;
-  for (const wchar_t c : folder) hash = (hash ^ uint64_t(std::towlower(c))) * 1099511628211ull;
-  return L"Local\\rally_recomp_update_" + std::to_wstring(hash);
-}
-#endif
-
-bool AnotherIsInstalling() {
-#ifdef _WIN32
-  if (HANDLE lock = OpenMutexW(SYNCHRONIZE, FALSE, InstallLockName().c_str())) {
-    CloseHandle(lock);
-    return true;
-  }
-#endif
-  return false;
-}
-
-// The files the updater's list names (as it writes them: <name>.old, one a line).
-std::vector<std::string> ListedOldFiles(const std::filesystem::path& folder) {
-  std::vector<std::string> names;
-  std::ifstream list(folder / "_update_old.txt");
-  for (std::string line; std::getline(list, line);) {
-    while (!line.empty() && (line.back() == '\r' || line.back() == ' ')) line.pop_back();
-    const bool plain = line.size() > 4 && line.ends_with(".old") && line.find("..") == std::string::npos &&
-                       line.find(':') == std::string::npos && line[0] != '/' && line[0] != '\\';
-    if (plain) names.push_back(line);
-  }
-  return names;
+[[noreturn]] void End(int code) {
+  rex::FlushLogging();
+  std::fflush(stdout);
+  std::fflush(stderr);
+  std::_Exit(code);
 }
 
 }  // namespace
@@ -88,76 +57,51 @@ recomp::update::Config Config() {
   return config;
 }
 
-void CleanUp() {
+void FinishUpdate(bool command) {
+#ifdef _WIN32
+  namespace update = recomp::update;
   const std::filesystem::path folder = rex::filesystem::GetExecutableFolder();
-  if (AnotherIsInstalling()) {
-    g_clean_up_note = "another window of this program is installing an update; its files are left alone";
+  const update::Recovery found = update::FinishInterrupted(Config(), folder);
+  if (!found.log.empty()) g_notes.push_back(found.log);
+  if (found.next == update::Recovery::Next::kGoOn) {
+    if (std::string left = update::CleanUp(Config(), folder); !left.empty()) g_notes.push_back(std::move(left));
     return;
   }
-  // The new program starts while the old one is still closing, and the old one
-  // has the shader compiler loaded: its two libraries cannot be removed then,
-  // and the updater forgets its list after one try. So by name at every start,
-  // as the updater itself does for the exe.
-  std::vector<std::string> names = ListedOldFiles(folder);
-  for (const char* name : {"rally.exe.old", "dxcompiler.dll.old", "dxil.dll.old"}) names.emplace_back(name);
-  std::error_code ec;
-  // First what an update that was cut off left without a successor: the updater's
-  // own clean-up does not look for one.
-  for (const std::string& name : names) {
-    const std::filesystem::path aside = folder / name;
-    const std::filesystem::path target = folder / name.substr(0, name.size() - 4);
-    if (!std::filesystem::exists(aside, ec) || std::filesystem::exists(target, ec) || ec) continue;
-    std::filesystem::rename(aside, target, ec);
-    g_clean_up_note += (g_clean_up_note.empty() ? "an update was cut off: " : ", ") + name +
-                       (ec ? " could not be put back" : " put back");
-    if (ec) return;   // and so nothing is taken away either
-  }
-  recomp::update::CleanUp(Config(), folder);
-  for (const std::string& name : names) {
-    if (std::filesystem::exists(folder / name.substr(0, name.size() - 4), ec)) {
-      std::filesystem::remove(folder / name, ec);
+  // A command without a window is waited for by whoever gave it: no message box,
+  // and no second program.
+  std::string tell = found.player;
+  int code = 1;
+  if (found.next == update::Recovery::Next::kRestart) {
+    if (!command && update::Relaunch(Config(), folder)) {
+      code = 0;
+    } else {
+      tell = "The game was updated while it started. Start it again.";
     }
   }
-}
-
-const std::string& CleanUpNote() { return g_clean_up_note; }
-
-bool BeginInstall() {
-#ifdef _WIN32
-  if (g_installing != nullptr) return true;
-  HANDLE lock = CreateMutexW(nullptr, FALSE, InstallLockName().c_str());
-  if (lock != nullptr && GetLastError() == ERROR_ALREADY_EXISTS) {
-    CloseHandle(lock);
-    return false;
+  std::fprintf(stderr, "update: %s\n", found.log.c_str());
+  if (!tell.empty()) {
+    std::fprintf(stderr, "update: for the player: %s\n", tell.c_str());
+    if (!command && update::BoxesOff()) {   // a run nobody watches
+      std::fprintf(stderr, "message box (not shown): %s\n", tell.c_str());
+    } else if (!command) {
+      MessageBoxW(nullptr, rex::to_path(tell).wstring().c_str(), L"SEGA Rally Online Arcade - update",
+                  MB_OK | MB_ICONWARNING | MB_SETFOREGROUND);
+    }
   }
-  g_installing = lock;   // gone with this program in any case
+  End(code);
+#else
+  (void)command;
 #endif
-  return true;
 }
 
-void EndInstall() {
-#ifdef _WIN32
-  if (g_installing != nullptr) CloseHandle(g_installing);
-  g_installing = nullptr;
-#endif
+void LogNotes() {
+  for (const std::string& note : g_notes) REXLOG_WARN("update: {}", note);
+  g_notes.clear();
 }
 
 void RunMessageBoxes() {
-  if (BeginInstall()) {
-    recomp::update::RunPrompt(Config(), rex::filesystem::GetExecutableFolder());
-  } else {
-    REXLOG_WARN("update: another window of this program has an update open; this one ends");
-#ifdef _WIN32
-    MessageBoxW(nullptr,
-                L"Another window of this program is installing an update, or has its messages about one still open.\n\n"
-                L"Finish that one first, then try again.",
-                L"SEGA Rally Online Arcade - update", MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND);
-#endif
-  }
-  rex::FlushLogging();
-  std::fflush(stdout);
-  std::fflush(stderr);
-  std::_Exit(0);
+  recomp::update::RunPrompt(Config(), rex::filesystem::GetExecutableFolder(), rally::launcher::SetupArguments());
+  End(0);
 }
 
 void Ask() {
@@ -177,7 +121,7 @@ const std::optional<recomp::update::Release>& Poll() {
   return g_answer;
 }
 
-bool QuitAndUpdate() { return rally::launcher::RestartOnUpdatePage(); }
+bool QuitAndUpdate() { return rally::launcher::RestartOnUpdatePage(Config()); }
 
 void RunTest(const std::function<void()>& quit) {
   static const double at = [] {

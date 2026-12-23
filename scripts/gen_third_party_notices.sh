@@ -35,6 +35,7 @@ USE_TRACY=0                                   # 1 if TracyClient ships (RALLY_ST
 REQUIRED_FILES=(
   thirdparty/plume/LICENSE
   thirdparty/plume/contrib/D3D12MemoryAllocator/LICENSE.txt
+  thirdparty/ports_menu/LICENSE
   thirdparty/xenosrecomp/LICENSE.md
   thirdparty/smol-v/license.txt
   docs/licenses/Roboto-LICENSE.txt
@@ -44,6 +45,7 @@ REQUIRED_FILES=(
 COMPONENTS_AFTER_SDK=(
   "plume (render interface behind the native renderer)|MIT|https://github.com/renderbag/plume|thirdparty/plume/LICENSE"
   "D3D12 Memory Allocator (built into plume on Windows)|MIT|https://github.com/GPUOpen-LibrariesAndSDKs/D3D12MemoryAllocator|thirdparty/plume/contrib/D3D12MemoryAllocator/LICENSE.txt"
+  "ports_menu (the in-game settings menu)|BSD-3-Clause|https://github.com/springah/ports_menu|thirdparty/ports_menu/LICENSE"
   "XenosRecomp shader translator (translates the game's shaders on the player's PC)|MIT|https://github.com/hedge-dev/XenosRecomp|thirdparty/xenosrecomp/LICENSE.md"
   "smol-v (SPIR-V compression, Vulkan path)|MIT / public domain|https://github.com/aras-p/smol-v|thirdparty/smol-v/license.txt"
 )
