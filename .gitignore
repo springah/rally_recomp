@@ -4,6 +4,7 @@ game/
 out/
 build/
 generated/
+_local/
 58410AC2/
 000D0000/
 *.xex
