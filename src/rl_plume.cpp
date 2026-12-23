@@ -228,6 +228,7 @@ bool g_swapchain_warned = false;
 // test.)
 std::atomic<bool> g_vsync_request{true};
 bool g_swapchain_tear_free = true;   // how g_swapchain presents: the setting as it was taken up
+std::atomic<VsyncOffGives> g_vsync_off_gives{VsyncOffGives::kTearing};   // EnsureSwapchain
 bool TearFreePresent() {
     static const int forced = [] {
         const char* v = std::getenv("RL_PLUME_VSYNC");
@@ -1512,6 +1513,30 @@ bool EnsureSwapchain() {
         chain->setVsyncEnabled(false);
         chain->resize();
     }
+    // Vulkan, V-Sync off, and the surface has no immediate mode: plume made a FIFO
+    // swap chain, which waits, and so would "off" be slower than "on". The nearest it
+    // can have is mailbox: it does not tear, but does not wait either. Asked for by
+    // the rule plume has for V-Sync on, on a new swap chain because of the third
+    // image. (daytona_recomp does the same.) RL_TEST_NO_IMMEDIATE=1: as if there were
+    // no immediate mode; =2: nor a mailbox one.
+    static const int test = [] {
+        const char* v = std::getenv("RL_TEST_NO_IMMEDIATE");
+        return v == nullptr ? 0 : std::atoi(v);
+    }();
+    VsyncOffGives gives = VsyncOffGives::kTearing;
+    if (chain != nullptr && !chain->isEmpty() && !tear_free && !d3d12 &&
+        (test > 0 || std::string_view(chain->getPresentModeName()) != "immediate")) {
+        chain.reset();   // a window takes only one surface at a time
+        sc.textureCount = 3;
+        sc.preferMailbox = test < 2;
+        chain = g_queue->createSwapChain(sc);
+        if (chain != nullptr) {
+            chain->setVsyncEnabled(true);
+            if (chain->isEmpty()) chain->resize();
+            gives = std::string_view(chain->getPresentModeName()) == "mailbox" ? VsyncOffGives::kNoTearing
+                                                                               : VsyncOffGives::kWaiting;
+        }
+    }
     if (chain == nullptr || chain->isEmpty()) {
         if (!g_swapchain_warned) {
             g_swapchain_warned = true;
@@ -1529,8 +1554,15 @@ bool EnsureSwapchain() {
         g_render_sems[i] = g_device->createCommandSemaphore();
     }
     RebuildBackbufferTargets();
+    g_vsync_off_gives.store(gives, std::memory_order_relaxed);
+    const char* how = tear_free ? "no tearing" : "tearing allowed";
+    if (gives == VsyncOffGives::kNoTearing) {
+        how = "V-Sync off was asked for, but this display offers no present that tears; the one that does not wait instead";
+    } else if (gives == VsyncOffGives::kWaiting) {
+        how = "V-Sync off was asked for, but this display only offers a present that waits";
+    }
     REXLOG_WARN("rl_plume: swap chain ready: {}x{}, {} images, {}{}", g_swapchain->getWidth(),
-                g_swapchain->getHeight(), g_swapchain->getTextureCount(), tear_free ? "no tearing" : "tearing allowed",
+                g_swapchain->getHeight(), g_swapchain->getTextureCount(), how,
                 d3d12 ? "" : fmt::format(" (present mode {})", g_swapchain->getPresentModeName()));
     return true;
 #else
@@ -5696,6 +5728,9 @@ bool PresentOverlayOnly() {
 
 void SetVsync(bool on) { g_vsync_request.store(on); }
 bool Vsync() { return TearFreePresent(); }
+VsyncOffGives WhatVsyncOffGives() {
+    return Vsync() ? VsyncOffGives::kTearing : g_vsync_off_gives.load(std::memory_order_relaxed);
+}
 void WindowPixels(uint32_t& width, uint32_t& height) {
     width = g_window_w_shown.load();
     height = g_window_h_shown.load();

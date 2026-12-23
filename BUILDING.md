@@ -251,6 +251,9 @@ Switches for looking into the native renderer (environment variables):
   gives the 16_16 shadow target its old half-float form: for comparing.
 - `RL_PLUME_NO_MIPS=1` reads only the first level of every texture.
   `RL_PLUME_VSYNC=0` or `1` overrides `[Display] vsync`.
+  `RL_TEST_NO_IMMEDIATE=1` (Vulkan only) pretends a desktop without the present
+  mode that tears, `=2` one without mailbox as well: with V-Sync off the log and
+  the Display page have to say what is used instead.
 - `RL_FORCE_INTERVAL=<n>` puts that presentation interval in force whatever
   `[Display] refresh_rate` says (1 = every vblank, 2 = every second one).
   `RL_TICK_CAP=1` gives the race's step counter the game's own limit back, and

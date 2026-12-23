@@ -32,6 +32,11 @@ void SetHostWindow(void* native_handle);
 void SetVsync(bool on);
 // What is asked for now (RL_PLUME_VSYNC has the last word).
 bool Vsync();
+// What "off" comes to where the display has no present that tears (gamescope,
+// for one): the nearest there is. First one that does not wait (mailbox), else
+// the one that does (FIFO). kTearing also while V-Sync is on.
+enum class VsyncOffGives { kTearing, kNoTearing, kWaiting };
+VsyncOffGives WhatVsyncOffGives();
 // The window as the swap chain has it, in pixels (0x0 before there is one).
 void WindowPixels(uint32_t& width, uint32_t& height);
 

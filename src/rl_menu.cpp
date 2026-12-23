@@ -4,6 +4,7 @@
 
 #include "rl_menu_keys.h"
 #include "rl_menu_wheel.h"
+#include "rl_plume.h"
 #include "rl_settings.h"
 #include "rl_updates.h"
 
@@ -96,8 +97,17 @@ std::vector<Row> SettingRows(std::initializer_list<const char*> ids) {
 
 void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
   menu.add_category("Display", [] {
-    return SettingRows({"fullscreen", "window_size", "monitor", "vsync", "frame_rate", "internal_resolution",
-                        "aspect_ratio", "hud_position"});
+    std::vector<Row> rows = SettingRows({"fullscreen", "window_size", "monitor", "vsync", "frame_rate",
+                                         "internal_resolution", "aspect_ratio", "hud_position"});
+    // Off is not always what it says: under gamescope, for one.
+    if (const auto gives = rl_plume::WhatVsyncOffGives(); gives != rl_plume::VsyncOffGives::kTearing) {
+      rows.insert(rows.begin() + 4, Row::text("V-Sync now", [gives] {
+                    return std::string(gives == rl_plume::VsyncOffGives::kNoTearing
+                                           ? "No wait, but this screen never tears"
+                                           : "Still on: this screen always waits");
+                  }));
+    }
+    return rows;
   });
   menu.add_category("Sound", [] { return SettingRows({"mute"}); });
   menu.add_category("Controls", [&menu, wheel = WheelRows(host.overlay.input, &menu)] {
