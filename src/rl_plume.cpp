@@ -393,7 +393,8 @@ struct FileVariant {
 };
 struct FileElement {
     uint8_t usage, usage_index;
-    uint16_t instruction, swizzle, spare;
+    uint16_t instruction, swizzle;
+    uint16_t divisor;   // the fetch reads record (vertex number / divisor); 0 = an index not understood
 };
 #pragma pack(pop)
 static_assert(sizeof(FileHeader) == 32 && sizeof(FileEntry) == 40 && sizeof(FileVariant) == 12 &&
@@ -409,6 +410,10 @@ struct ShaderRecord {
     std::vector<FileElement> elements;
 };
 constexpr uint32_t kFlagPlainSpirv = 8;
+constexpr uint32_t kFlagVertexNumber = 16;   // the vertex shader has the input VERTEXNUMBER (location 17)
+// 2: the vertex number and the fetch divisors (the dust's shaders need both). A
+// file of another version is not read, so every shader is built again once.
+constexpr uint32_t kShaderFileVersion = 2;
 
 // The game thread's view (under g_mutex): the records it has taken so far.
 std::unordered_map<uint64_t, const ShaderRecord*> g_entry_by_hash;
@@ -508,7 +513,7 @@ void LoadShaderFileLocked() {
     const uint64_t tables = sizeof(FileHeader) + uint64_t(sizeof(FileEntry)) * (size >= 32 ? h->entry_count : 0) +
                             uint64_t(sizeof(FileVariant)) * (size >= 32 ? h->variant_count : 0) +
                             uint64_t(sizeof(FileElement)) * (size >= 32 ? h->element_count : 0);
-    if (size < 32 || std::memcmp(h->magic, "RLSC", 4) != 0 || h->version != 1 || tables > uint64_t(size)) {
+    if (size < 32 || std::memcmp(h->magic, "RLSC", 4) != 0 || h->version != kShaderFileVersion || tables > uint64_t(size)) {
         REXLOG_WARN("rl_plume: {} is not a shader file this build reads; it will be made again", path.string());
         return;
     }
@@ -585,7 +590,7 @@ void SaveShaderFile(std::vector<const ShaderRecord*> records) {
     if (data_start + data.size() > 0xFFFFFFFFull) return;   // the offsets are 32 bits
     FileHeader h{};
     std::memcpy(h.magic, "RLSC", 4);
-    h.version = 1;
+    h.version = kShaderFileVersion;
     h.entry_count = uint32_t(entries.size());
     h.variant_count = uint32_t(variants.size());
     h.element_count = uint32_t(elements.size());
@@ -685,7 +690,7 @@ void BuilderThread() {
             record->spec_mask = built.spec_mask;
             record->dxil = std::move(built.dxil);
             for (const rl_shader_build::Element& e : built.elements) {
-                record->elements.push_back(FileElement{e.usage, e.usage_index, e.instruction, e.swizzle, 0});
+                record->elements.push_back(FileElement{e.usage, e.usage_index, e.instruction, e.swizzle, e.divisor});
             }
             if (spirv && smol) {
                 record->spirv.assign(encoded.begin(), encoded.end());
@@ -3202,6 +3207,17 @@ struct VertexLayout {
     std::vector<ElementPlan> plan;
     std::vector<uint32_t> streams;        // guest stream number of each slot
     std::vector<uint32_t> host_strides;   // bytes of a host vertex in each slot
+    // On the console a shader starts with the vertex's number in a register and
+    // fetches the record it likes. Here the vertices are laid out for it before
+    // the draw: vertex n gets record n / divisor of the slot's stream, and, for
+    // the shaders that compute with it, the number n itself as one more float.
+    // (The dust: one record a puff, four vertices, number / 4 the record and the
+    // rest the corner.) `gathered`: either applies, so the vertices cannot
+    // be a buffer converted as it is.
+    std::vector<uint32_t> divisors;
+    bool gathered = false;
+    int32_t number_slot = -1;
+    uint32_t number_offset = 0;
     std::vector<plume::RenderInputElement> elements;
     std::vector<plume::RenderInputSlot> slots;
 };
@@ -3247,7 +3263,14 @@ const VertexLayout& GetLayout(const ShaderRecord& vs, const Decl& decl) {
             slot = uint32_t(out.streams.size());
             out.streams.push_back(found->stream);
             out.host_strides.push_back(0);
+            out.divisors.push_back(fe.divisor);
         }
+        if (fe.divisor == 0 || fe.divisor != out.divisors[slot]) {
+            SayOnce(fmt::format("vertex shader {:016x} fetches from stream {} by an index this renderer cannot follow",
+                                vs.hash, found->stream));
+            return out;
+        }
+        out.gathered = out.gathered || fe.divisor != 1;
         ElementPlan e;
         e.slot = slot;
         e.src_offset = found->offset;
@@ -3271,6 +3294,13 @@ const VertexLayout& GetLayout(const ShaderRecord& vs, const Decl& decl) {
         return out;
     }
     out.vs_spec = packed ? kSpecR11G11B10Normal : 0u;
+    if ((vs.flags & kFlagVertexNumber) != 0 && !out.streams.empty()) {
+        out.gathered = true;
+        out.number_slot = 0;
+        out.number_offset = out.host_strides[0];
+        out.host_strides[0] += 4;
+        out.elements.emplace_back("VERTEXNUMBER", 0, 17, plume::RenderFormat::R32_FLOAT, 0, out.number_offset);
+    }
     for (uint32_t s = 0; s < out.streams.size(); ++s) out.slots.emplace_back(s, out.host_strides[s]);
     out.ok = !out.streams.empty();
     // RL_PLUME_LOG_LAYOUTS=1: say how each vertex shader is fed.
@@ -3284,6 +3314,10 @@ const VertexLayout& GetLayout(const ShaderRecord& vs, const Decl& decl) {
                                 fe.usage_index, out.streams[e.slot], e.src_offset, e.type,
                                 e.kind == kFeedCopy ? "as it is" : e.kind == kFeedFloats ? "to floats" : "to float bits",
                                 fe.swizzle);
+        }
+        if (out.number_slot >= 0) text += " [vertex number]";
+        for (uint32_t s = 0; s < out.streams.size(); ++s) {
+            if (out.divisors[s] != 1) text += fmt::format(" [stream {}: record = vertex number / {}]", out.streams[s], out.divisors[s]);
         }
         REXLOG_WARN("rl_plume: layout vs {:016x} spec {}:{}", vs.hash, out.vs_spec, text);
     }
@@ -3698,6 +3732,24 @@ void ConvertVertices(const uint8_t* stream, uint32_t stream_stride, uint32_t fir
         ConvertBlock(stream, stream_stride, first + done, n, layout, slot, block);
         std::memcpy(out + size_t(done) * host_stride, block, size_t(n) * host_stride);
         done += n;
+    }
+}
+
+// The same for a layout whose vertices do not each have a record of their own
+// (VertexLayout::gathered): vertex n gets record n / divisor, and its number.
+void GatherVertices(const uint8_t* stream, uint32_t stream_stride, uint32_t first, uint32_t count,
+                    const VertexLayout& layout, uint32_t slot, uint8_t* out) {
+    static std::vector<uint8_t> records;   // under g_mutex
+    const uint32_t host_stride = layout.host_strides[slot], divisor = layout.divisors[slot];
+    const uint32_t first_record = first / divisor, record_count = (first + count - 1) / divisor - first_record + 1;
+    records.resize(size_t(record_count) * host_stride);
+    ConvertVertices(stream, stream_stride, first_record, record_count, layout, slot, records.data());
+    for (uint32_t i = 0; i < count; ++i, out += host_stride) {
+        std::memcpy(out, records.data() + size_t((first + i) / divisor - first_record) * host_stride, host_stride);
+        if (layout.number_slot == int32_t(slot)) {
+            const float number = float(first + i);
+            std::memcpy(out + layout.number_offset, &number, sizeof(number));
+        }
     }
 }
 
@@ -4196,7 +4248,7 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // draw names its vertices in them directly; otherwise the vertices the
     // draw names are converted now, into the frame's own memory.
     plume::RenderBuffer* kept[8] = {};
-    bool all_kept = !rebuilt && call.up_data == 0;
+    bool all_kept = !rebuilt && call.up_data == 0 && !layout.gathered;
     for (uint32_t slot = 0; all_kept && slot < layout.streams.size(); ++slot) {
         const StreamSource& src = sources[slot];
         if (src.buffer_data != nullptr) {
@@ -4332,22 +4384,29 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
         for (uint32_t slot = 0; slot < layout.streams.size(); ++slot) {
             const StreamSource& src = sources[slot];
             const uint32_t host_stride = layout.host_strides[slot];
-            if ((uint64_t(first_vertex) + vertex_count) * src.stride > src.size) {
+            const uint64_t last_record = (uint64_t(first_vertex) + vertex_count - 1) / layout.divisors[slot];
+            if ((last_record + 1) * src.stride > src.size) {
                 SayOnce(fmt::format("a draw that reads past stream {} ({} vertices of {} bytes from {}, {} bytes there)",
                                     layout.streams[slot], vertex_count, src.stride, first_vertex, src.size));
                 return kNoMemory;
             }
             const UploadSpan vb = ArenaTake(uint64_t(host_count) * host_stride, 16);
             if (!vb) return kNoMemory;
-            if (!rebuilt && vertex_count >= 64 && call.up_data == 0 && src.buffer_data != nullptr && AsyncConvertOn() &&
+            if (!rebuilt && !layout.gathered && vertex_count >= 64 && call.up_data == 0 && src.buffer_data != nullptr && AsyncConvertOn() &&
                 !RewrittenLately(src.buffer_address, src.buffer_size)) {
                 ConvertLater(src.data, src.stride, first_vertex, vertex_count, layout, slot, vb.cpu);
-            } else if (!rebuilt) {
+            } else if (!rebuilt && !layout.gathered) {
                 ConvertVertices(src.data, src.stride, first_vertex, vertex_count, layout, slot, vb.cpu);
             } else {
                 scratch.resize(size_t(vertex_count) * host_stride);
-                ConvertVertices(src.data, src.stride, first_vertex, vertex_count, layout, slot, scratch.data());
-                if (primitive == 8) {
+                if (layout.gathered) {
+                    GatherVertices(src.data, src.stride, first_vertex, vertex_count, layout, slot, scratch.data());
+                } else {
+                    ConvertVertices(src.data, src.stride, first_vertex, vertex_count, layout, slot, scratch.data());
+                }
+                if (!rebuilt) {
+                    std::memcpy(vb.cpu, scratch.data(), scratch.size());
+                } else if (primitive == 8) {
                     if (!ExpandRectangles(scratch.data(), vertex_count, host_stride, layout.plan, vb.cpu)) {
                         SayOnce("a rectangle list whose position is not two or more floats");
                         return kVertexLayout;

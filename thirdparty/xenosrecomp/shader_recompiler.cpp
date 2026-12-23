@@ -1,6 +1,9 @@
 #include "shader_recompiler.h"
 #include "shader_common.h"
 
+#include <algorithm>
+#include <cmath>
+
 static constexpr char SWIZZLES[] = 
 { 
     'x',
@@ -180,6 +183,13 @@ void ShaderRecompiler::printDstSwizzle01(uint32_t dstRegister, uint32_t dstSwizz
 
 void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t address)
 {
+    // rally: said in the source, where the shader cache script reads it.
+    if (const uint32_t divisor = vertexFetchDivisor[address]; divisor != 1)
+    {
+        indent();
+        println("// vertex fetch {}: vertex number / {}", address, divisor);
+    }
+
     if (instr.isPredicated)
     {
         indent();
@@ -1178,6 +1188,342 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
     }
 }
 
+// rally: what the shader does with the vertex number (see the header). Walks the
+// instructions in order, keeping for every register component whether it is
+// still "vertex number * scale", rounded down or not; anything else a component
+// is given makes it unknown. A write in a block that may be skipped makes it
+// unknown too, and does not count as r0.x being replaced.
+void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
+{
+    const auto shaderContainer = reinterpret_cast<const ShaderContainer*>(shaderData);
+    const auto shader = reinterpret_cast<const Shader*>(shaderData + shaderContainer->shaderOffset);
+
+    // The constants the shader carries itself; only these are known here.
+    std::unordered_map<uint32_t, float> literals; // register * 4 + component
+    if (shaderContainer->definitionTableOffset != 0)
+    {
+        auto definitions = reinterpret_cast<const DefinitionTable*>(shaderData + shaderContainer->definitionTableOffset)->definitions;
+        while (*definitions != 0)
+        {
+            auto definition = reinterpret_cast<const Float4Definition*>(definitions);
+            auto value = reinterpret_cast<const be<uint32_t>*>(shaderData + shaderContainer->virtualSize + definition->physicalOffset);
+            const uint32_t registers = (definition->count + 3) / 4;
+            for (uint32_t i = 0; i < registers * 4; i++)
+                literals[definition->registerIndex * 4 + i] = std::bit_cast<float>(value[i].get());
+            definitions += 2;
+        }
+    }
+
+    struct Value
+    {
+        bool known = false;
+        float scale = 0.0f;
+        bool floored = false;
+    };
+    Value registers[64][4];
+    registers[0][0] = { true, 1.0f, false };
+    Value previousScalar;
+    bool numberReplaced = false;    // r0.x was written on every path so far
+    uint32_t lastFullDivisor = 1;
+
+    const auto code = reinterpret_cast<const be<uint32_t>*>(shaderData + shaderContainer->virtualSize + shader->physicalOffset);
+
+    auto readComponent = [&](uint32_t reg, uint32_t component)
+        {
+            if (reg == 0 && component == 0 && !numberReplaced)
+                usesVertexNumber = true;
+            return registers[reg & 0x3F][component & 0x3];
+        };
+
+    auto writeComponent = [&](uint32_t reg, uint32_t component, Value value, bool certain)
+        {
+            registers[reg & 0x3F][component] = certain ? value : Value();
+            if (reg == 0 && component == 0 && certain)
+                numberReplaced = true;
+        };
+
+    auto runAlu = [&](const AluInstruction& instr, bool certain)
+        {
+            certain = certain && !instr.isPredicated && !instr.vectorDestRelative && !instr.scalarDestRelative;
+
+            struct Operand
+            {
+                Value value;
+                bool literal = false;
+                float number = 0.0f;
+            };
+
+            // Component `component` of the vector operand `index` (1 to 3).
+            auto fetch = [&](uint32_t index, uint32_t component)
+                {
+                    const uint32_t reg = index == 1 ? instr.src1Register : index == 2 ? instr.src2Register : instr.src3Register;
+                    const bool isRegister = index == 1 ? instr.src1Select : index == 2 ? instr.src2Select : instr.src3Select;
+                    const bool negate = index == 1 ? instr.src1Negate : index == 2 ? instr.src2Negate : instr.src3Negate;
+                    Operand operand;
+                    if (isRegister)
+                    {
+                        operand.value = readComponent(reg & 0x3F, component);
+                        if (negate || (reg & 0x80) != 0)
+                            operand.value = Value();
+                    }
+                    else if (!negate && !instr.absConstants && !instr.const0Relative && !instr.const1Relative)
+                    {
+                        auto findResult = literals.find(reg * 4 + component);
+                        if (findResult != literals.end())
+                        {
+                            operand.literal = true;
+                            operand.number = findResult->second;
+                        }
+                    }
+                    return operand;
+                };
+
+            auto multiply = [](const Operand& a, const Operand& b)
+                {
+                    Value value;
+                    const Operand& number = a.value.known ? a : b;
+                    const Operand& factor = a.value.known ? b : a;
+                    if (number.value.known && !number.value.floored && factor.literal)
+                        value = { true, number.value.scale * factor.number, false };
+                    return value;
+                };
+
+            auto same = [](const Operand& a, const Operand& b)
+                {
+                    const bool equal = a.value.known && b.value.known && a.value.scale == b.value.scale && a.value.floored == b.value.floored;
+                    return equal ? a.value : Value();
+                };
+
+            auto roundDown = [](const Operand& a)
+                {
+                    Value value = a.value;
+                    value.floored = true;
+                    return value;
+                };
+
+            // The vector half.
+            Value vectorResult[4];
+            uint32_t sources = 2;
+            uint32_t mask = instr.vectorWriteMask;
+            switch (instr.vectorOpcode)
+            {
+            case AluVectorOpcode::Frc:
+            case AluVectorOpcode::Trunc:
+            case AluVectorOpcode::Floor:
+                sources = 1;
+                break;
+            case AluVectorOpcode::Max4:
+                sources = 1;
+                mask = mask != 0 ? 0xF : 0;
+                break;
+            case AluVectorOpcode::Mad:
+            case AluVectorOpcode::CndEq:
+            case AluVectorOpcode::CndGe:
+            case AluVectorOpcode::CndGt:
+                sources = 3;
+                break;
+            case AluVectorOpcode::Dp2Add:
+                sources = 3;
+                mask = mask != 0 ? 0x3 : 0;
+                break;
+            case AluVectorOpcode::Dp3:
+                mask = mask != 0 ? 0x7 : 0;
+                break;
+            case AluVectorOpcode::Dp4:
+            case AluVectorOpcode::Cube:
+            case AluVectorOpcode::Dst:
+                mask = mask != 0 ? 0xF : 0;
+                break;
+            case AluVectorOpcode::SetpEqPush:
+            case AluVectorOpcode::SetpNePush:
+            case AluVectorOpcode::SetpGtPush:
+            case AluVectorOpcode::SetpGePush:
+            case AluVectorOpcode::KillEq:
+            case AluVectorOpcode::KillGt:
+            case AluVectorOpcode::KillGe:
+            case AluVectorOpcode::KillNe:
+                mask = 0xF; // these do something without writing a register
+                break;
+            case AluVectorOpcode::MaxA:
+                mask |= 0x8; // sets the address register from w
+                break;
+            default:
+                break;
+            }
+            for (uint32_t i = 0; i < 4; i++)
+            {
+                if (((mask >> i) & 0x1) == 0)
+                    continue;
+                Operand operand[3];
+                for (uint32_t s = 0; s < sources; s++)
+                {
+                    const uint32_t swizzle = s == 0 ? instr.src1Swizzle : s == 1 ? instr.src2Swizzle : instr.src3Swizzle;
+                    operand[s] = fetch(s + 1, ((swizzle >> (i * 2)) + i) & 0x3);
+                }
+                if (instr.vectorSaturate)
+                    continue;
+                if (instr.vectorOpcode == AluVectorOpcode::Mul)
+                    vectorResult[i] = multiply(operand[0], operand[1]);
+                else if (instr.vectorOpcode == AluVectorOpcode::Max || instr.vectorOpcode == AluVectorOpcode::Min || instr.vectorOpcode == AluVectorOpcode::MaxA)
+                    vectorResult[i] = same(operand[0], operand[1]);
+                else if (instr.vectorOpcode == AluVectorOpcode::Floor || instr.vectorOpcode == AluVectorOpcode::Trunc)
+                    vectorResult[i] = roundDown(operand[0]);
+            }
+
+            // The scalar half: up to two components of the third source.
+            Value scalarResult;
+            const uint32_t first = ((instr.src3Swizzle >> 6) + 3) & 0x3, second = instr.src3Swizzle & 0x3;
+            const bool constantPair = instr.scalarOpcode >= AluScalarOpcode::Mulsc0 && instr.scalarOpcode <= AluScalarOpcode::Subsc1;
+            if (instr.scalarOpcode == AluScalarOpcode::RetainPrev)
+            {
+                scalarResult = previousScalar;
+            }
+            else if (constantPair)
+            {
+                Operand constant, number;
+                if (!instr.src3Negate && !instr.absConstants && !instr.const0Relative && !instr.const1Relative)
+                {
+                    auto findResult = literals.find(instr.src3Register * 4 + first);
+                    if (findResult != literals.end())
+                    {
+                        constant.literal = true;
+                        constant.number = findResult->second;
+                    }
+                }
+                const uint32_t reg = (uint32_t(instr.scalarOpcode) & 1) | (instr.src3Select << 1) | (instr.src3Swizzle & 0x3C);
+                number.value = readComponent(reg, second);
+                if (instr.scalarOpcode == AluScalarOpcode::Mulsc0 || instr.scalarOpcode == AluScalarOpcode::Mulsc1)
+                    scalarResult = multiply(constant, number);
+            }
+            else if (instr.scalarOpcode != AluScalarOpcode::SetpClr && instr.scalarOpcode != AluScalarOpcode::KillsOne)
+            {
+                const bool two = instr.scalarOpcode == AluScalarOpcode::Adds || instr.scalarOpcode == AluScalarOpcode::Muls ||
+                    instr.scalarOpcode == AluScalarOpcode::Maxs || instr.scalarOpcode == AluScalarOpcode::Mins ||
+                    instr.scalarOpcode == AluScalarOpcode::MaxAs || instr.scalarOpcode == AluScalarOpcode::MaxAsf ||
+                    instr.scalarOpcode == AluScalarOpcode::Subs;
+                const Operand a = fetch(3, first);
+                const Operand b = two ? fetch(3, second) : Operand();
+                if (instr.scalarOpcode == AluScalarOpcode::Muls)
+                    scalarResult = multiply(a, b);
+                else if (two && instr.scalarOpcode != AluScalarOpcode::Adds && instr.scalarOpcode != AluScalarOpcode::Subs)
+                    scalarResult = same(a, b);
+                else if (instr.scalarOpcode == AluScalarOpcode::Floors || instr.scalarOpcode == AluScalarOpcode::Truncs)
+                    scalarResult = roundDown(a);
+            }
+            if (instr.scalarSaturate)
+                scalarResult = Value();
+            previousScalar = certain ? scalarResult : Value();
+
+            if (instr.exportData)
+                return;
+            for (uint32_t i = 0; i < 4; i++)
+            {
+                if ((instr.vectorWriteMask >> i) & 0x1)
+                    writeComponent(instr.vectorDest, i, vectorResult[i], certain);
+                if ((instr.scalarWriteMask >> i) & 0x1)
+                    writeComponent(instr.scalarDest, i, scalarResult, certain);
+            }
+        };
+
+    auto runFetchWrite = [&](uint32_t reg, uint32_t swizzle, bool certain)
+        {
+            for (uint32_t i = 0; i < 4; i++)
+            {
+                if (((swizzle >> (i * 3)) & 0x7) != uint32_t(FetchDestinationSwizzle::Keep))
+                    writeComponent(reg, i, Value(), certain);
+            }
+        };
+
+    union
+    {
+        ControlFlowInstruction controlFlow[2];
+        uint32_t controlFlowCode[4];
+    };
+
+    uint32_t controlFlowSize = shader->size;
+    for (uint32_t at = 0; at < controlFlowSize; at += 12)
+    {
+        const auto words = code + at / 4;
+        controlFlowCode[0] = words[0];
+        controlFlowCode[1] = words[1] & 0xFFFF;
+        controlFlowCode[2] = (words[1] >> 16) | (words[2] << 16);
+        controlFlowCode[3] = words[2] >> 16;
+
+        for (auto& cfInstr : controlFlow)
+        {
+            uint32_t address, count, sequence;
+            bool certain = false;
+            switch (cfInstr.opcode)
+            {
+            case ControlFlowOpcode::Exec:
+            case ControlFlowOpcode::ExecEnd:
+                address = cfInstr.exec.address;
+                count = cfInstr.exec.count;
+                sequence = cfInstr.exec.sequence;
+                certain = true;
+                break;
+            case ControlFlowOpcode::CondExec:
+            case ControlFlowOpcode::CondExecEnd:
+            case ControlFlowOpcode::CondExecPredClean:
+            case ControlFlowOpcode::CondExecPredCleanEnd:
+            case ControlFlowOpcode::CondExecPred:
+            case ControlFlowOpcode::CondExecPredEnd:
+                address = cfInstr.condExec.address;
+                count = cfInstr.condExec.count;
+                sequence = cfInstr.condExec.sequence;
+                break;
+            default:
+                continue;
+            }
+            if (address != 0)
+                controlFlowSize = std::min(controlFlowSize, address * 12);
+
+            for (uint32_t i = 0; i < count; i++, sequence >>= 2)
+            {
+                union
+                {
+                    VertexFetchInstruction vertexFetch;
+                    TextureFetchInstruction textureFetch;
+                    AluInstruction alu;
+                    uint32_t raw[3];
+                };
+                for (uint32_t w = 0; w < 3; w++)
+                    raw[w] = code[(address + i) * 3 + w];
+
+                if ((sequence & 0x1) == 0)
+                {
+                    runAlu(alu, certain);
+                    continue;
+                }
+                if (vertexFetch.opcode != FetchOpcode::VertexFetch)
+                {
+                    for (uint32_t c = 0; c < 3; c++)
+                        readComponent(textureFetch.srcRegister, (textureFetch.srcSwizzle >> (c * 2)) & 0x3);
+                    runFetchWrite(textureFetch.dstRegister, textureFetch.dstSwizzle, certain && !textureFetch.isPredicated);
+                    continue;
+                }
+                uint32_t divisor = lastFullDivisor;
+                if (!vertexFetch.isMiniFetch)
+                {
+                    const Value index = registers[vertexFetch.srcRegister][vertexFetch.srcSwizzle];
+                    divisor = 0;
+                    if (index.known && index.scale > 0.0f && index.scale <= 1.0f && !vertexFetch.srcRegisterAm)
+                    {
+                        const float n = 1.0f / index.scale;
+                        const uint32_t whole = uint32_t(n + 0.5f);
+                        const bool rounded = vertexFetch.isIndexRounded && !index.floored && whole != 1;
+                        if (std::abs(n - float(whole)) < 0.0001f * n && !rounded)
+                            divisor = whole;
+                    }
+                    lastFullDivisor = divisor;
+                }
+                vertexFetchDivisor[address + i] = divisor;
+                runFetchWrite(vertexFetch.dstRegister, vertexFetch.dstSwizzle, certain && !vertexFetch.isPredicated);
+            }
+        }
+    }
+}
+
 void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_view& include)
 {
     const auto shaderContainer = reinterpret_cast<const ShaderContainer*>(shaderData);
@@ -1444,6 +1790,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 vsHasDepthElement = true; // daytona: flat depth (see above).
         }
 
+        // rally: the vertex's number, for the shaders that compute with it.
+        analyseVertexNumber(shaderData);
+        if (usesVertexNumber)
+            out += "\t[[vk::location(17)]] in float iVertexNumber : VERTEXNUMBER,\n";
+
     #ifdef UNLEASHED_RECOMP
         if (hasIndexCount)
         {
@@ -1573,6 +1924,11 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
                 // picture is drawn larger than the game's own size), so the
                 // shader gets the pixel position the game expects.
                 out += "float4((iPos.xy * g_PixelScale - 0.5) * float2(iFace ? 1.0 : -1.0, 1.0), 0.0, 0.0);\n";
+            }
+            else if (!isPixelShader && usesVertexNumber && i == 0)
+            {
+                // rally: r0.x holds the vertex's number when a shader starts.
+                out += "float4(iVertexNumber, 0.0, 0.0, 0.0);\n";
             }
         #ifdef UNLEASHED_RECOMP
             else if (!isPixelShader && hasIndexCount && i == 0)

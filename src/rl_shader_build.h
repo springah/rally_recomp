@@ -14,6 +14,7 @@ namespace rl_shader_build {
 struct Element {
     uint8_t usage = 0, usage_index = 0;
     uint16_t instruction = 0, swizzle = 0xFFFF;
+    uint16_t divisor = 1;   // the fetch reads record (vertex number / divisor); 0 = an index not understood
 };
 
 // What the renderer keeps for one shader: the same things an entry of
@@ -21,6 +22,7 @@ struct Element {
 struct Built {
     // Bit 0: a vertex shader. Bit 1: bits 8-23 say which samplers it reads.
     // Bit 2: bits 24-30 say how many blocks of four float constants it reads.
+    // Bit 4: a vertex shader that takes the vertex's number as an input.
     uint32_t flags = 0;
     uint32_t spec_mask = 0;
     std::vector<uint8_t> spirv;                                    // plain SPIR-V; empty when not asked for

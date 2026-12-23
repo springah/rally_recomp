@@ -27,14 +27,16 @@ Usage:
 game needs (see docs/NOTES_native_renderer_plan.md).
 
 File layout (little-endian):
-  header    "RLSC", version (1), entry count, variant count, element count, 3 spare words
+  header    "RLSC", version (2), entry count, variant count, element count, 3 spare words
   entries   hash u64, flags u32 (bit 0: vertex shader; bit 1: bits 8-23 say
             which of the 16 samplers the shader reads; bit 2: bits 24-30 say
-            how many blocks of four float constants it reads), spec mask u32,
+            how many blocks of four float constants it reads; bit 4: the
+            vertex shader takes the vertex's number as an input), spec mask u32,
             spirv offset u32, spirv size u32, first variant u32, variant count u32,
             first element u32, element count u32                          (40 bytes)
   variants  spec value u32, dxil offset u32, dxil size u32                (12 bytes)
-  elements  usage u8, usage index u8, instruction u16, swizzle u16, spare u16  (8 bytes)
+  elements  usage u8, usage index u8, instruction u16, swizzle u16, divisor u16  (8 bytes;
+            the fetch reads record "vertex number / divisor", 0 = not understood)
   data      the blobs; offsets are from the start of the file
 """
 import io
@@ -143,6 +145,8 @@ def one(fn):
     for m in re.finditer(r"VFETCH addr=(\d+)\s+raw=([0-9A-Fa-f]+),([0-9A-Fa-f]+),([0-9A-Fa-f]+)", r.stdout + r.stderr):
         fetch_swizzle[int(m.group(1))] = int(m.group(3), 16) & 0xFFF
     source = io.open(hlsl, encoding="utf-8").read()
+    # Fetches that do not read the vertex's own record, as the translator notes them.
+    fetch_divisor = {int(a): int(n) for a, n in re.findall(r"// vertex fetch (\d+): vertex number / (\d+)", source)}
     # Which samplers the shader reads: each has a "#define <name>_Texture2D
     # DescriptorIndex ... SharedConstants + <4 * sampler>" (3D at + 64, cube at
     # + 128), and the body names the ones it samples.
@@ -188,9 +192,9 @@ def one(fn):
     elems = []
     if is_vs:
         for usage, index, address in vertex_elements(container):
-            elems.append((usage, index, address, fetch_swizzle.get(address, 0xFFFF)))
+            elems.append((usage, index, address, fetch_swizzle.get(address, 0xFFFF), fetch_divisor.get(address, 1)))
     return dict(name=name, hash=fnv1a(container), vs=is_vs, mask=mask, spirv=spirv, variants=variants, elems=elems,
-                samplers=samplers, const_blocks=const_blocks)
+                samplers=samplers, const_blocks=const_blocks, numbered=is_vs and " : VERTEXNUMBER," in source)
 
 
 names = sorted(f for f in os.listdir(SHADERS) if f.endswith(".bin"))
@@ -235,16 +239,18 @@ for g in sorted(good, key=lambda g: g["hash"]):
     spirv_off = put(g["spirv"])
     for value, blob in g["variants"]:
         variants.append(struct.pack("<III", value, put(blob), len(blob)))
-    for usage, index, address, swizzle in g["elems"]:
-        elements.append(struct.pack("<BBHHH", usage, index, address, swizzle, 0))
+    for usage, index, address, swizzle, divisor in g["elems"]:
+        elements.append(struct.pack("<BBHHH", usage, index, address, swizzle, divisor))
     flags = (1 if g["vs"] else 0) | (0 if g["samplers"] is None else 2 | (g["samplers"] << 8))
+    if g["numbered"]:
+        flags |= 16
     if g["const_blocks"] is not None:
         flags |= 4 | (g["const_blocks"] << 24)
     entries.append(struct.pack("<QIIIIIIII", g["hash"], flags, g["mask"], spirv_off, len(g["spirv"]),
                                first_var, len(g["variants"]), first_el, len(g["elems"])))
 
 with open(OUT, "wb") as f:
-    f.write(struct.pack("<4sIIIIIII", b"RLSC", 1, len(entries), len(variants), len(elements), 0, 0, 0))
+    f.write(struct.pack("<4sIIIIIII", b"RLSC", 2, len(entries), len(variants), len(elements), 0, 0, 0))
     for part in (entries, variants, elements):
         f.write(b"".join(part))
     f.write(data)

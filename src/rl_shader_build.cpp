@@ -262,6 +262,8 @@ uint32_t FlagsFromSource(const std::string& source, bool vertex) {
         }
     }
     uint32_t flags = vertex ? 1u : 0u;
+    // (Only as an input: the shaders that compute with the vertex's number.)
+    if (vertex && source.find(" : VERTEXNUMBER,") != std::string::npos) flags |= 16u;
     bool samplers_known = true;
     uint32_t samplers = 0;
     for (const std::string& name : used) {
@@ -334,6 +336,9 @@ void ElementsFromContainer(const uint8_t* d, size_t size, const ShaderRecompiler
         e.instruction = uint16_t(v & 0xFFF);
         const auto word = recompiler.vertexFetchWord1.find(e.instruction);
         e.swizzle = word != recompiler.vertexFetchWord1.end() ? uint16_t(word->second & 0xFFF) : uint16_t(0xFFFF);
+        const auto divisor = recompiler.vertexFetchDivisor.find(e.instruction);
+        e.divisor = divisor != recompiler.vertexFetchDivisor.end() && divisor->second <= 0xFFFF
+                        ? uint16_t(divisor->second) : uint16_t(divisor != recompiler.vertexFetchDivisor.end() ? 0 : 1);
         out.push_back(e);
     }
 }
