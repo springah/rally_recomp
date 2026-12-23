@@ -410,7 +410,7 @@ struct ShaderRecord {
     std::vector<FileElement> elements;
 };
 constexpr uint32_t kFlagPlainSpirv = 8;
-constexpr uint32_t kFlagVertexNumber = 16;   // the vertex shader has the input VERTEXNUMBER (location 17)
+constexpr uint32_t kFlagVertexNumber = 16;   // the vertex shader has the input VERTEXNUMBER
 // 2: the vertex number and the fetch divisors (the dust's shaders need both). A
 // file of another version is not read, so every shader is built again once.
 constexpr uint32_t kShaderFileVersion = 2;
@@ -3299,7 +3299,13 @@ const VertexLayout& GetLayout(const ShaderRecord& vs, const Decl& decl) {
         out.number_slot = 0;
         out.number_offset = out.host_strides[0];
         out.host_strides[0] += 4;
-        out.elements.emplace_back("VERTEXNUMBER", 0, 17, plume::RenderFormat::R32_FLOAT, 0, out.number_offset);
+        // The translator's rule for its place in Vulkan (shader_recompiler.cpp):
+        // the lowest the other inputs leave free, always one of the 16 every
+        // device has. A shader with none free comes without the flag.
+        uint32_t taken = 0;
+        for (const FileElement& fe : vs.elements) taken |= 1u << VulkanLocation(fe.usage, fe.usage_index);
+        out.elements.emplace_back("VERTEXNUMBER", 0, uint32_t(std::countr_one(taken)), plume::RenderFormat::R32_FLOAT, 0,
+                                  out.number_offset);
     }
     for (uint32_t s = 0; s < out.streams.size(); ++s) out.slots.emplace_back(s, out.host_strides[s]);
     out.ok = !out.streams.empty();
@@ -3383,7 +3389,8 @@ plume::RenderPipeline* GetPipeline(const PipelineKey& key, const ShaderRecord& v
         for (size_t i = 0; i < layout.elements.size(); ++i) {
             const auto& e = layout.elements[i];
             inputs += fmt::format(" [{}{} format {} slot {} +{} from type {:08X}]", e.semanticName, e.semanticIndex,
-                                  static_cast<uint32_t>(e.format), e.slotIndex, e.alignedByteOffset, layout.plan[i].type);
+                                  static_cast<uint32_t>(e.format), e.slotIndex, e.alignedByteOffset,
+                                  i < layout.plan.size() ? layout.plan[i].type : 0u);   // the vertex number has no plan
         }
         REXLOG_WARN("rl_plume: pipeline for {:016x} + {:016x} could not be made: specs {}/{}, target format {}, depth {}, "
                     "blend {:08X}, cull {}, inputs:{}",
@@ -4132,6 +4139,11 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     if (!layout.ok) return kVertexLayout;
     if (rebuilt && layout.streams.size() != 1) {
         SayOnce("a fan, rectangle or quad list from more than one stream");
+        return kVertexLayout;
+    }
+    if (primitive == 8 && layout.gathered) {
+        // A rectangle's fourth corner is made up here: it has no number.
+        SayOnce(fmt::format("a rectangle list with vertex shader {:016x}, which works from the vertex number", vs_hash));
         return kVertexLayout;
     }
 

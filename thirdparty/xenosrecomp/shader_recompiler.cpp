@@ -3,6 +3,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstring>
+#include <vector>
 
 static constexpr char SWIZZLES[] = 
 { 
@@ -1191,8 +1193,9 @@ void ShaderRecompiler::recompile(const AluInstruction& instr)
 // rally: what the shader does with the vertex number (see the header). Walks the
 // instructions in order, keeping for every register component whether it is
 // still "vertex number * scale", rounded down or not; anything else a component
-// is given makes it unknown. A write in a block that may be skipped makes it
-// unknown too, and does not count as r0.x being replaced.
+// is given makes it unknown. A write in a block that may be skipped (by its own
+// condition or by a jump over it) makes it unknown too, and counts as
+// r0.x being replaced only up to where that block ends. Subroutine calls are not followed.
 void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
 {
     const auto shaderContainer = reinterpret_cast<const ShaderContainer*>(shaderData);
@@ -1209,7 +1212,12 @@ void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
             auto value = reinterpret_cast<const be<uint32_t>*>(shaderData + shaderContainer->virtualSize + definition->physicalOffset);
             const uint32_t registers = (definition->count + 3) / 4;
             for (uint32_t i = 0; i < registers * 4; i++)
-                literals[definition->registerIndex * 4 + i] = std::bit_cast<float>(value[i].get());
+            {
+                const uint32_t bits = value[i].get();
+                float number;
+                memcpy(&number, &bits, sizeof(number));
+                literals[definition->registerIndex * 4 + i] = number;
+            }
             definitions += 2;
         }
     }
@@ -1223,23 +1231,37 @@ void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
     Value registers[64][4];
     registers[0][0] = { true, 1.0f, false };
     Value previousScalar;
-    bool numberReplaced = false;    // r0.x was written on every path so far
+    // r0.x was written on every path so far; and the stretches a jump may skip
+    // that this instruction is in: where each ends, and whether r0.x was written
+    // in it (which holds up to its end).
+    bool numberReplaced = false;
+    struct Stretch
+    {
+        uint32_t end;
+        bool replaced;
+    };
+    std::vector<Stretch> stretches;
     uint32_t lastFullDivisor = 1;
 
     const auto code = reinterpret_cast<const be<uint32_t>*>(shaderData + shaderContainer->virtualSize + shader->physicalOffset);
 
     auto readComponent = [&](uint32_t reg, uint32_t component)
         {
-            if (reg == 0 && component == 0 && !numberReplaced)
+            if (reg == 0 && component == 0 && !numberReplaced &&
+                std::none_of(stretches.begin(), stretches.end(), [](const Stretch& s) { return s.replaced; }))
                 usesVertexNumber = true;
             return registers[reg & 0x3F][component & 0x3];
         };
 
     auto writeComponent = [&](uint32_t reg, uint32_t component, Value value, bool certain)
         {
-            registers[reg & 0x3F][component] = certain ? value : Value();
-            if (reg == 0 && component == 0 && certain)
+            registers[reg & 0x3F][component] = certain && stretches.empty() ? value : Value();
+            if (reg != 0 || component != 0 || !certain)
+                return;
+            if (stretches.empty())
                 numberReplaced = true;
+            else // the innermost: the one that ends first
+                std::min_element(stretches.begin(), stretches.end(), [](const Stretch& a, const Stretch& b) { return a.end < b.end; })->replaced = true;
         };
 
     auto runAlu = [&](const AluInstruction& instr, bool certain)
@@ -1412,7 +1434,7 @@ void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
             }
             if (instr.scalarSaturate)
                 scalarResult = Value();
-            previousScalar = certain ? scalarResult : Value();
+            previousScalar = certain && stretches.empty() ? scalarResult : Value();
 
             if (instr.exportData)
                 return;
@@ -1441,6 +1463,7 @@ void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
     };
 
     uint32_t controlFlowSize = shader->size;
+    uint32_t pc = 0;
     for (uint32_t at = 0; at < controlFlowSize; at += 12)
     {
         const auto words = code + at / 4;
@@ -1451,6 +1474,8 @@ void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
 
         for (auto& cfInstr : controlFlow)
         {
+            stretches.erase(std::remove_if(stretches.begin(), stretches.end(), [&](const Stretch& s) { return s.end <= pc; }), stretches.end());
+            ++pc;
             uint32_t address, count, sequence;
             bool certain = false;
             switch (cfInstr.opcode)
@@ -1472,11 +1497,19 @@ void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
                 count = cfInstr.condExec.count;
                 sequence = cfInstr.condExec.sequence;
                 break;
+            case ControlFlowOpcode::CondJmp:
+                if (cfInstr.condJmp.address > pc)
+                    stretches.push_back({ cfInstr.condJmp.address, false });
+                continue;
+            case ControlFlowOpcode::LoopStart: // a loop may run no times
+                if (cfInstr.loopStart.address > pc)
+                    stretches.push_back({ cfInstr.loopStart.address, false });
+                continue;
             default:
                 continue;
             }
             if (address != 0)
-                controlFlowSize = std::min(controlFlowSize, address * 12);
+                controlFlowSize = std::min<uint32_t>(controlFlowSize, address * 12);
 
             for (uint32_t i = 0; i < count; i++, sequence >>= 2)
             {
@@ -1512,7 +1545,9 @@ void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
                         const float n = 1.0f / index.scale;
                         const uint32_t whole = uint32_t(n + 0.5f);
                         const bool rounded = vertexFetch.isIndexRounded && !index.floored && whole != 1;
-                        if (std::abs(n - float(whole)) < 0.0001f * n && !rounded)
+                        // Only powers of two: those fractions are exact, so
+                        // the console's rounding and a division agree.
+                        if (std::abs(n - float(whole)) < 0.0001f * n && (whole & (whole - 1)) == 0 && !rounded)
                             divisor = whole;
                     }
                     lastFullDivisor = divisor;
@@ -1793,7 +1828,35 @@ void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_vi
         // rally: the vertex's number, for the shaders that compute with it.
         analyseVertexNumber(shaderData);
         if (usesVertexNumber)
-            out += "\t[[vk::location(17)]] in float iVertexNumber : VERTEXNUMBER,\n";
+        {
+            // Its location is the lowest none of the shader's own inputs has:
+            // Vulkan only promises 16 (0 to 15). Whoever makes the pipeline
+            // follows the same rule. With none left the shader goes without
+            // the number, and its fetches are marked as not understood, so
+            // that it is not drawn with instead of drawn wrong.
+            uint32_t taken = 0;
+            for (auto& [address, element] : vertexElements)
+            {
+                for (auto& usageLocation : USAGE_LOCATIONS)
+                {
+                    if (usageLocation.usage == element.usage && usageLocation.usageIndex == element.usageIndex)
+                        taken |= 1u << usageLocation.location;
+                }
+            }
+            uint32_t location = 0;
+            while ((taken >> location) & 0x1)
+                ++location;
+            if (location < 16)
+            {
+                println("\t[[vk::location({})]] in float iVertexNumber : VERTEXNUMBER,", location);
+            }
+            else
+            {
+                usesVertexNumber = false;
+                for (auto& [address, divisor] : vertexFetchDivisor)
+                    divisor = 0;
+            }
+        }
 
     #ifdef UNLEASHED_RECOMP
         if (hasIndexCount)

@@ -22,17 +22,19 @@ diff --git a/XenosRecomp/shader_common.h b/XenosRecomp/shader_common.h
 diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.cpp
 --- a/XenosRecomp/shader_recompiler.cpp
 +++ b/XenosRecomp/shader_recompiler.cpp
-@@ -1,6 +1,9 @@
+@@ -1,6 +1,11 @@
  #include "shader_recompiler.h"
  #include "shader_common.h"
  
 +#include <algorithm>
 +#include <cmath>
++#include <cstring>
++#include <vector>
 +
  static constexpr char SWIZZLES[] = 
  { 
      'x',
-@@ -94,6 +97,26 @@
+@@ -94,6 +99,26 @@
      { DeclUsage::TexCoord, 6, 14 },
      { DeclUsage::TexCoord, 7, 15 },
      { DeclUsage::Position, 1, 15 },
@@ -59,7 +61,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
  };
  
  static constexpr std::pair<DeclUsage, size_t> INTERPOLATORS[] =
-@@ -160,6 +183,13 @@
+@@ -160,6 +185,13 @@
  
  void ShaderRecompiler::recompile(const VertexFetchInstruction& instr, uint32_t address)
  {
@@ -73,7 +75,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
      if (instr.isPredicated)
      {
          indent();
-@@ -179,6 +209,33 @@
+@@ -179,6 +211,33 @@
      auto findResult = vertexElements.find(address);
      assert(findResult != vertexElements.end());
  
@@ -107,7 +109,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
      switch (findResult->second.usage)
      {
      case DeclUsage::Normal:
-@@ -391,6 +448,25 @@
+@@ -391,6 +450,25 @@
              bool negate = false;
              bool abs = false;
  
@@ -133,7 +135,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
              switch (operand)
              {
              case SCALAR_CONSTANT_0:
-@@ -471,7 +547,7 @@
+@@ -471,7 +549,7 @@
                      #endif
                          {
                              regFormatted = fmt::format("{}({}{})", constantName,
@@ -142,7 +144,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
                          }
                      }
                      else
-@@ -623,6 +699,17 @@
+@@ -623,6 +701,17 @@
  
                  break;
  
@@ -160,7 +162,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
              default:
              {
                  auto findResult = interpolators.find(instr.vectorDest);
-@@ -949,7 +1036,10 @@
+@@ -949,7 +1038,10 @@
              break;
  
          case AluScalarOpcode::SetpInv:
@@ -172,15 +174,16 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
              break;
  
          case AluScalarOpcode::SetpPop:
-@@ -1098,6 +1188,342 @@
+@@ -1098,6 +1190,375 @@
      }
  }
  
 +// rally: what the shader does with the vertex number (see the header). Walks the
 +// instructions in order, keeping for every register component whether it is
 +// still "vertex number * scale", rounded down or not; anything else a component
-+// is given makes it unknown. A write in a block that may be skipped makes it
-+// unknown too, and does not count as r0.x being replaced.
++// is given makes it unknown. A write in a block that may be skipped (by its own
++// condition or by a jump over it) makes it unknown too, and counts as
++// r0.x being replaced only up to where that block ends. Subroutine calls are not followed.
 +void ShaderRecompiler::analyseVertexNumber(const uint8_t* shaderData)
 +{
 +    const auto shaderContainer = reinterpret_cast<const ShaderContainer*>(shaderData);
@@ -197,7 +200,12 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
 +            auto value = reinterpret_cast<const be<uint32_t>*>(shaderData + shaderContainer->virtualSize + definition->physicalOffset);
 +            const uint32_t registers = (definition->count + 3) / 4;
 +            for (uint32_t i = 0; i < registers * 4; i++)
-+                literals[definition->registerIndex * 4 + i] = std::bit_cast<float>(value[i].get());
++            {
++                const uint32_t bits = value[i].get();
++                float number;
++                memcpy(&number, &bits, sizeof(number));
++                literals[definition->registerIndex * 4 + i] = number;
++            }
 +            definitions += 2;
 +        }
 +    }
@@ -211,23 +219,37 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
 +    Value registers[64][4];
 +    registers[0][0] = { true, 1.0f, false };
 +    Value previousScalar;
-+    bool numberReplaced = false;    // r0.x was written on every path so far
++    // r0.x was written on every path so far; and the stretches a jump may skip
++    // that this instruction is in: where each ends, and whether r0.x was written
++    // in it (which holds up to its end).
++    bool numberReplaced = false;
++    struct Stretch
++    {
++        uint32_t end;
++        bool replaced;
++    };
++    std::vector<Stretch> stretches;
 +    uint32_t lastFullDivisor = 1;
 +
 +    const auto code = reinterpret_cast<const be<uint32_t>*>(shaderData + shaderContainer->virtualSize + shader->physicalOffset);
 +
 +    auto readComponent = [&](uint32_t reg, uint32_t component)
 +        {
-+            if (reg == 0 && component == 0 && !numberReplaced)
++            if (reg == 0 && component == 0 && !numberReplaced &&
++                std::none_of(stretches.begin(), stretches.end(), [](const Stretch& s) { return s.replaced; }))
 +                usesVertexNumber = true;
 +            return registers[reg & 0x3F][component & 0x3];
 +        };
 +
 +    auto writeComponent = [&](uint32_t reg, uint32_t component, Value value, bool certain)
 +        {
-+            registers[reg & 0x3F][component] = certain ? value : Value();
-+            if (reg == 0 && component == 0 && certain)
++            registers[reg & 0x3F][component] = certain && stretches.empty() ? value : Value();
++            if (reg != 0 || component != 0 || !certain)
++                return;
++            if (stretches.empty())
 +                numberReplaced = true;
++            else // the innermost: the one that ends first
++                std::min_element(stretches.begin(), stretches.end(), [](const Stretch& a, const Stretch& b) { return a.end < b.end; })->replaced = true;
 +        };
 +
 +    auto runAlu = [&](const AluInstruction& instr, bool certain)
@@ -400,7 +422,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
 +            }
 +            if (instr.scalarSaturate)
 +                scalarResult = Value();
-+            previousScalar = certain ? scalarResult : Value();
++            previousScalar = certain && stretches.empty() ? scalarResult : Value();
 +
 +            if (instr.exportData)
 +                return;
@@ -429,6 +451,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
 +    };
 +
 +    uint32_t controlFlowSize = shader->size;
++    uint32_t pc = 0;
 +    for (uint32_t at = 0; at < controlFlowSize; at += 12)
 +    {
 +        const auto words = code + at / 4;
@@ -439,6 +462,8 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
 +
 +        for (auto& cfInstr : controlFlow)
 +        {
++            stretches.erase(std::remove_if(stretches.begin(), stretches.end(), [&](const Stretch& s) { return s.end <= pc; }), stretches.end());
++            ++pc;
 +            uint32_t address, count, sequence;
 +            bool certain = false;
 +            switch (cfInstr.opcode)
@@ -460,11 +485,19 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
 +                count = cfInstr.condExec.count;
 +                sequence = cfInstr.condExec.sequence;
 +                break;
++            case ControlFlowOpcode::CondJmp:
++                if (cfInstr.condJmp.address > pc)
++                    stretches.push_back({ cfInstr.condJmp.address, false });
++                continue;
++            case ControlFlowOpcode::LoopStart: // a loop may run no times
++                if (cfInstr.loopStart.address > pc)
++                    stretches.push_back({ cfInstr.loopStart.address, false });
++                continue;
 +            default:
 +                continue;
 +            }
 +            if (address != 0)
-+                controlFlowSize = std::min(controlFlowSize, address * 12);
++                controlFlowSize = std::min<uint32_t>(controlFlowSize, address * 12);
 +
 +            for (uint32_t i = 0; i < count; i++, sequence >>= 2)
 +            {
@@ -500,7 +533,9 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
 +                        const float n = 1.0f / index.scale;
 +                        const uint32_t whole = uint32_t(n + 0.5f);
 +                        const bool rounded = vertexFetch.isIndexRounded && !index.floored && whole != 1;
-+                        if (std::abs(n - float(whole)) < 0.0001f * n && !rounded)
++                        // Only powers of two: those fractions are exact, so
++                        // the console's rounding and a division agree.
++                        if (std::abs(n - float(whole)) < 0.0001f * n && (whole & (whole - 1)) == 0 && !rounded)
 +                            divisor = whole;
 +                    }
 +                    lastFullDivisor = divisor;
@@ -515,7 +550,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
  void ShaderRecompiler::recompile(const uint8_t* shaderData, const std::string_view& include)
  {
      const auto shaderContainer = reinterpret_cast<const ShaderContainer*>(shaderData);
-@@ -1263,6 +1689,23 @@
+@@ -1263,6 +1724,23 @@
  
      const auto shader = reinterpret_cast<const Shader*>(shaderData + shaderContainer->shaderOffset);
  
@@ -539,7 +574,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
      out += "#ifndef __spirv__\n";
  
      if (isPixelShader)
-@@ -1279,7 +1722,12 @@
+@@ -1279,7 +1757,12 @@
          out += "\tin float4 iPos : SV_Position,\n";
  
          for (auto& [usage, usageIndex] : INTERPOLATORS)
@@ -553,24 +588,50 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
  
          out += "#ifdef __spirv__\n";
          out += "\tin bool iFace : SV_IsFrontFace\n";
-@@ -1337,8 +1785,16 @@
+@@ -1337,6 +1820,42 @@
                  uint32_t(vertexElement.usageIndex), USAGE_SEMANTICS[uint32_t(vertexElement.usage)]);
  
              vertexElements.emplace(uint32_t(vertexElement.address), vertexElement);
 +
 +            if (vertexElement.usage == DeclUsage::Depth)
 +                vsHasDepthElement = true; // daytona: flat depth (see above).
-         }
- 
++        }
++
 +        // rally: the vertex's number, for the shaders that compute with it.
 +        analyseVertexNumber(shaderData);
 +        if (usesVertexNumber)
-+            out += "\t[[vk::location(17)]] in float iVertexNumber : VERTEXNUMBER,\n";
-+
++        {
++            // Its location is the lowest none of the shader's own inputs has:
++            // Vulkan only promises 16 (0 to 15). Whoever makes the pipeline
++            // follows the same rule. With none left the shader goes without
++            // the number, and its fetches are marked as not understood, so
++            // that it is not drawn with instead of drawn wrong.
++            uint32_t taken = 0;
++            for (auto& [address, element] : vertexElements)
++            {
++                for (auto& usageLocation : USAGE_LOCATIONS)
++                {
++                    if (usageLocation.usage == element.usage && usageLocation.usageIndex == element.usageIndex)
++                        taken |= 1u << usageLocation.location;
++                }
++            }
++            uint32_t location = 0;
++            while ((taken >> location) & 0x1)
++                ++location;
++            if (location < 16)
++            {
++                println("\t[[vk::location({})]] in float iVertexNumber : VERTEXNUMBER,", location);
++            }
++            else
++            {
++                usesVertexNumber = false;
++                for (auto& [address, divisor] : vertexFetchDivisor)
++                    divisor = 0;
++            }
+         }
+ 
      #ifdef UNLEASHED_RECOMP
-         if (hasIndexCount)
-         {
-@@ -1464,7 +1920,15 @@
+@@ -1464,7 +1983,15 @@
              print("\tfloat4 r{} = ", i);
              if (isPixelShader && i == ((shader->fieldC >> 8) & 0xFF))
              {
@@ -587,7 +648,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
              }
          #ifdef UNLEASHED_RECOMP
              else if (!isPixelShader && hasIndexCount && i == 0)
-@@ -1479,6 +1943,9 @@
+@@ -1479,6 +2006,9 @@
          }
      }
  
@@ -597,7 +658,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
      out += "\tint a0 = 0;\n";
      out += "\tint aL = 0;\n";
      out += "\tbool p0 = false;\n";
-@@ -1612,6 +2079,7 @@
+@@ -1612,6 +2142,7 @@
              uint32_t sequence = 0;
              bool shouldReturn = false;
              bool shouldCloseCurlyBracket = false;
@@ -605,7 +666,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
  
              switch (cfInstr.opcode)
              {
-@@ -1630,7 +2098,30 @@
+@@ -1630,7 +2161,30 @@
                  address = cfInstr.condExec.address;
                  count = cfInstr.condExec.count;
                  sequence = cfInstr.condExec.sequence;
@@ -637,7 +698,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
                  break;
  
              case ControlFlowOpcode::CondExecPred:
-@@ -1694,7 +2185,16 @@
+@@ -1694,7 +2248,16 @@
                      }
                      else
                      {
@@ -655,7 +716,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
                          if (findResult != boolConstants.end())
                              println("if ((g_Booleans & {}) {}= 0)", findResult->second, cfInstr.condJmp.condition ^ simpleControlFlow ? "!" : "=");
                          else
-@@ -1796,6 +2296,14 @@
+@@ -1796,6 +2359,14 @@
              {
                  if (isPixelShader)
                  {
@@ -670,7 +731,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
                      specConstantsMask |= SPEC_CONSTANT_ALPHA_TEST;
  
                      indent();
-@@ -1828,6 +2336,10 @@
+@@ -1828,6 +2399,10 @@
                  }
                  else
                  {
@@ -681,7 +742,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
                  #ifdef UNLEASHED_RECOMP
                      if (!hasMtxProjection)
                  #endif
-@@ -1856,6 +2368,13 @@
+@@ -1856,6 +2431,13 @@
                  }
              }
  
@@ -695,7 +756,7 @@ diff --git a/XenosRecomp/shader_recompiler.cpp b/XenosRecomp/shader_recompiler.c
              if (shouldCloseCurlyBracket)
              {
                  --indentation;
-@@ -1884,5 +2403,10 @@
+@@ -1884,5 +2466,10 @@
          out += "\toPos.xy += g_HalfPixelOffset * oPos.w;\n";
  #endif
  
@@ -723,10 +784,10 @@ diff --git a/XenosRecomp/shader_recompiler.h b/XenosRecomp/shader_recompiler.h
 +    // every shader fetches by r0.x as it is and never looks at it otherwise,
 +    // which is what the host's vertex inputs do. usesVertexNumber: the shader
 +    // also computes with the number, so it has an extra input, iVertexNumber
-+    // (semantic VERTEXNUMBER, location 17). vertexFetchDivisor: by the fetch's
-+    // address, N for "record floor(vertex number / N)" (1 = the vertex's own);
-+    // 0 = an index that is not a plain fraction of the number, which the host's
-+    // inputs cannot be fed for. Whoever fills the inputs has to honour both.
++    // (semantic VERTEXNUMBER, at the lowest location the shader's other inputs
++    // leave free). vertexFetchDivisor: by the fetch's address, N, a power of
++    // two, for "record floor(vertex number / N)" (1 = the vertex's own);
++    // 0 = any other index, which the host's inputs cannot be fed for. Whoever fills the inputs has to honour both.
 +    bool usesVertexNumber = false;
 +    std::unordered_map<uint32_t, uint32_t> vertexFetchDivisor;
 +    void analyseVertexNumber(const uint8_t* shaderData);

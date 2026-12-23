@@ -43,10 +43,10 @@ struct ShaderRecompiler : StringBuffer
     // every shader fetches by r0.x as it is and never looks at it otherwise,
     // which is what the host's vertex inputs do. usesVertexNumber: the shader
     // also computes with the number, so it has an extra input, iVertexNumber
-    // (semantic VERTEXNUMBER, location 17). vertexFetchDivisor: by the fetch's
-    // address, N for "record floor(vertex number / N)" (1 = the vertex's own);
-    // 0 = an index that is not a plain fraction of the number, which the host's
-    // inputs cannot be fed for. Whoever fills the inputs has to honour both.
+    // (semantic VERTEXNUMBER, at the lowest location the shader's other inputs
+    // leave free). vertexFetchDivisor: by the fetch's address, N, a power of
+    // two, for "record floor(vertex number / N)" (1 = the vertex's own);
+    // 0 = any other index, which the host's inputs cannot be fed for. Whoever fills the inputs has to honour both.
     bool usesVertexNumber = false;
     std::unordered_map<uint32_t, uint32_t> vertexFetchDivisor;
     void analyseVertexNumber(const uint8_t* shaderData);
