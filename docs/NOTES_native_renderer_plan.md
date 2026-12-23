@@ -15,10 +15,11 @@ and says so.
   20209 `d3d9.lib`, validated five ways). The game's D3D device structure has
   XDK 20500's offsets, the same as Daytona's.
 - All 1,150 distinct shaders translate and compile with a patched XenosRecomp
-  (six changes: the vertex point-size export, pixel shader bool constant
+  (seven changes: the vertex point-size export, pixel shader bool constant
   addresses, exec blocks gated by a bool constant, the index bit of an
-  instruction's second constant, `setp_inv`, and the pixel position divided
-  by the internal resolution).
+  instruction's second constant, `setp_inv`, the pixel position divided
+  by the internal resolution, and the vertex number with the fetches worked
+  out from it).
 - The native renderer (`--gpu_plugin=plume`, `src/rl_plume.cpp`) draws the
   boot screens, the title and the menus the same as the emulated renderer, and
   a race with its HUD that is close to the emulated one's, through plume on
@@ -432,6 +433,36 @@ What still differs after that: edges (the emulated picture is multisampled),
 the timer's digits, and what moves (grass, bushes, the crowd). Mean difference
 7 to 15 of 765 a pixel, nearly all of it at edges.
 
+**The dust and the motion blur** (2026-12-23). Two faults that comparing still
+scenes could not show, because both need a moving car:
+
+- *Dust and spray were thin slivers that jumped about, with no cloud.* On the
+  console a vertex shader starts with the vertex's number in r0.x and fetches the
+  record it likes. Two of the 390 (`d84b3cde54bf5c14`, into the scene, and
+  `722f60221ea42ea9`, into a 640x360 layer laid over it) use that: one 24-byte
+  record a puff, four vertices, record = number / 4, corner = the rest. The
+  translator started r0 at 0 and the renderer gave vertex n record n, so one
+  shape was made of four puffs. Now the translator follows the number through a
+  shader (`analyseVertexNumber`): the shaders that compute with it get it as an
+  input (`VERTEXNUMBER`, location 17), and each fetch's divisor goes into the
+  shader file (version 2; an older file is built again once). The renderer lays
+  the vertices out to match (`GatherVertices`) with the game's number, not the
+  host's, which differs once a quad has become six vertices. A fetch by any
+  other computed index is refused and said in the log; no shader has one. The
+  HLSL of the other 1,054 shaders is the same to the byte.
+- *No motion blur on D3D12.* plume's D3D12 pipeline never took the stencil
+  reference from its description, so every stencil test there compared with 0:
+  the mask that says "blur the world, not the car" (`BuildDepthView`) stayed
+  empty. Vulkan had the blur all along. Fixed in plume
+  (`D3D12GraphicsPipeline`). So the smear that the stencil work cured had been
+  cured on D3D12 by having no blur at all.
+
+plume's D3D12 path was read beside its Vulkan path for more of the same. Every
+other field of the pipeline description arrives. Two smaller differences do not
+matter here and are left: `IndependentBlendEnable` is not set (with several
+colour targets, D3D12 would blend them all as the first), and the strip restart
+value is always 0xFFFF (32-bit strips would need 0xFFFFFFFF).
+
 ## What can be reused from daytona_recomp
 
 - **The GPU plugin** (`src/gpu_plume/plugin.cpp` there): vblank tick, interrupt
@@ -562,7 +593,8 @@ Each step is checked against the emulated renderer before the next starts.
      looked at (the shader file records them); a frame is still finished when
      the window is minimised; a window resize waits for the frames in flight.
    - **Vulkan** (`RL_PLUME_BACKEND=vulkan`, on Windows) draws the same
-     pictures. The game's shaders are compiled for it with Y turned over, so
+     pictures (of a moving car only since 2026-12-23: D3D12 had no motion blur
+     before that). The game's shaders are compiled for it with Y turned over, so
      only the renderer's own copy shader needs a viewport of negative height.
      Each frame set has its own pair of semaphores, so frames overlap there
      too. Converting vertices costs more than twice as much there (about 14
