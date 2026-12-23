@@ -430,7 +430,8 @@ first three the real focus of the window does not count):
 - `RL_WHEEL_PLUG="90:out 95:in"` unplugs it at those seconds and plugs another one
   in, which drives by itself after three seconds. With `RL_WHEEL_PLUG_TURN=1` it
   first turns from end to end for six seconds, as many wheels do when they are
-  plugged in, and drives after twelve.
+  plugged in, and drives after twelve; while the window is not in front it says
+  nothing, as with a real one.
 - `RL_WHEEL_PROBE=1` tells the game that player 1 has a force feedback wheel with
   nothing behind it (the SDK's dry run: every force the game sends is in the log);
   the pad or the keyboard steers it. `=2` drives by itself in a race. With it

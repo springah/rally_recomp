@@ -79,15 +79,16 @@ STEERING WHEEL (NEW; NOBODY HAS TRIED IT WITH A REAL WHEEL YET)
   it, press a pedal nearly all the way down or press a button of it; also when
   it is plugged in later. (In a race the game may pause then, as it does when
   the wheel is pulled out: Start goes on.) The game takes it for the Xbox 360
-  wheel it knows. Plugged in, it has to stand still for two seconds first: many
-  wheels turn by themselves then.
+  wheel it knows. Plugged in, it has to stand still for two seconds first, with the
+  game's window in front: many wheels turn by themselves then. So hands off.
   A wheel nobody touches changes nothing in the game: play with a gamepad as
   before, and the wheel gets no force. In each race the wheel has the car, and
   the force, from its first movement in that race; from then on it steers
   alone, and the keyboard and a gamepad only keep their buttons. The first time
-  it takes a race, a line at the top of the picture says so. A pedal you have
-  held down since before the start counts as well, when it is nearly all the
-  way down.
+  it takes a race, a line at the top of the picture says so. A pedal held down
+  since before the start counts as well, when it is nearly all the way down and
+  you pressed it less than half a minute before; if the car stays put, lift and
+  press again.
   To go back to a gamepad, just start the next race with it and leave the wheel
   alone, with nothing resting on a pedal; or switch the wheel off (below), which
   also gives the gamepad its own buttons back (with a wheel in use its D-pad

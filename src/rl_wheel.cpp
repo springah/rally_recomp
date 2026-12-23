@@ -235,7 +235,8 @@ void HoldForces(rex::input::InputSystem* input, bool hold) {
 // stand-in wheel of REX_FAKE_JOYSTICKS is unplugged, and another one plugged in.
 // That one keeps its accelerator down after its first three seconds and weaves. With
 // RL_WHEEL_PLUG_TURN=1 it first turns by itself from end to end for six seconds, as
-// many wheels do, and is played only from the twelfth on. With
+// many wheels do, and is played only from the twelfth on; like a real one it says
+// nothing while the window is not in front. With
 // RL_WHEEL_PROBE it is the wheel that is not there which goes and comes.
 double g_plugged_at = 0.0;
 
@@ -250,6 +251,7 @@ void SDLCALL MovePlugged(void*) {
     SDL_free(ids);
     if (joystick == nullptr) return;
     static const bool turns = std::getenv("RL_WHEEL_PLUG_TURN") != nullptr;
+    if (turns && !InFront()) return;
     const double t = Seconds() - g_plugged_at, played = t - (turns ? 12.0 : 3.0);
     double turn = played < 0.0 ? 0.0 : 9000.0 * std::sin(played * 1.2);
     if (turns && t < 6.0) turn = 32000.0 * std::sin(t / 6.0 * 2.0 * 3.14159265);
@@ -353,16 +355,19 @@ void Say() {
 // to find their ends, and that is nobody's hand.
 // - What has stood still for half a minute rests there. So a foot that was on a pedal
 //   when the wheel was found, or pedals assigned later, spoil it for that long only.
+//   Not while the wheel drives (`driven`): a foot flat to the floor is no rest.
+// - Nothing stands still while the window is not in front: SDL does not say then.
 // - An axis the device has not reported yet reads 0, and jumps to where it is when it
 //   first trembles (combined pedals: half). That is no movement: no hand and no foot
 //   makes such a step in one read without going on from there.
-bool Settled(const WheelState& state, bool found_now) {
+bool Settled(const WheelState& state, bool found_now, bool driven) {
     constexpr double kStillAfterFound = 2.0, kStillIsRest = 30.0;
     static bool settled = false;
     static Axes last, still;
     static double since[3] = {};
     const Axes now = AxesOf(state);
     const double time = Seconds();
+    const bool front = InFront();
     if (found_now) {
         settled = false;
         last = still = now;
@@ -375,6 +380,8 @@ bool Settled(const WheelState& state, bool found_now) {
         }
         if (std::abs(now.at[i] - still.at[i]) > 0.05f) {
             still.at[i] = now.at[i];
+            since[i] = time;
+        } else if (driven || !front) {
             since[i] = time;
         } else if (time - since[i] >= kStillIsRest) {
             g_rest.at[i] = now.at[i];
@@ -396,7 +403,7 @@ bool PedalDown(const Axes& now) {
 
 // Turned, a pedal or a button pressed since it was plugged in. Not by a knock on the
 // desk: a tenth of its turn, most of a pedal.
-bool Awake(rex::input::InputSystem* input, const WheelState* state) {
+bool Awake(rex::input::InputSystem* input, const WheelState* state, bool driving) {
     static bool found = false;
     static std::string rest_held;   // a lever in a gear or a switch may hold a button for ever
     static bool rested = false;
@@ -407,7 +414,7 @@ bool Awake(rex::input::InputSystem* input, const WheelState* state) {
         g_new_race.store(true);   // should it come back in this race, it has to be moved again
         return false;
     }
-    const bool settled = Settled(*state, !std::exchange(found, true));
+    const bool settled = Settled(*state, !std::exchange(found, true), driving && g_has_the_car.load());
     if (g_awake.load()) return true;
     if (!settled) return false;
     rex::input::WheelSetupInfo info;
@@ -512,7 +519,7 @@ void AfterGetState(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state
     WheelState state;
     // At every read: the SDK's wheel does its own upkeep in this call.
     const bool there = input != nullptr && input->GetWheelState(user, &state) == 0;
-    const bool wheel = Awake(input, there ? &state : nullptr);
+    const bool wheel = Awake(input, there ? &state : nullptr, driving);
     FollowChecked(input, there);   // the test pushes can be played before it was ever used
 
     // X_INPUT_STATE, big-endian: buttons u16 @4, triggers u8 @6 @7, left stick X s16 @8.
