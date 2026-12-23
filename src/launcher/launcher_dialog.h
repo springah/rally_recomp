@@ -2,7 +2,7 @@
  * @file        launcher_dialog.h
  * @brief       The set-up window: first-run install of the player's own game files, drawn inside rally.exe's window.
  *
- * daytona_recomp's set-up window (itself the sibling ports' launcher, asura_recomp, futari_recomp; BSD 3-Clause), with
+ * daytona_recomp's set-up window (itself the sibling ports' launcher; BSD 3-Clause), with
  * this port's text. An ImGuiDialog (the SDK's overlay stack) shown from ReXApp::OnFinalizePaths before the game's
  * executable is loaded. Three pages: Setup (what will be read, add files / folders / a typed path / a dropped file),
  * Working (worker thread, progress bar, current item, Cancel) and Done (summary, Play, Quit). Daytona's fourth page,
