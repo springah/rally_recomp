@@ -84,6 +84,13 @@ STEPS = 17
 REAL = {"dxcompiler.dll": b"", "dxil.dll": b""}
 
 
+def remove_tree(folder):
+    for base, _, names in os.walk(folder):
+        for n in names:
+            os.chmod(os.path.join(base, n), 0o666)  # group L write-protects some
+    shutil.rmtree(folder)
+
+
 def content(name, version):
     if name in REAL:
         return REAL[name] if version == "old" else REAL[name] + ("of version %s" % version).encode()
@@ -229,7 +236,7 @@ class Check:
         self.case = case
         self.wait_ended()
         if os.path.isdir(self.inst):
-            shutil.rmtree(self.inst)
+            remove_tree(self.inst)
         self.put("old", self.args.cur)
         if ini is not None:
             self.write("rally.ini", ini.encode())
@@ -303,7 +310,11 @@ class Check:
         command += (["--update"] if update else []) + list(extra)
         info = subprocess.STARTUPINFO(dwFlags=1, wShowWindow=7) if minimized else None  # SW_SHOWMINNOACTIVE
         with open(os.path.join(self.out, "stderr.txt"), "ab") as err:
-            return subprocess.Popen(command, cwd=self.inst, env=env, stdin=subprocess.DEVNULL, stdout=err, stderr=err, startupinfo=info)
+            try:
+                return subprocess.Popen(command, cwd=self.inst, env=env, stdin=subprocess.DEVNULL, stdout=err, stderr=err, startupinfo=info)
+            except FileNotFoundError:  # an update lost it: a failure, and the other cases still run
+                self.want("there is a program to start", False)
+                return subprocess.Popen([sys.executable, "-c", "raise SystemExit(99)"], stdin=subprocess.DEVNULL, stdout=err, stderr=err)
 
     def exe_in_use(self):
         """A program that runs cannot be opened for writing: a sharing violation. (A write-protected one is "access denied".)"""
@@ -958,7 +969,7 @@ class Check:
         self.want_log("the install finishes", r"update install: Updated to")
         self.want_whole("new")
         self.want_start("new", r"the update to v9\.9\.9 is whole")
-        shutil.rmtree(self.inst)
+        remove_tree(self.inst)
         self.inst = plain
         self.cut_short("L9 a torn list with old files beside it", "die:9")
         lines = self.read("_update_swap.txt").split(b"\n")
@@ -1050,7 +1061,7 @@ def main():
     if os.path.isdir(args.out) and os.listdir(args.out) and not os.path.isfile(os.path.join(args.out, MARK)):
         sys.exit("%s is not a folder of this script's; it is not touched" % args.out)
     if os.path.isdir(args.out):
-        shutil.rmtree(args.out)
+        remove_tree(args.out)
     os.makedirs(args.out)
     open(os.path.join(args.out, MARK), "w").close()
     sys.exit(Check(args).run())
