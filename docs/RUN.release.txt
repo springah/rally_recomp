@@ -190,14 +190,17 @@ NEW VERSIONS
   start: it checks every program file and brings back the old version when
   the new one is not whole. If it cannot, it says so and what to do, and does
   not start the game. A window closed while the files are being put in place
-  waits until that is done, 15 seconds at the most; Windows shutting down does
-  not wait. If rally.exe is gone afterwards (a power cut at the wrong moment, a
-  virus scanner), rename rally.exe.old to rally.exe and start it. If rally.exe
-  is there but does not start, unzip the download over the folder and let it
+  waits until that is done, 15 seconds at the most, and stays open with the
+  reason when the update fails meanwhile; Windows shutting down does not wait.
+  If rally.exe is gone afterwards (a power cut at the wrong moment, a virus
+  scanner), rename rally.exe.old to rally.exe and start it. If rally.exe is
+  there but does not start, unzip the download over the folder and let it
   replace every file. The zip holds no rally.ini, saved game or game file, so
   those stay.
   A second start while an update is being downloaded or installed waits 15
   seconds for it, then says so and ends.
+  Once a new version has started, the old one is gone: if it does not work, get
+  the version before it from the Releases page and unzip that in the same way.
   Do not keep a file of your own named rally.exe.old there: it is removed.
   By hand: unzip the new version over the old folder; keep your assets\
   folder, rally.ini and cache\.

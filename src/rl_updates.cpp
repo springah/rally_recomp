@@ -74,10 +74,12 @@ void FinishUpdate(bool command) {
   std::string tell = found.player;
   int code = 1;
   if (found.next == update::Recovery::Next::kRestart) {
-    if (!command && update::Relaunch(Config(), folder)) {
+    tell = "The game was updated while it started. Start it again.";
+    // When that fails, the updater's own words: the old version may be back, or
+    // rally.exe be gone.
+    if (!command && update::Relaunch(Config(), folder, {}, &tell)) {
       code = 0;
-    } else {
-      tell = "The game was updated while it started. Start it again.";
+      tell.clear();
     }
   }
   std::fprintf(stderr, "update: %s\n", found.log.c_str());

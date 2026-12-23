@@ -22,7 +22,7 @@
 
     It refuses unless -Version matches project() in CMakeLists.txt, the build tree's
     CMakeCache.txt and the version stamped into the exe; the build tree is a Release build
-    of this checkout against the pinned SDK submodule; the exe is not running;
+    of this checkout against the pinned SDK and ports_menu submodules; the exe is not running;
     THIRD-PARTY-NOTICES.txt is what scripts\gen_third_party_notices.sh writes now; the two
     DXC DLLs are Microsoft-signed, from one DXC release, and their licence files are there;
     the staged tree is exactly the allow-list; nothing in it is named like a game file, an
@@ -361,9 +361,18 @@ try {
     if (-not $menuDir -or (Slash $menuDir) -ne ((Slash $Root) + '/thirdparty/ports_menu')) {
         Fail "$Build builds against '$menuDir', not the pinned thirdparty/ports_menu submodule (reconfigure without -DRALLY_PORTS_MENU_DIR)"
     }
+    # The exe does not say which commit of the library it holds, so the submodule at least has to be the recorded one, unchanged.
+    if (Get-Command git -ErrorAction SilentlyContinue) {
+        $menuAt = [string](& git -C $Root submodule status -- thirdparty/ports_menu)
+        if ($LASTEXITCODE -ne 0 -or -not $menuAt.StartsWith(' ')) {
+            Fail "thirdparty/ports_menu is not at the recorded commit ('$menuAt'): git submodule update --init, then rebuild"
+        }
+        $menuDirt = @(& git -C (Join-Path $Root 'thirdparty\ports_menu') status --porcelain)
+        if ($LASTEXITCODE -ne 0 -or $menuDirt.Count -gt 0) { Fail "thirdparty/ports_menu has local changes: $($menuDirt -join ', ')" }
+    }
     $static = Get-CacheValue $cache 'RALLY_STATIC_RUNTIME'
     if ($static -notin 'ON', 'TRUE', '1') { Fail "$Build has RALLY_STATIC_RUNTIME=${static}: the bundle is one exe with the SDK runtime linked in (configure with it ON, the default)" }
-    Info "build tree: Release, RALLY_STATIC_RUNTIME on, configured at $cacheVer for this checkout, SDK = the submodule"
+    Info "build tree: Release, RALLY_STATIC_RUNTIME on, configured at $cacheVer for this checkout, SDK and ports_menu = the submodules"
 
     # --- the exe: the version it was built with --------------------------------
     $exeBytes = [System.IO.File]::ReadAllBytes($exe)

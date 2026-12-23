@@ -119,7 +119,8 @@ LauncherDialog::UpdateState LauncherDialog::TakeUpdateResult() {
     update_progress_.reset();
     focus_pending_ = true;
     files_changed_ = recomp::update::Waiting(env_.exe_dir);
-    REXLOG_WARN("Launcher: update install: {}", update_result_.message);
+    REXLOG_WARN("Launcher: update install: {}{}", update_result_.message,
+                files_changed_ ? " (the files are not this program's: no Play from here)" : "");
   }
   return !update_installed_ ? UpdateState::kNone : update_result_.ok ? UpdateState::kDone : UpdateState::kFailed;
 }
