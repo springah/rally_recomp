@@ -177,12 +177,13 @@ python scripts/build_shader_cache.py out/build/win-amd64-release/rl_shaders <Xen
 ```
 
 A file built by the game and one built by the script hold the same entries
-(checked: flags, switches, vertex inputs and DXIL sizes of all 1,056).
+(checked again for version 2 of the file, 2026-12-23: flags, switches, vertex
+inputs and DXIL sizes of all 1,056).
 
 `rally_shaders.bin` is made from the game's data: do not commit or share it.
 
 `RL_PLUME_BACKEND=vulkan` runs the native renderer on Vulkan instead of D3D12
-on Windows (a test switch; it draws the same pictures). When D3D12 offers no
+on Windows (a test switch; the pictures look the same). When D3D12 offers no
 device the renderer tries Vulkan by itself; when neither works a message box
 says so and the game ends.
 

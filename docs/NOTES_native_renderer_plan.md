@@ -444,12 +444,19 @@ scenes could not show, because both need a moving car:
   translator started r0 at 0 and the renderer gave vertex n record n, so one
   shape was made of four puffs. Now the translator follows the number through a
   shader (`analyseVertexNumber`): the shaders that compute with it get it as an
-  input (`VERTEXNUMBER`, location 17), and each fetch's divisor goes into the
-  shader file (version 2; an older file is built again once). The renderer lays
-  the vertices out to match (`GatherVertices`) with the game's number, not the
-  host's, which differs once a quad has become six vertices. A fetch by any
-  other computed index is refused and said in the log; no shader has one. The
-  HLSL of the other 1,054 shaders is the same to the byte.
+  input (`VERTEXNUMBER`), and each fetch's divisor goes into the shader file
+  (version 2; an older file is built again once). The renderer lays the vertices
+  out to match (`GatherVertices`) with the game's number, not the host's, which
+  differs once a quad has become six vertices. The HLSL of the other 1,054
+  shaders is the same to the byte.
+
+  The input's place in Vulkan is the lowest location the shader's own inputs
+  leave free: Vulkan promises 16, so no device needs asking. What the rule does
+  not cover is refused, not guessed: a shader with no location free, a fetch by
+  any index but the number divided by a power of two, and a rectangle list drawn
+  from the number (its fourth corner has none). Such draws are left out and the
+  log says so once; the rest of the picture is drawn. No shader of this game is
+  refused. Subroutine calls in a shader are not followed.
 - *No motion blur on D3D12.* plume's D3D12 pipeline never took the stencil
   reference from its description, so every stencil test there compared with 0:
   the mask that says "blur the world, not the car" (`BuildDepthView`) stayed
@@ -457,11 +464,13 @@ scenes could not show, because both need a moving car:
   (`D3D12GraphicsPipeline`). So the smear that the stencil work cured had been
   cured on D3D12 by having no blur at all.
 
-plume's D3D12 path was read beside its Vulkan path for more of the same. Every
-other field of the pipeline description arrives. Two smaller differences do not
-matter here and are left: `IndependentBlendEnable` is not set (with several
-colour targets, D3D12 would blend them all as the first), and the strip restart
-value is always 0xFFFF (32-bit strips would need 0xFFFFFFFF).
+plume's D3D12 path was read beside its Vulkan path for more of the same. Three
+more things of the pipeline description do not arrive, and are left: the shader
+switches (`specConstants`; this port compiles them into its DXIL), blending set
+for each colour target (`IndependentBlendEnable`; every pipeline here has one
+target), and the strip restart value, always 0xFFFF. A strip with 32-bit indices
+would need 0xFFFFFFFF; none was in the one race frame looked at, which is not
+proof that the game has none.
 
 ## What can be reused from daytona_recomp
 
@@ -593,8 +602,8 @@ Each step is checked against the emulated renderer before the next starts.
      looked at (the shader file records them); a frame is still finished when
      the window is minimised; a window resize waits for the frames in flight.
    - **Vulkan** (`RL_PLUME_BACKEND=vulkan`, on Windows) draws the same
-     pictures (of a moving car only since 2026-12-23: D3D12 had no motion blur
-     before that). The game's shaders are compiled for it with Y turned over, so
+     kind of picture (compared by eye; of a moving car only since 2026-12-23,
+     because D3D12 had no motion blur before that). The game's shaders are compiled for it with Y turned over, so
      only the renderer's own copy shader needs a viewport of negative height.
      Each frame set has its own pair of semaphores, so frames overlap there
      too. Converting vertices costs more than twice as much there (about 14
