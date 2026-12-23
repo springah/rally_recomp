@@ -2,7 +2,7 @@
  * @file        game_source.h
  * @brief       The player's game files, from their own copy: what the set-up window does behind its screens.
  *
- * daytona_recomp's game_source (itself the sibling ports' one, asura_recomp, futari_recomp; BSD 3-Clause) with this
+ * daytona_recomp's game_source (itself the sibling ports' one; BSD 3-Clause) with this
  * game's names, so the two ports set up alike. Every source (a file or a folder, any mix) is recognised BY CONTENT,
  * never by name:
  *   - the game as a package: the SEGA Rally Online Arcade title package (LIVE/STFS, title 58410AC2), unpacked with
