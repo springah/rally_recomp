@@ -1501,7 +1501,13 @@ bool EnsureSwapchain() {
     const bool tear_free = TearFreePresent();
     const bool d3d12 = std::string_view(g_backend) == "D3D12";
     plume::RenderSwapChainDesc sc(g_window, kColorFormat, (tear_free && !d3d12) ? 3 : 2, d3d12, 2);
-    sc.preferMailbox = tear_free && !d3d12;
+    // RL_TEST_NO_IMMEDIATE (Vulkan)=1: as if there were no immediate mode; =2: nor a
+    // mailbox one; =3: an immediate one, but no mailbox.
+    static const int test = [] {
+        const char* v = std::getenv("RL_TEST_NO_IMMEDIATE");
+        return v == nullptr ? 0 : std::atoi(v);
+    }();
+    sc.preferMailbox = tear_free && !d3d12 && test != 3;
     auto chain = g_queue->createSwapChain(sc);
     if (chain != nullptr) chain->setVsyncEnabled(tear_free);
     // A Vulkan swap chain is born empty; its images appear on the first resize.
@@ -1517,15 +1523,10 @@ bool EnsureSwapchain() {
     // swap chain, which waits, and so would "off" be slower than "on". The nearest it
     // can have is mailbox: it does not tear, but does not wait either. Asked for by
     // the rule plume has for V-Sync on, on a new swap chain because of the third
-    // image. (daytona_recomp does the same.) RL_TEST_NO_IMMEDIATE=1: as if there were
-    // no immediate mode; =2: nor a mailbox one.
-    static const int test = [] {
-        const char* v = std::getenv("RL_TEST_NO_IMMEDIATE");
-        return v == nullptr ? 0 : std::atoi(v);
-    }();
+    // image. (daytona_recomp does the same.)
     VsyncOffGives gives = VsyncOffGives::kTearing;
     if (chain != nullptr && !chain->isEmpty() && !tear_free && !d3d12 &&
-        (test > 0 || std::string_view(chain->getPresentModeName()) != "immediate")) {
+        (test == 1 || test == 2 || std::string_view(chain->getPresentModeName()) != "immediate")) {
         chain.reset();   // a window takes only one surface at a time
         sc.textureCount = 3;
         sc.preferMailbox = test < 2;
@@ -1560,6 +1561,10 @@ bool EnsureSwapchain() {
         how = "V-Sync off was asked for, but this display offers no present that tears; the one that does not wait instead";
     } else if (gives == VsyncOffGives::kWaiting) {
         how = "V-Sync off was asked for, but this display only offers a present that waits";
+    } else if (tear_free && !d3d12 && std::string_view(g_swapchain->getPresentModeName()) == "immediate") {
+        how = "it may tear: V-Sync is on, but this display offers no present without tearing that does not wait";
+    } else if (tear_free && !d3d12 && std::string_view(g_swapchain->getPresentModeName()) == "fifo") {
+        how = "no tearing; waits for the display when the game is ahead of it";
     }
     REXLOG_WARN("rl_plume: swap chain ready: {}x{}, {} images, {}{}", g_swapchain->getWidth(),
                 g_swapchain->getHeight(), g_swapchain->getTextureCount(), how,
