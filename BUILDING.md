@@ -42,7 +42,8 @@ The package this tree was prepared against: title `58410AC2`, media ID
 ### The short road (Windows): `build.ps1`
 
 ```powershell
-git clone -c core.symlinks=true --recurse-submodules <repo-url> rally_recomp
+# (--branch ports-menu: this page describes that branch, which is not merged into the default one yet)
+git clone -c core.symlinks=true --recurse-submodules --branch ports-menu <repo-url> rally_recomp
 cd rally_recomp
 .\build.ps1 -GameSource "D:\path\to\your\content\package" -Run
 ```
