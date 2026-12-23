@@ -114,6 +114,14 @@ LauncherDialog::UpdateState LauncherDialog::TakeUpdateResult() {
     if (update_install_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
       return UpdateState::kGoesOn;
     }
+    // RL_UPDATE_LATE=<seconds> (test runs, and only with a stand-in for GitHub): the result is taken that much later, as by
+    // a window that stood still meanwhile.
+    if (const char* v = std::getenv("RL_UPDATE_LATE"); v != nullptr && recomp::update::HasStandIn()) {
+      static const auto ready = std::chrono::steady_clock::now();
+      if (std::chrono::steady_clock::now() - ready < std::chrono::seconds(std::atoi(v))) {
+        return UpdateState::kGoesOn;
+      }
+    }
     update_result_ = update_install_.get();
     update_installed_ = true;
     update_progress_.reset();
