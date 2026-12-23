@@ -105,6 +105,8 @@ constexpr uint32_t kActiveDevice = 0x829CA954, kActiveSize = 136;
 std::atomic<int> g_reads_since_step{1000};
 constexpr int kDrivingReads = 4;   // the race reads the pads once a step; a little room for a late one
 
+constexpr float kPedalDown = 0.8f;   // of its way: down, whatever it was before
+
 // The wheel has the car (MovedInThisRace); until then the pad does.
 std::atomic<bool> g_has_the_car{false};
 
@@ -231,7 +233,9 @@ void HoldForces(rex::input::InputSystem* input, bool hold) {
 
 // RL_WHEEL_PLUG="90:out 95:in": at those seconds (the clock of REX_PAD_SCRIPT) the
 // stand-in wheel of REX_FAKE_JOYSTICKS is unplugged, and another one plugged in.
-// That one keeps its accelerator down after its first second and weaves. With
+// That one keeps its accelerator down after its first three seconds and weaves. With
+// RL_WHEEL_PLUG_TURN=1 it first turns by itself from end to end for six seconds, as
+// many wheels do, and is played only from the twelfth on. With
 // RL_WHEEL_PROBE it is the wheel that is not there which goes and comes.
 double g_plugged_at = 0.0;
 
@@ -245,9 +249,12 @@ void SDLCALL MovePlugged(void*) {
     }
     SDL_free(ids);
     if (joystick == nullptr) return;
-    const double t = Seconds() - g_plugged_at;
-    SDL_SetJoystickVirtualAxis(joystick, 0, t < 1.0 ? Sint16(0) : Sint16(9000.0 * std::sin(t * 1.2)));
-    SDL_SetJoystickVirtualAxis(joystick, 1, t < 1.0 ? Sint16(32767) : Sint16(-32768));
+    static const bool turns = std::getenv("RL_WHEEL_PLUG_TURN") != nullptr;
+    const double t = Seconds() - g_plugged_at, played = t - (turns ? 12.0 : 3.0);
+    double turn = played < 0.0 ? 0.0 : 9000.0 * std::sin(played * 1.2);
+    if (turns && t < 6.0) turn = 32000.0 * std::sin(t / 6.0 * 2.0 * 3.14159265);
+    SDL_SetJoystickVirtualAxis(joystick, 0, Sint16(turn));
+    SDL_SetJoystickVirtualAxis(joystick, 1, played < 0.0 ? Sint16(32767) : Sint16(-32768));
     SDL_SetJoystickVirtualAxis(joystick, 2, 32767);
 }
 
@@ -326,7 +333,12 @@ std::atomic<bool> g_awake{false};      // used since it was plugged in: the game
 std::atomic<bool> g_new_race{true};    // a car was set up for player 1 since the wheel was last moved in a race
 std::string g_wheel_name;              // the frame thread's
 
-WheelState g_rest;                     // where it stood when it was found (Awake)
+// Where the wheel and its pedals rest, and where they stood when this race began.
+struct Axes {
+    float at[3] = {};   // steering, accelerator, brake
+};
+Axes AxesOf(const WheelState& state) { return {{state.steering, state.accelerator, state.brake}}; }
+Axes g_rest, g_start;
 bool g_said = false;                   // the line on the screen: once for each wheel that comes into use
 
 void Say() {
@@ -336,33 +348,75 @@ void Say() {
                        "F4, Controls, Steering wheel, Use a steering wheel");
 }
 
+// Learns where the wheel and its pedals rest, at every read. False until the wheel has
+// stood still for two seconds after it was found: plugged in, many turn by themselves
+// to find their ends, and that is nobody's hand.
+// - What has stood still for half a minute rests there. So a foot that was on a pedal
+//   when the wheel was found, or pedals assigned later, spoil it for that long only.
+// - An axis the device has not reported yet reads 0, and jumps to where it is when it
+//   first trembles (combined pedals: half). That is no movement: no hand and no foot
+//   makes such a step in one read without going on from there.
+bool Settled(const WheelState& state, bool found_now) {
+    constexpr double kStillAfterFound = 2.0, kStillIsRest = 30.0;
+    static bool settled = false;
+    static Axes last, still;
+    static double since[3] = {};
+    const Axes now = AxesOf(state);
+    const double time = Seconds();
+    if (found_now) {
+        settled = false;
+        last = still = now;
+        since[0] = since[1] = since[2] = time;
+    }
+    for (int i = 0; i < 3; ++i) {
+        if (last.at[i] == 0.0f && std::abs(now.at[i]) >= 0.1f && (i == 0 || now.at[i] < kPedalDown)) {
+            g_start.at[i] = now.at[i];
+            if (i == 0) g_rest.at[i] = now.at[i];   // (a pedal's: PedalDown does not mind)
+        }
+        if (std::abs(now.at[i] - still.at[i]) > 0.05f) {
+            still.at[i] = now.at[i];
+            since[i] = time;
+        } else if (time - since[i] >= kStillIsRest) {
+            g_rest.at[i] = now.at[i];
+        }
+    }
+    last = now;
+    if (!settled && (state.simulated || time - since[0] >= kStillAfterFound)) {
+        settled = true;
+        g_rest = now;
+    }
+    return settled;
+}
+
+// A pedal that is really down, and not where it rests.
+bool PedalDown(const Axes& now) {
+    const auto down = [&now](int i) { return now.at[i] >= kPedalDown && now.at[i] - g_rest.at[i] >= 0.33f; };
+    return down(1) || down(2);
+}
+
 // Turned, a pedal or a button pressed since it was plugged in. Not by a knock on the
-// desk: a tenth of its turn, a third of a pedal. Where it rests is taken a second
-// after it came: a device says nothing before it is asked, or moved.
+// desk: a tenth of its turn, most of a pedal.
 bool Awake(rex::input::InputSystem* input, const WheelState* state) {
-    static double seen_at = -1.0;
+    static bool found = false;
     static std::string rest_held;   // a lever in a gear or a switch may hold a button for ever
     static bool rested = false;
     if (state == nullptr) {
-        seen_at = -1.0;
+        found = false;
         rested = false;
         g_awake.store(false);
         g_new_race.store(true);   // should it come back in this race, it has to be moved again
         return false;
     }
+    const bool settled = Settled(*state, !std::exchange(found, true));
     if (g_awake.load()) return true;
-    if (seen_at < 0.0) seen_at = Seconds();
-    const bool settled = Seconds() - seen_at >= 1.0;
-    if (!settled && !state->simulated) return false;
+    if (!settled) return false;
     rex::input::WheelSetupInfo info;
     input->GetWheelSetupInfo(rex::input::kWheelUserIndex, &info);
     if (!rested) {
-        g_rest = *state;
         rest_held = info.raw_held;
         rested = true;
     }
-    if (!state->simulated && std::abs(state->steering - g_rest.steering) < 0.2f &&
-        std::abs(state->accelerator - g_rest.accelerator) < 0.33f && std::abs(state->brake - g_rest.brake) < 0.33f &&
+    if (!state->simulated && std::abs(state->steering - g_rest.at[0]) < 0.2f && !PedalDown(AxesOf(*state)) &&
         info.raw_held == rest_held) {
         return false;
     }
@@ -374,19 +428,17 @@ bool Awake(rex::input::InputSystem* input, const WheelState* state) {
 }
 
 // In this race: from the first movement the wheel has the car. A pedal also counts
-// when it is down against where it rested when the wheel was found: a foot that has
-// been on it since before the start. (The lever does not: it may only be in the way.)
+// when it is down and does not rest there: a foot that has been on it since before
+// the start. (The lever does not: it may only be in the way.)
 bool MovedInThisRace(const WheelState& state) {
     static bool moved = false;
-    static WheelState start;
+    const Axes now = AxesOf(state);
     if (g_new_race.exchange(false)) {
         moved = false;
-        start = state;
+        g_start = now;
     }
-    const auto changed = [](float a, float b, float by) { return std::abs(a - b) >= by; };
-    if (!moved && (changed(state.steering, start.steering, 0.1f) || changed(state.accelerator, start.accelerator, 0.1f) ||
-                   changed(state.brake, start.brake, 0.1f) || changed(state.accelerator, g_rest.accelerator, 0.33f) ||
-                   changed(state.brake, g_rest.brake, 0.33f) || state.shift_up || state.shift_down)) {
+    const auto changed = [&now](int i) { return std::abs(now.at[i] - g_start.at[i]) >= 0.1f; };
+    if (!moved && (changed(0) || changed(1) || changed(2) || PedalDown(now) || state.shift_up || state.shift_down)) {
         moved = true;
         REXLOG_WARN("wheel: moved in this race: it has the car, and the force, from now on");
         Say();

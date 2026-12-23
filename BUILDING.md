@@ -427,7 +427,9 @@ first three the real focus of the window does not count):
   SDK's) plug in a stand-in wheel (name, ids, type, axes, buttons, where the axes
   rest) and move it: at 75 s axis 1 of device 0 to -32768 within half a second.
 - `RL_WHEEL_PLUG="90:out 95:in"` unplugs it at those seconds and plugs another one
-  in, which drives by itself.
+  in, which drives by itself after three seconds. With `RL_WHEEL_PLUG_TURN=1` it
+  first turns from end to end for six seconds, as many wheels do when they are
+  plugged in, and drives after twelve.
 - `RL_WHEEL_PROBE=1` tells the game that player 1 has a force feedback wheel with
   nothing behind it (the SDK's dry run: every force the game sends is in the log);
   the pad or the keyboard steers it. `=2` drives by itself in a race. With it
@@ -435,6 +437,6 @@ first three the real focus of the window does not count):
 - `RL_WHEEL_FOCUS="84:out 90:in"` acts as if the window had lost the focus and got it
   back: no force, and the game is given a wheel at rest.
 - `RL_INPUT_LOG=1` also logs what the game is given of the wheel, and the car's
-  gear. A stand-in counts as used once it was turned by a tenth, a pedal by a third,
-  or a button pressed, a second or more after it came. `Drive` of
+  gear. A stand-in counts as used once it was turned by a tenth, a pedal pressed to
+  four fifths, or a button pressed, after it stood still for two seconds. `Drive` of
   `RL_AUTOPILOT_SCRIPT` is the pad beside it: it drives until the wheel moves.

@@ -45,12 +45,19 @@ plug within reach. Better a small wheel first than a direct drive one.
     about 85 degrees (with the right Wheel rotation)?
 11. Assign steering, both pedals and some buttons. Do the readings follow the wheel,
     and does it all hold after a restart?
+    Please tell us about the pedals: one axis for both (combined) or one each? What do
+    the readings on the settings page say with no foot on them, before the first press
+    and after it? Hold the accelerator down from the loading screen on, wheel straight:
+    does the car go?
 12. Which buttons and paddles do nothing or the wrong thing? The D-pad in the menus?
 13. An H-pattern shifter, or pedals and shifters on a cable of their own.
 14. Play with a gamepad while the wheel is plugged in and nobody touches it: it must change
-    nothing in the game. Then turn it: the line at the top of the picture, and the wheel has the car.
+    nothing in the game, and the wheel must stay without force. Then turn it in a race: a line
+    at the top of the picture, and the wheel has the car. In the next race use the gamepad
+    again and leave the wheel alone: does the gamepad keep the car?
 15. Unplug and plug in again, in a menu and in a race. Do steering and forces come
-    back? The same for switching the wheel and its forces off and on.
+    back? Does the wheel turn by itself when it is plugged in, for how long, and does it
+    get the car or a force by that? The same for switching the wheel and its forces off and on.
 
 **Please send:** the newest file from `logs`, the wheel's name, its rotation, the
 strength set in its own software, and Windows or Linux.
