@@ -43,7 +43,9 @@
 #include <rex/ui/window.h>
 #include <rex/ui/window_listener.h>
 
+#include <SDL3/SDL_stdinc.h>
 #include <SDL3/SDL_timer.h>
+#include <SDL3/SDL_video.h>
 #include <imgui.h>
 
 #include <algorithm>
@@ -570,6 +572,7 @@ class RallyApp : public rex::ReXApp {
         });
       }
       RememberFullscreen();
+      TellScreen();
       rl_hud::RunTest();
       rl_start_hint::ShowOnce(overlay_imgui_.get(), &PickOverlayFont, rl_settings::WarningCount());
       if (auto unlocked = rl_achievements::TakeUnlocked(); !unlocked.empty()) {
@@ -792,6 +795,22 @@ class RallyApp : public rex::ReXApp {
     REXLOG_WARN("rally.ini: fullscreen = {}{}", fullscreen_saved_, saved ? "" : " could not be saved");
   }
 
+  // Every two seconds the renderer hears which screen the window is on, asked on the
+  // thread the window belongs to: another one can offer other ways to show a picture
+  // (rl_plume::WindowIsOn). From the pre-draw hook.
+  void TellScreen() {
+    const auto now = std::chrono::steady_clock::now();
+    if (now - screen_asked_ < std::chrono::seconds(2)) return;
+    screen_asked_ = now;
+    app_context().CallInUIThread([] {
+      int count = 0;
+      if (SDL_Window** windows = SDL_GetWindows(&count)) {
+        if (count > 0) rl_plume::WindowIsOn(SDL_GetDisplayForWindow(windows[0]));
+        SDL_free(windows);
+      }
+    });
+  }
+
   void RequestQuit(const char* source) {
     REXLOG_WARN("Quit requested ({})", source);
     app_context().CallInUIThread([this] {
@@ -922,6 +941,7 @@ class RallyApp : public rex::ReXApp {
 
   std::filesystem::path config_path_copy_;   // rally.ini: beside the exe, or in --data_root
   std::string fullscreen_saved_;   // the fullscreen setting as rally.ini last had it from this run
+  std::chrono::steady_clock::time_point screen_asked_{};   // TellScreen
   std::chrono::steady_clock::time_point end_asked_{};   // MayEnd: when it first had to say no
   bool end_retry_ = false;                              // MayEnd: it asks again by itself
   // Destroyed in reverse order: the menu, then the drawer, then its back end.

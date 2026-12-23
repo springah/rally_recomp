@@ -229,6 +229,9 @@ bool g_swapchain_warned = false;
 std::atomic<bool> g_vsync_request{true};
 bool g_swapchain_tear_free = true;   // how g_swapchain presents: the setting as it was taken up
 std::atomic<VsyncOffGives> g_vsync_off_gives{VsyncOffGives::kTearing};   // EnsureSwapchain
+// The window is on another screen than when the swap chain was made (WindowIsOn).
+std::atomic<bool> g_screen_changed{false};
+std::atomic<bool> g_test_screen_moved{false};   // RL_TEST_OTHER_SCREEN
 bool TearFreePresent() {
     static const int forced = [] {
         const char* v = std::getenv("RL_PLUME_VSYNC");
@@ -1457,6 +1460,14 @@ void WaitForFramesInFlight() {
     }
 }
 
+// The swap chain is to be made again, on a new surface, between two pictures.
+void LetSwapchainGo(const char* reason) {
+    REXLOG_WARN("rl_plume: {}: a new swap chain", reason);
+    WaitForFramesInFlight();
+    g_backbuffer_fbs.clear();
+    g_swapchain.reset();
+}
+
 // V-Sync changed in the settings: taken up here, between two pictures (nothing
 // is acquired). On D3D12 it is a flag of each present, so nothing is made again.
 // On Vulkan the present mode and the number of images belong to the swap chain:
@@ -1471,22 +1482,37 @@ void FollowVsyncSetting() {
         REXLOG_WARN("rl_plume: V-Sync changed: {}", tear_free ? "no tearing" : "tearing allowed");
         return;
     }
-    REXLOG_WARN("rl_plume: V-Sync changed: a new swap chain");
-    WaitForFramesInFlight();
-    g_backbuffer_fbs.clear();
-    g_swapchain.reset();
+    LetSwapchainGo("V-Sync changed");
+}
+
+// The window is on another screen (WindowIsOn). Plume asks a surface for its
+// present modes once, when it is made, so the choice made for the first screen
+// (EnsureSwapchain) would stay, and with it what the settings say about it. On
+// D3D12 every screen has the same. (daytona_recomp's FollowScreen.)
+void FollowScreen() {
+    if (!g_screen_changed.load(std::memory_order_relaxed)) return;
+    g_screen_changed.store(false, std::memory_order_relaxed);
+    if (g_swapchain != nullptr && std::string_view(g_backend) != "D3D12") {
+        LetSwapchainGo("the window is on another screen");
+    }
 }
 
 bool EnsureSwapchain() {
     FollowVsyncSetting();
+    FollowScreen();
     if (g_swapchain != nullptr) {
         if (!g_swapchain->needsResize()) return true;
         WaitForFramesInFlight();
         g_backbuffer_fbs.clear();
-        g_swapchain->resize();
-        RebuildBackbufferTargets();
-        REXLOG_WARN("rl_plume: swap chain resized to {}x{}", g_swapchain->getWidth(), g_swapchain->getHeight());
-        return !g_swapchain->needsResize();
+        if (g_swapchain->resize() || std::string_view(g_backend) == "D3D12" || g_swapchain->getWidth() == 0 ||
+            g_swapchain->getHeight() == 0) {
+            RebuildBackbufferTargets();
+            REXLOG_WARN("rl_plume: swap chain resized to {}x{}", g_swapchain->getWidth(), g_swapchain->getHeight());
+            return !g_swapchain->needsResize();
+        }
+        // The window has a size and yet it failed: this surface may not offer the
+        // present mode any more.
+        LetSwapchainGo("the resize failed");
     }
 #if defined(_WIN32) || defined(__linux__)
     if (!HaveWindow()) return false;
@@ -1503,10 +1529,11 @@ bool EnsureSwapchain() {
     plume::RenderSwapChainDesc sc(g_window, kColorFormat, (tear_free && !d3d12) ? 3 : 2, d3d12, 2);
     // RL_TEST_NO_IMMEDIATE (Vulkan)=1: as if there were no immediate mode; =2: nor a
     // mailbox one; =3: an immediate one, but no mailbox.
-    static const int test = [] {
+    static const int test_modes = [] {
         const char* v = std::getenv("RL_TEST_NO_IMMEDIATE");
         return v == nullptr ? 0 : std::atoi(v);
     }();
+    const int test = g_test_screen_moved ? 0 : test_modes;
     sc.preferMailbox = tear_free && !d3d12 && test != 3;
     auto chain = g_queue->createSwapChain(sc);
     if (chain != nullptr) chain->setVsyncEnabled(tear_free);
@@ -1523,19 +1550,27 @@ bool EnsureSwapchain() {
     // swap chain, which waits, and so would "off" be slower than "on". The nearest it
     // can have is mailbox: it does not tear, but does not wait either. Asked for by
     // the rule plume has for V-Sync on, on a new swap chain because of the third
-    // image. (daytona_recomp does the same.)
+    // image. Where that did not give mailbox either it is FIFO, and with two images
+    // again: a third one is a picture more that waits its turn. (daytona_recomp does
+    // the same.)
     VsyncOffGives gives = VsyncOffGives::kTearing;
     if (chain != nullptr && !chain->isEmpty() && !tear_free && !d3d12 &&
         (test == 1 || test == 2 || std::string_view(chain->getPresentModeName()) != "immediate")) {
-        chain.reset();   // a window takes only one surface at a time
-        sc.textureCount = 3;
-        sc.preferMailbox = test < 2;
-        chain = g_queue->createSwapChain(sc);
-        if (chain != nullptr) {
+        const auto again = [&](bool mailbox) {
+            chain.reset();   // a window takes only one surface at a time
+            sc.textureCount = mailbox ? 3 : 2;
+            sc.preferMailbox = mailbox;
+            chain = g_queue->createSwapChain(sc);
+            if (chain == nullptr) return false;
             chain->setVsyncEnabled(true);
             if (chain->isEmpty()) chain->resize();
-            gives = std::string_view(chain->getPresentModeName()) == "mailbox" ? VsyncOffGives::kNoTearing
-                                                                               : VsyncOffGives::kWaiting;
+            return !chain->isEmpty() && std::string_view(chain->getPresentModeName()) == "mailbox";
+        };
+        gives = VsyncOffGives::kWaiting;
+        if (test < 2 && again(true)) {
+            gives = VsyncOffGives::kNoTearing;
+        } else {
+            again(false);
         }
     }
     if (chain == nullptr || chain->isEmpty()) {
@@ -5735,6 +5770,24 @@ void SetVsync(bool on) { g_vsync_request.store(on); }
 bool Vsync() { return TearFreePresent(); }
 VsyncOffGives WhatVsyncOffGives() {
     return Vsync() ? VsyncOffGives::kTearing : g_vsync_off_gives.load(std::memory_order_relaxed);
+}
+void WindowIsOn(uint64_t screen) {
+    static std::atomic<uint64_t> last{0};
+    if (screen != 0) {
+        const uint64_t before = last.exchange(screen);
+        if (before != 0 && before != screen) g_screen_changed.store(true, std::memory_order_relaxed);
+    }
+    // RL_TEST_OTHER_SCREEN=<seconds>, for a check with one screen: that long after
+    // the first call the window counts as moved to another, which offers every
+    // present mode (RL_TEST_NO_IMMEDIATE stands for the first one).
+    static const char* const test = std::getenv("RL_TEST_OTHER_SCREEN");
+    if (test == nullptr) return;
+    static const auto first = std::chrono::steady_clock::now();
+    if (std::chrono::steady_clock::now() - first >= std::chrono::seconds(std::atoi(test)) &&
+        !g_test_screen_moved.exchange(true)) {
+        g_screen_changed.store(true, std::memory_order_relaxed);
+        REXLOG_WARN("RL_TEST_OTHER_SCREEN: as if the window were on another screen");
+    }
 }
 void WindowPixels(uint32_t& width, uint32_t& height) {
     width = g_window_w_shown.load();

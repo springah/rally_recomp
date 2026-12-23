@@ -256,6 +256,8 @@ Switches for looking into the native renderer (environment variables):
   mode that tears, `=2` one without mailbox as well: with V-Sync off the log and
   the Display page have to say what is used instead. `=3` pretends one without
   mailbox only: with V-Sync on the log has to say that the picture may tear.
+  `RL_TEST_OTHER_SCREEN=<seconds>` with it moves the window, so to speak, to a
+  screen that has them all: the choice has to be made again, and the line has to go.
 - `RL_FORCE_INTERVAL=<n>` puts that presentation interval in force whatever
   `[Display] refresh_rate` says (1 = every vblank, 2 = every second one).
   `RL_TICK_CAP=1` gives the race's step counter the game's own limit back, and

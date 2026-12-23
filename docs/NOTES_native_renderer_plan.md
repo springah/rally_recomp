@@ -202,7 +202,9 @@ Built so far, each taken from daytona_recomp:
   flag of each present on D3D12, a new swap chain on Vulkan.
   Off means a present that tears. A Vulkan display without one (gamescope) gets
   the nearest it has: mailbox, which does not wait, else FIFO, which does; the
-  log says which, and so does a line "V-Sync now" on the Display page.
+  log says which, and so does a line "V-Sync now" on the Display page. On another
+  screen the choice is made again (Vulkan; the window's screen is asked for every
+  two seconds).
 
 **Internal resolution: built** (2026-12-22). `[Graphics]
 internal_resolution_scale` in `rally.ini`, Daytona's key: 1 to 6 times the
