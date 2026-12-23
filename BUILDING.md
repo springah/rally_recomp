@@ -74,10 +74,10 @@ The [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) is a submodule at
 [springah/rexglue-sdk](https://github.com/springah/rexglue-sdk) fork (branch
 `unified/main`). This game needs two changes of it: the `physical_alloc_slack`
 setting (`02c6106`), and repeating timers that hold their period on Windows,
-without which a race runs at about half speed (`a42ceee`). Both are in
-`unified/main`, and in `7237ffe`, the commit this repository pins, which also puts
-locks around the overlay's lists. An SDK without the second builds and runs, too
-slowly. Set `REXSDK_DIR` at configure time to build against another checkout.
+without which a race runs at about half speed (`a42ceee`). An SDK without the
+second builds and runs, too slowly. The commit this repository pins, `ccf0406`, has
+both, and the wheel force calls this game uses, without which the port does not
+build. Set `REXSDK_DIR` at configure time to build against another checkout.
 
 The in-game settings menu is the
 [ports_menu](https://github.com/springah/ports_menu) library, shared with the
@@ -410,6 +410,27 @@ worked; `RL_SETUP_FREE_BYTES=<n>` pretends the disk has that much room;
 The keyboard drives as in daytona_recomp: steer with Left / Right or A / D,
 accelerate with Up or W, brake with Down or S; Space (or 2) is A, Backspace
 (or 4) is B, Return or Escape is Start. The keys can be changed in
-the settings menu (Controls, Keyboard keys). A steering wheel is left alone
-unless `[Wheel] enabled = true` is in `rally.ini`: this port has not been tried
-with one yet.
+the settings menu (Controls, Keyboard keys).
+
+A steering wheel SDL finds becomes player 1's once it is used (`src/rl_wheel.cpp`;
+`[Wheel] enabled = false` leaves it alone). It has been tried with stand-ins only,
+never with a real one. With the emulated renderer the SDK's old settings screen does
+not hold the game's force off while it is open. The test switches (with any of the
+first three the real focus of the window does not count):
+
+- `REX_FAKE_JOYSTICKS="Fake Wheel|346E:0004|wheel|3|14|0,32767,32767"` and
+  `REX_FAKE_JOYSTICK_SCRIPT="75:0:a1=-32768/0.5 80:0:a0=16000/0.5 94:0:b4=1"` (the
+  SDK's) plug in a stand-in wheel (name, ids, type, axes, buttons, where the axes
+  rest) and move it: at 75 s axis 1 of device 0 to -32768 within half a second.
+- `RL_WHEEL_PLUG="90:out 95:in"` unplugs it at those seconds and plugs another one
+  in, which drives by itself.
+- `RL_WHEEL_PROBE=1` tells the game that player 1 has a force feedback wheel with
+  nothing behind it (the SDK's dry run: every force the game sends is in the log);
+  the pad or the keyboard steers it. `=2` drives by itself in a race. With it
+  `RL_WHEEL_PLUG` makes that wheel go and come.
+- `RL_WHEEL_FOCUS="84:out 90:in"` acts as if the window had lost the focus and got it
+  back: no force, and the game is given a wheel at rest.
+- `RL_INPUT_LOG=1` also logs what the game is given of the wheel, and the car's
+  gear. A stand-in counts as used once it was turned by a tenth, a pedal by a third,
+  or a button pressed, a second or more after it came. `Drive` of
+  `RL_AUTOPILOT_SCRIPT` is the pad beside it: it drives until the wheel moves.

@@ -5,7 +5,8 @@
 //   [Display]     resolution, fullscreen, monitor, vsync, startup_hint
 //   [Graphics]    internal_resolution_scale, aspect_ratio, hud_position,
 //                 anisotropic_filtering, gamma_ramp
-//   [Wheel]       enabled
+//   [Wheel]       enabled, rotation, force_feedback, force_feedback_*, steering_axis,
+//                 accelerator_axis, brake_axis, buttons, device, log
 //   [Storage]     cache_path, user_data_path, game_path
 //   [Diagnostics] log_level, log_max_files, log_max_file_size_mb
 // A key the port does not act on is not in the template.
@@ -23,6 +24,7 @@
 #include "rl_hud.h"
 #include "rl_plume.h"
 #include "rl_frame_rate.h"
+#include "rl_wheel.h"
 
 #include <ports_menu_rexglue/ini_edit.h>
 
@@ -107,6 +109,7 @@ void SetCvarBool(std::string_view name, bool value) { SetCvar(name, value ? "tru
 // What the file said that was not understood: the log is not open when the file is
 // read, so the lines wait here.
 std::vector<std::string> g_ini_warnings;
+std::string g_ini_note;   // and what this start changed in it (SwitchWheelOn)
 std::filesystem::path g_saved_beside;   // the newest rally.ini.saved*, if any
 
 void NoteBadIniValue(std::string_view key, std::string_view value, std::string_view wanted) {
@@ -160,6 +163,47 @@ namespace {
 bool OnSteamDeck() {
   const char* deck = std::getenv("SteamDeck");
   return deck != nullptr && deck[0] == '1';
+}
+
+// Above [Wheel] enabled.
+constexpr const char* kWheelNote =
+    "# A steering wheel is found by itself and becomes player 1's; the keyboard\n"
+    "# and a gamepad keep their buttons and the menus beside it, but in a race,\n"
+    "# from the wheel's first movement in it, the game steers and reads the\n"
+    "# pedals from the wheel alone. A wheel nobody touches changes nothing.\n"
+    "# false = leave a wheel alone.\n"
+    "# (Not tried with a real wheel yet: reports are welcome.)\n";
+
+// Files from before the port could use a wheel say `enabled = false` under this
+// comment, which the player never chose. It is switched on once, where both still
+// stand as the template wrote them; the new comment takes the old one's place, so
+// that a `false` set later stays. (A player who wanted the `false` of the template
+// cannot be told from one who never looked: RUN.release.txt says so.)
+void SwitchWheelOn(const std::filesystem::path& path) {
+  std::string old = "# true gives a steering wheel the game finds to player 1. Off for now: this\n"
+                    "# port has not been tried with a wheel yet. (Have the wheel plugged in\n"
+                    "# before the game starts.)\n"
+                    "enabled = false\n";
+  std::string now = std::string(kWheelNote) + "enabled = true\n";
+  std::string text;
+  bool exists = false;
+  if (!pmenu::rexglue::ReadWholeFile(path, text, exists) || !exists) return;
+  size_t at = text.find(old);
+  if (at == std::string::npos) {   // the file as Windows writes it
+    for (std::string* s : {&old, &now}) {
+      std::string lines;
+      for (const char c : *s) lines += c == '\n' ? std::string("\r\n") : std::string(1, c);
+      *s = std::move(lines);
+    }
+    at = text.find(old);
+  }
+  if (at == std::string::npos) return;
+  text.replace(at, old.size(), now);
+  std::string why;
+  const bool saved = ReplaceTextFile(path, text, &why);
+  g_ini_note = saved ? "[Wheel] enabled is true now: this version can use a steering wheel. Set it to false to leave a "
+                       "wheel alone"
+                     : "[Wheel] enabled could not be set to true (" + why + ")";
 }
 
 void WriteDefaultIni(const std::filesystem::path& path) {
@@ -219,10 +263,60 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "gamma_ramp = on\n"
        << "\n"
        << "[Wheel]\n"
-       << "# true gives a steering wheel the game finds to player 1. Off for now: this\n"
-       << "# port has not been tried with a wheel yet. (Have the wheel plugged in\n"
-       << "# before the game starts.)\n"
-       << "enabled = false\n"
+       << kWheelNote << "enabled = true\n"
+       << "# Degrees the wheel turns, lock to lock, as set in its own software\n"
+       << "# (900 on most). The game was made for the console's wheel, which we take to\n"
+       << "# turn 270 degrees, and has the car's full steering at a little under two\n"
+       << "# thirds of that: about 85 degrees to each side, on any wheel, once this\n"
+       << "# number is right.\n"
+       << "rotation = 270\n"
+       << "# Force feedback: the game's own wheel force, one that holds the pull to the\n"
+       << "# middle, the tyres and the knock of a collision. false = none.\n"
+       << "force_feedback = true\n"
+       << "# How strong, in percent of what the game asks for. It asks for nearly all a\n"
+       << "# wheel has, so this starts low: go up in small steps. Above 100 nothing is\n"
+       << "# added.\n"
+       << "force_feedback_strength = 20\n"
+       << "# Whatever the strength, a race uses no more than a quarter of the wheel's\n"
+       << "# force until its direction was tried. Nobody has felt this game's force on a\n"
+       << "# PC wheel yet: F4 > Controls > Steering wheel > Before the first race says\n"
+       << "# what to try, and writes the wheel's name here. It counts for that wheel and\n"
+       << "# that direction only.\n"
+       << "force_feedback_checked = false\n"
+       << "# true turns every force around, the pull to the middle too. If the rim pulls\n"
+       << "# away from the middle, stop and please report it; then try this, at a\n"
+       << "# strength of 10. F4 > Controls > Steering wheel > Test the forces plays one\n"
+       << "# force at a time, to see what the wheel does.\n"
+       << "force_feedback_flip_push = false\n"
+       << "# These three change forces this game never sends. daytona_recomp has them;\n"
+       << "# here they do nothing in a race.\n"
+       << "force_feedback_centring = 100\n"
+       << "force_feedback_dead_zone = 0\n"
+       << "force_feedback_light_steering = true\n"
+       << "# Which joystick axis is which. Easiest set in the game: F4 > Controls >\n"
+       << "# Steering wheel > Pedals and buttons, choose a row, then press the pedal (or\n"
+       << "# turn the wheel). By hand: auto, or a number. A wheel is not a gamepad, so\n"
+       << "# every make numbers its axes its own way; auto is steering 0, accelerator 1,\n"
+       << "# brake 2 (on a Thrustmaster accelerator 2, brake 1). Add - to an axis whose\n"
+       << "# value falls as the pedal goes down (accelerator_axis = 2-), + to one whose\n"
+       << "# value rises, and half to a pedal that rests at the centre of its range\n"
+       << "# (1+half). Pedals on a USB cable of their own: their vendor:product id first\n"
+       << "# (1DD2:100C/1-).\n"
+       << "steering_axis = auto\n"
+       << "accelerator_axis = auto\n"
+       << "brake_axis = auto\n"
+       << "# Which button is which, as name:number pairs (also set by pressing them:\n"
+       << "# \"Wheel buttons\" on that page). auto is a:0 b:1 x:2 y:3 shift_up:4\n"
+       << "# shift_down:5 back:8 start:9 (Logitech's order; a Thrustmaster T300RS gets\n"
+       << "# its own) with the d-pad from the hat. For an H-pattern shifter add its\n"
+       << "# positions: gear1:12 gear2:13 gear3:14 gear4:15 (they count with the manual\n"
+       << "# gearbox). A button on another device: name:vendor:product/number\n"
+       << "# (shift_up:1DD2:100C/0).\n"
+       << "buttons = auto\n"
+       << "# Part of the device's name, for a wheel that is not recognised as one.\n"
+       << "device =\n"
+       << "# true writes the wheel's raw axes and buttons to the log as they change.\n"
+       << "log = false\n"
        << "\n"
        << "[Storage]\n"
        << "# Where the game keeps what it makes for itself, such as its translated\n"
@@ -285,11 +379,11 @@ void SetNewFileDefaults() {
     rex::cvar::SetDefault(name, "0");
     if (rex::cvar::GetFlagByName(name) == "0") rex::cvar::SetFlagByName(name, value);
   }
-  // The SDK gives a steering wheel it finds to player 1 (sdl_wheel.cpp, "wheel"
-  // on by default), and nothing in this port has been tried with a wheel yet: a
-  // wheel owner could get a player 1 that does not drive. Off until one has been
-  // checked; [Wheel] enabled = true in rally.ini turns it on.
-  rex::cvar::SetDefault("wheel", "false");
+  // This game asks for up to nine tenths of a wheel's force, all the time (100 in
+  // daytona_recomp, whose game asks for a third). The menu's slider goes in tens.
+  rex::cvar::SetDefault("wheel_force_feedback_strength", "20");
+  // Which way its pushes go: the sign alone says it (rl_wheel.cpp).
+  rex::cvar::SetDefault("wheel_force_feedback_ignore_direction_flag", "true");
 }
 
 // The port's own default keys, the same as daytona_recomp's (its
@@ -445,7 +539,34 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
   }
 
   // [Wheel]
-  if (auto v = ini_bool("wheel.enabled")) SetCvarBool("wheel", *v);
+  for (const auto& [key, cvar] : {std::pair{"wheel.enabled", "wheel"},
+                                  std::pair{"wheel.force_feedback", "wheel_force_feedback"},
+                                  std::pair{"wheel.force_feedback_flip_push", "wheel_force_feedback_flip_push"},
+                                  std::pair{"wheel.force_feedback_light_steering", "wheel_force_feedback_light_steering"},
+                                  std::pair{"wheel.log", "wheel_log"}}) {
+    if (auto v = ini_bool(key)) SetCvarBool(cvar, *v);
+  }
+  if (const std::string* text = ini_value("wheel.force_feedback_checked")) InForce().wheel_checked = Trim(*text);
+  rl_wheel::SetChecked(InForce().wheel_checked);
+  struct WheelNumber {
+    const char* key;
+    const char* cvar;
+    int least, most;
+  };
+  for (const auto& [key, cvar, least, most] :
+       {WheelNumber{"wheel.rotation", "wheel_rotation", 90, 1440},
+        WheelNumber{"wheel.force_feedback_strength", "wheel_force_feedback_strength", 0, 400},
+        WheelNumber{"wheel.force_feedback_centring", "wheel_force_feedback_centring", 0, 200},
+        WheelNumber{"wheel.force_feedback_dead_zone", "wheel_force_feedback_dead_zone", 0, 25}}) {
+    if (auto v = ini_int(key)) SetCvarInt(cvar, ClampInt(*v, least, most));
+  }
+  for (const auto& [key, cvar] : {std::pair{"wheel.steering_axis", "wheel_steering_axis"},
+                                  std::pair{"wheel.accelerator_axis", "wheel_accelerator_axis"},
+                                  std::pair{"wheel.brake_axis", "wheel_brake_axis"},
+                                  std::pair{"wheel.buttons", "wheel_buttons"},
+                                  std::pair{"wheel.device", "wheel_device"}}) {
+    if (const std::string* text = ini_value(key)) rex::cvar::SetFlagByName(cvar, Trim(*text));   // (empty: auto)
+  }
 
   // [Storage]
   if (const std::string* text = ini_value("storage.cache_path")) {
@@ -609,6 +730,19 @@ constexpr IniBinding kIniBindings[] = {
     {"display", "monitor", "monitor", nullptr},
     {"display", "vsync", "vsync", nullptr},
     {"wheel", "enabled", "wheel", nullptr},
+    {"wheel", "rotation", "wheel_rotation", nullptr},
+    {"wheel", "force_feedback", "wheel_force_feedback", nullptr},
+    {"wheel", "force_feedback_strength", "wheel_force_feedback_strength", nullptr},
+    {"wheel", "force_feedback_flip_push", "wheel_force_feedback_flip_push", nullptr},
+    {"wheel", "force_feedback_centring", "wheel_force_feedback_centring", nullptr},
+    {"wheel", "force_feedback_dead_zone", "wheel_force_feedback_dead_zone", nullptr},
+    {"wheel", "force_feedback_light_steering", "wheel_force_feedback_light_steering", nullptr},
+    {"wheel", "steering_axis", "wheel_steering_axis", nullptr},
+    {"wheel", "accelerator_axis", "wheel_accelerator_axis", nullptr},
+    {"wheel", "brake_axis", "wheel_brake_axis", nullptr},
+    {"wheel", "buttons", "wheel_buttons", nullptr},
+    {"wheel", "device", "wheel_device", nullptr},
+    {"wheel", "log", "wheel_log", nullptr},
     {"diagnostics", "log_level", "log_level", nullptr},
     {"diagnostics", "log_max_files", "log_max_files", nullptr},
     {"diagnostics", "log_max_file_size_mb", "log_max_file_size_mb", nullptr},
@@ -641,7 +775,9 @@ void ConfigurePaths(const std::filesystem::path& base_dir, rex::PathConfig& path
   paths.config_path = base_dir / "rally.ini";   // the SDK's default is the same; stated so the menu and Save agree
   SetNewFileDefaults();   // before LoadIni: a key saved in the file wins over these
   SetKeyboardDefaults();  // likewise, and before the SDK reads the file's flat keys
+  SwitchWheelOn(paths.config_path);
   LoadIni(base_dir, paths);
+  rl_wheel::PrepareProbe();
   // A save that failed half way (ReplaceTextFile). Said at every start until the
   // player has seen to it: which of the two files is the better one is his to say.
   g_saved_beside = NewestSaved(paths.config_path);
@@ -661,6 +797,7 @@ void WriteNewFile(const std::filesystem::path& path) { WriteDefaultIni(path); }
 
 void LogWarnings() {
   for (const std::string& note : g_ini_warnings) REXLOG_WARN("rally.ini: {}", note);
+  if (!g_ini_note.empty()) REXLOG_WARN("rally.ini: {}", g_ini_note);
   if (!g_saved_beside.empty()) {
     REXLOG_WARN("rally.ini: a save once failed half way: {} holds all the settings of that moment. Rename it to "
                 "rally.ini with the game closed, or delete it",

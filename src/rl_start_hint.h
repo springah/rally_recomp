@@ -4,6 +4,8 @@
 // [Display] startup_hint = false in rally.ini turns it off.
 #pragma once
 
+#include <string>
+
 struct ImFont;
 namespace rex::ui {
 class ImGuiDrawer;
@@ -17,6 +19,10 @@ namespace rl_start_hint {
 // rally.ini were not understood: that is said even with the keys switched off,
 // because the log is the only other place that says it.
 void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float display_height), int ini_trouble);
+
+// Another line at the same place, for ten seconds from the next picture on; it takes
+// the place of one still up. Any thread.
+void Say(std::string text);
 
 // Before the drawer goes: a line still up is taken away.
 void Shutdown();

@@ -22,6 +22,7 @@
 #include "rl_start_hint.h"
 #include "rl_timing_probe.h"
 #include "rl_updates.h"
+#include "rl_wheel.h"
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -40,6 +41,7 @@
 #include <rex/ui/ui_event.h>
 #include <rex/ui/virtual_key.h>
 #include <rex/ui/window.h>
+#include <rex/ui/window_listener.h>
 
 #include <SDL3/SDL_timer.h>
 #include <imgui.h>
@@ -200,6 +202,7 @@ class RallyApp : public rex::ReXApp {
   using rex::ReXApp::ReXApp;
 
   ~RallyApp() override {
+    if (rex::ui::Window* w = window()) w->RemoveListener(&focus_watch_);
     // The set-up window's frame ticker posts to the UI thread; it goes first.
     StopSetupFrames();
     // The renderer lets go of the overlay before its objects are destroyed
@@ -466,6 +469,10 @@ class RallyApp : public rex::ReXApp {
   // has its own overlay and settings screen, and none of this is used.)
   void OnPostSetup() override {
     rl_settings::OnPostSetup();
+    if (rex::ui::Window* w = window()) {   // a wheel's force needs the window in front (rl_wheel.h)
+      w->AddListener(&focus_watch_);
+      rl_wheel::SetFocused(w->HasFocus());
+    }
     // The sound is held while the game is paused (rl_pause.h; only a test switch pauses it so far).
     if (rex::Runtime* rt = runtime()) {
       rl_pause::SetAudioSystem(static_cast<rex::audio::AudioSystem*>(rt->audio_system()));
@@ -628,6 +635,13 @@ class RallyApp : public rex::ReXApp {
   }
 
  private:
+  // A minimised window has lost the focus too.
+  struct FocusWatch final : rex::ui::WindowListener {
+    void OnGotFocus(rex::ui::UISetupEvent&) override { rl_wheel::SetFocused(true); }
+    void OnLostFocus(rex::ui::UISetupEvent&) override { rl_wheel::SetFocused(false); }
+  };
+  FocusWatch focus_watch_;
+
   // The app-owned overlay stack of the native renderer (see OnPostSetup): its
   // own ImGuiDrawer on the renderer's ImmediateDrawer. Made once, by whichever
   // needs it first: the set-up window or the game's start.

@@ -14,6 +14,10 @@
 #include <string>
 #include <vector>
 
+namespace rex::input {
+class InputSystem;
+}
+
 namespace rl_menu {
 
 struct SettingsHost {
@@ -23,6 +27,8 @@ struct SettingsHost {
   // MakeGameMenu fills them in; an empty second one = the size waits for the next
   // start.
   std::function<void(const std::string&)> set_fullscreen, set_window_size;
+  // The SDK's input, for the steering wheel's settings (MakeGameMenu fills it in).
+  std::function<rex::input::InputSystem*()> input;
 };
 
 // Every setting of the menu.

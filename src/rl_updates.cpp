@@ -2,6 +2,7 @@
 
 #include "rl_updates.h"
 
+#include "rl_wheel.h"
 #include "launcher/launcher_dialog.h"
 
 #include <rex/filesystem.h>
@@ -36,6 +37,7 @@ std::optional<recomp::update::Release> g_answer;
 std::vector<std::string> g_notes;   // what FinishUpdate had to say before there was a log file
 
 [[noreturn]] void End(int code) {
+  rl_wheel::StopForces();   // (none can be on today: this ends before a game runs)
   rex::FlushLogging();
   std::fflush(stdout);
   std::fflush(stderr);

@@ -49,7 +49,7 @@ and says so.
   more. So a slow frame slows the race a little instead of being caught up,
   as on the console. The fix is commit `a42ceee` on the SDK fork's
   `unified/main` (first made as `56ae554` on branch `fix/win-repeating-timer`);
-  the commit this repository pins, `7237ffe`, has it.
+  the commit this repository pins has it.
   `RL_PACING_LOG=1` prints the timer's rate, the sleeps, the steps and each
   tick counter's ticks made and thrown away.
 
@@ -291,8 +291,9 @@ the window's thread to change the overlay between two pictures without waiting
 the running game. The game is not paused; `FilterPad` (`src/rl_pause.cpp`) hands
 it a pad at rest while the menu has the input. The window's size changes at
 once; the SDK's `window_width` and `window_height` are left as they were, since
-the console's video mode is worked out from them. No wheel or stick rows: this
-port has not been tried with a wheel, and has no stick settings.
+the console's video mode is worked out from them. The steering wheel's pages are
+the library's, with this game's words (`src/rl_menu_wheel.cpp`); no real wheel has
+met them yet. No stick rows: this port has no stick settings.
 
 **Frame rate: built** (`src/rl_frame_rate.cpp`, 2026-12-22). `[Display]
 refresh_rate` in `rally.ini`, Daytona's key: `game` (the default: 60 in the

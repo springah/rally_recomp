@@ -9,6 +9,7 @@
 #include "rl_frame_rate.h"
 #include "rl_hud.h"
 #include "rl_menu_keys.h"
+#include "rl_menu_wheel.h"
 #include "rl_plume.h"
 #include "rl_settings.h"
 
@@ -200,7 +201,10 @@ std::vector<HostSetting> Settings(const SettingsHost& host) {
   add(SoundAndControlsSettings());
   // (The keys' defaults are the ones they have in this run: SetKeyboardDefaults in rl_settings.cpp.)
   add(pmenu::rexglue::KeySettings(KeyRows()));
+  const pmenu::rexglue::WheelHost wheel = WheelRows(host.input);
+  add(GameWheelSettings(wheel));
   add(DebugSettings());
+  all.push_back(pmenu::rexglue::WheelLogSetting(wheel));
   return all;
 }
 

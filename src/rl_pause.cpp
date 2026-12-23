@@ -36,11 +36,13 @@
 //     its menu timers do not count the pause (without it the title went to
 //     the attract demo one second after a 30 s pause).
 //
-// Input. The game's only input calls are XamInputGetState (through
-// sub_824F4C70, and sub_824F4C68 which nothing calls directly),
-// XamInputGetCapabilities (no key or button in it), XamInputSetState
-// (rumble) and XamInputGetKeystrokeEx (through sub_824F4D60 / sub_824F4D80,
-// which nothing calls directly); no Hid* (keyboard or mouse) import. The SDK's
+// Input. What the game holds is read with XamInputGetState alone (through
+// sub_824F4C70, and sub_824F4C68 which nothing calls directly). It has more input
+// calls: XamInputGetCapabilities (sub_824F4C60: what kind of controller; no key or
+// button in it), XamInputSetState (sub_824F4C80: rumble), XamInputGetKeystrokeEx
+// (through sub_824F4D60 / sub_824F4D80, which nothing calls directly), and the
+// force feedback calls XInputdFF*, which it looks up by number when it starts, so
+// that no import shows them. No Hid* (keyboard or mouse) import. The SDK's
 // keyboard driver turns the bound keys and mouse buttons into user 0's pad,
 // merged with the real pads inside XamInputGetState, so FilterPad sees the
 // keyboard too. The overlay, F4, F11 and the SDK's hotkeys read the keyboard
@@ -55,8 +57,9 @@
 #include "rl_pause.h"
 
 #include "rally_init.h"
+#include "rl_wheel.h"
 
-#include <ports_menu_rexglue/overlay_menu.h>   // InputClaimed
+#include <ports_menu_rexglue/overlay_menu.h>  // InputClaimed
 
 #include <rex/audio/audio_system.h>
 #include <rex/hook.h>
@@ -581,14 +584,17 @@ REX_HOOK_RAW(sub_821AFAD8) {
     StoreBE32(base + out + 4, uint32_t(v));
 }
 
-// The game's input calls besides XInputGetState (sub_824F4C70, hooked in
-// rl_autopilot.cpp). None of them has a direct caller in the game's code
-// (searched 2026-12-22); they are covered in case one is reached through a
-// pointer. XInputGetState with flags: `b XamInputGetState` (user r3, flags r4,
-// state r5); it answered (r3 == 0): paused, a pad at rest; then the release rule.
+// The game's other calls that read keys or buttons, besides XInputGetState
+// (sub_824F4C70, hooked in rl_autopilot.cpp). None of these three has a direct
+// caller in the game's code (searched 2026-12-22); they are covered in case one is
+// reached through a pointer. (The capabilities and rumble calls do have callers;
+// nothing that is held comes through them.) XInputGetState with flags:
+// `b XamInputGetState` (user r3, flags r4, state r5); it answered (r3 == 0): paused,
+// a pad at rest; then the release rule.
 REX_HOOK_RAW(sub_824F4C68) {
     const uint32_t user = ctx.r3.u32, state_ea = ctx.r5.u32;
     __imp__sub_824F4C68(ctx, base);
+    rl_wheel::AfterGetState(ctx, base, user, state_ea);
     if (ctx.r3.u32 == 0) rl_pause::FilterPad(base, user, state_ea);
 }
 // XInputGetKeystrokeEx(&user, flags, keystroke) and XInputGetKeystroke(user, flags, keystroke).

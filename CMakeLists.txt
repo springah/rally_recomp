@@ -107,6 +107,7 @@ set(RALLY_SOURCES
     # RL_AUTOPILOT_SCRIPT="25:Start 30:A ...": scripted pad presses for an
     # unattended test run (off by default).
     src/rl_autopilot.cpp
+    src/rl_wheel.cpp
     # --prepare: unpacks the player's XBLA package (extract_game.py's reader, in
     # C++), as daytona_recomp's dt_prepare.
     src/rl_prepare.cpp
@@ -127,6 +128,7 @@ set(RALLY_SOURCES
     src/rl_achievements.cpp
     src/rl_menu.cpp
     src/rl_menu_keys.cpp
+    src/rl_menu_wheel.cpp
     src/rl_menu_settings.cpp
     # [Display] startup_hint: the keys worth knowing, for the first ten seconds.
     src/rl_start_hint.cpp
@@ -205,6 +207,7 @@ endif()
 set(PMENU_IMGUI_TARGET imgui CACHE STRING "The SDK's Dear ImGui" FORCE)
 set(PMENU_BUILD_TESTHOST OFF CACHE BOOL "" FORCE)
 set(PMENU_REXGLUE_TARGETS rex::runtime CACHE STRING "The SDK" FORCE)
+set(PMENU_REXGLUE_WHEEL ON CACHE BOOL "" FORCE)   # the steering wheel pages
 add_subdirectory("${RALLY_PORTS_MENU_DIR}" "${CMAKE_BINARY_DIR}/ports_menu" EXCLUDE_FROM_ALL)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     # As for the other sources (see the path maps above), for a copy outside this tree.

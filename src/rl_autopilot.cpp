@@ -10,11 +10,13 @@
 //
 // Each entry is seconds:Button (Up Down Left Right Start Back LB RB A B X Y),
 // held for a quarter of a second. Drive holds the right trigger from that time
-// on, with a slow weave on the left stick. With no pad and no keyboard driver
+// on, with a slow weave on the left stick (until a steering wheel is moved in the
+// race: rl_wheel.cpp). With no pad and no keyboard driver
 // answering for user 0, the script's pad is reported as connected.
 
 #include "rally_init.h"
 #include "rl_pause.h"
+#include "rl_wheel.h"
 
 #include <rex/hook.h>
 #include <rex/logging.h>
@@ -157,6 +159,7 @@ REX_HOOK_RAW(sub_824F4C70) {
     const uint32_t state_ea = ctx.r4.u32;
     __imp__sub_824F4C70(ctx, base);
     rl_autopilot::AfterGetState(ctx, base, user, state_ea);
+    rl_wheel::AfterGetState(ctx, base, user, state_ea);
     // Paused (rl_pause.h): a pad at rest; after a pause, the release rule. Only
     // when it answered (r3 == 0). After the scripted presses, so a test run's
     // pad goes through it as a real one does.

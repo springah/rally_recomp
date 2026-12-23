@@ -49,6 +49,7 @@ struct Picked {
   std::string anisotropic = "app";    // [Graphics] anisotropic_filtering, read when the game starts
   bool gamma_ramp = true;             // [Graphics] gamma_ramp
   std::string text_size = "normal";   // [Display] settings_text_size: normal, large, larger
+  std::string wheel_checked = "false";   // [Wheel] force_feedback_checked (rl_wheel.h, SetChecked)
 };
 Picked& InForce();
 // Hands it to the renderer as well, which takes it up at the next frame.

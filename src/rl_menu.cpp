@@ -3,6 +3,7 @@
 #include "rl_menu.h"
 
 #include "rl_menu_keys.h"
+#include "rl_menu_wheel.h"
 #include "rl_settings.h"
 #include "rl_updates.h"
 
@@ -99,10 +100,13 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
                         "aspect_ratio", "hud_position"});
   });
   menu.add_category("Sound", [] { return SettingRows({"mute"}); });
-  menu.add_category("Controls", [&menu] {
+  menu.add_category("Controls", [&menu, wheel = WheelRows(host.overlay.input, &menu)] {
     std::vector<Row> rows = SettingRows({"key_ramp"});
     rows.push_back(Row::open_page(
         "Keyboard keys", [&menu] { return shared::MakeKeysPage(menu, "Keyboard keys", KeyRows()); }));
+    rows.push_back(Row::open_page("Steering wheel", [&menu, wheel] {
+      return shared::MakeWheelPage(menu, "Steering wheel", wheel);
+    }));
     return rows;
   });
   const std::string& achievements = host.overlay.achievements_entry;
@@ -110,7 +114,7 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
   menu.add_page("Updates", shared::MakeUpdatesPage(menu, "Updates", UpdatesOf(host, owner)));
   menu.add_category("Debug", [owner, logs_dir = host.logs_dir, log_name = host.log_name] {
     std::vector<Row> rows =
-        SettingRows({"texture_filtering", "console_colours", "menu_text_size", "key_hints", "log_level"});
+        SettingRows({"texture_filtering", "console_colours", "menu_text_size", "key_hints", "log_level", "wheel_log"});
     rows.push_back(owner->MarkLogRow());
     if (!shared::SteamGamingMode() && !logs_dir.empty()) {   // no file manager behind the game either
       rows.push_back(owner->LogFolderRow(log_name, [logs_dir] { return recomp::update::OpenFolder(logs_dir); }));
@@ -129,6 +133,7 @@ std::unique_ptr<GameMenu> MakeGameMenu(Host host) {
   auto menu = std::make_unique<GameMenu>(host.overlay);
   host.settings.set_fullscreen = menu->FullscreenApply();
   host.settings.set_window_size = menu->WindowSizeApply();
+  host.settings.input = host.overlay.input;
   menu->SetUp(Settings(host.settings), host.settings.file,
               [&host, owner = menu.get()](pmenu::Menu& m) { AddPages(m, owner, host); });
   return menu;

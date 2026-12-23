@@ -12,6 +12,7 @@
 
 #include <imgui.h>
 
+#include <mutex>
 #include <string>
 #include <utility>
 
@@ -30,6 +31,11 @@ class Hint final : public rex::ui::ImGuiDialog {
     g_hint = this;
   }
   ~Hint() override { g_hint = nullptr; }
+
+  void Restart(std::string text) {
+    text_ = std::move(text);
+    start_ = -1.0;
+  }
 
  protected:
   void OnDraw(ImGuiIO& io) override {
@@ -69,11 +75,30 @@ class Hint final : public rex::ui::ImGuiDialog {
   double start_ = -1.0;
 };
 
+std::mutex g_mutex;
+std::string g_next;   // Say's, until the next picture
+
 }  // namespace
+
+void Say(std::string text) {
+  std::lock_guard<std::mutex> lock(g_mutex);
+  g_next = std::move(text);
+}
 
 void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float), int ini_trouble) {
   static bool done = false;
-  if (done || drawer == nullptr) return;
+  if (drawer == nullptr) return;
+  if (done) {
+    std::string next;
+    {
+      std::lock_guard<std::mutex> lock(g_mutex);
+      next.swap(g_next);
+    }
+    if (next.empty()) return;
+    if (g_hint != nullptr) g_hint->Restart(std::move(next));
+    else new Hint(drawer, pick_font, std::move(next));
+    return;
+  }
   done = true;
   std::string text;
   if (rex::cvar::GetFlagByName("show_startup_hints") != "false") {
