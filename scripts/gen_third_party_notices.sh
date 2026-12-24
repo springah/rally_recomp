@@ -39,6 +39,7 @@ REQUIRED_FILES=(
   thirdparty/xenosrecomp/LICENSE.md
   thirdparty/smol-v/license.txt
   docs/licenses/Roboto-LICENSE.txt
+  docs/licenses/Proggy-LICENSE.txt
 )
 # Extra components, "name|licence|upstream|licence path (relative to the SDK, else to the repo)".
 # AFTER_SDK entries are listed straight after the SDK entry, AT_END ones after the SDK's own list.
@@ -51,6 +52,8 @@ COMPONENTS_AFTER_SDK=(
 )
 COMPONENTS_AT_END=(
   "Roboto Medium (font, settings screen and set-up window; Latin subset embedded in the executable)|Apache-2.0|https://github.com/googlefonts/roboto|docs/licenses/Roboto-LICENSE.txt"
+  # LICENSE of the author's repository, github.com/bluescan/proggyfonts at 139ec08a, git blob 1dfb54d9.
+  "ProggyClean (font inside Dear ImGui) and ProggyTiny (font of the SDK's own screens)|MIT|https://github.com/bluescan/proggyfonts|docs/licenses/Proggy-LICENSE.txt"
 )
 # Shipped beside the executable, licence texts appended by scripts/stage_release.ps1.
 SHIPPED_BESIDE=(
@@ -110,8 +113,6 @@ FROM_SOURCE=(
   "TinySHA1 (SHA-1)|see text|https://github.com/mohaps/TinySHA1|thirdparty/crypto/TinySHA1.hpp|TinySHA1 - a header only implementation|Modified for use by Xenia"
   "SHA-256 by Stephan Brumme|zlib (named, no text)|http://create.stephan-brumme.com|thirdparty/crypto/sha256.cpp|Copyright (c) 2014,2015 Stephan Brumme|Licensed under zlib license when acquired."
   "Parts of the shader description, by Rob Clark (freedreno)|MIT|https://github.com/freedreno/freedreno|include/rex/graphics/format/ucode.h|Copyright (c) 2012 Rob Clark|SOFTWARE."
-  "ProggyClean (font inside Dear ImGui)|MIT (named, no text)|http://www.proggyfonts.net|thirdparty/imgui/imgui_draw.cpp|// ProggyClean.ttf|MIT license (see License.txt"
-  "ProggyTiny (font of the SDK's own screens)|MIT (named, no text)|http://www.proggyfonts.net|thirdparty/imgui/docs/FONTS.md|**ProggyTiny.ttf**, by Tristan Grimmer|MIT License"
   "rijndael-alg-fst (AES)|public domain|(vendored in the SDK)|thirdparty/crypto/rijndael-alg-fst.c|rijndael-alg-fst.c|EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
   "RenderDoc's interface, renderdoc_app.h (RenderDoc is not included)|MIT|https://github.com/baldurk/renderdoc|thirdparty/renderdoc/renderdoc_app.h|The MIT License (MIT)|THE SOFTWARE."
   "DXBCChecksum, derived from the RSA Data Security, Inc. MD5 Message Digest Algorithm|see text|https://github.com/GPUOpen-Archive/common-src-ShaderUtils|thirdparty/dxbc/DXBCChecksum.cpp|Copyright 2008-2016 (c), Advanced Micro Devices|documentation and/or software."
@@ -123,7 +124,7 @@ UNRESOLVED=(
   "DirectXShaderCompiler interface headers, dxcapi.h and DxbcConverter.h (declarations only): \"distributed under the University of Illinois Open Source License. See LICENSE.TXT for details\"; that file is not beside them"
   "disruptorplus (a queue, headers only): no copyright line and no licence in its files"
   "pe_image.h (the layout of Windows program files): \"Copyright (c) Microsoft Corporation. All rights reserved.\" and no licence"
-  "SHA-256 by Stephan Brumme, ProggyClean, ProggyTiny: the tree names their licence (zlib; MIT; MIT) and does not hold its text; what it says is below"
+  "SHA-256 by Stephan Brumme: its file names the licence (zlib) and does not hold its text; what it says is below"
   "DXBCChecksum: AMD's copyright line comes with no licence of AMD's in the file; the RSA text below is the only one there"
 )
 
