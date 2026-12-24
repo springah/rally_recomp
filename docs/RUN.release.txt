@@ -245,10 +245,11 @@ WHERE THINGS ARE
     the newest 20 are kept.
 
 IF SOMETHING IS MISSING
-  - "the shader compiler is missing": a .dll file of the download is not next
-    to rally.exe (some antivirus programs move files away, and some unzip
-    tools leave files out). Unzip the download again, keep its files together
-    and start the game again.
+  - "cannot draw the game: the shader compiler is missing", or "does not
+    work": dxcompiler.dll is not next to rally.exe, or it is damaged (some
+    antivirus programs move files away, and some unzip tools leave files out).
+    Unzip the download again over the folder, keep its files together and
+    start the game again.
   - "could not start its graphics": this PC offered neither Direct3D 12 nor
     Vulkan. Install the latest driver for your graphics card from its maker
     (AMD, Intel or NVIDIA) and start the game again.

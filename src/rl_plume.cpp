@@ -753,10 +753,12 @@ void StartShaderBuilders() {
     // On D3D12 a compiler is not enough: the shaders have to be signed.
     if (compiler && g_shader_format == plume::RenderShaderFormat::DXIL) {
         const rl_shader_build::Signing signing = rl_shader_build::SignsDxil();
-        REXLOG_WARN("rl_plume: dxcompiler.dll {} {}{}{}", signing.version,
-                    signing.by_itself ? "signs shaders by itself" : "signs shaders with dxil.dll",
-                    signing.by_itself && signing.dxil_loaded ? " (a dxil.dll is loaded but not used)" : "",
-                    signing.works ? "" : fmt::format(": it does not work ({})", signing.error));
+        const char* const how = !signing.works         ? "does not sign shaders"
+                                : !signing.dxil_loaded ? "signs shaders by itself"
+                                : signing.by_itself    ? "signs shaders by itself (a dxil.dll is loaded, not needed)"
+                                                       : "signs shaders with dxil.dll";
+        REXLOG_WARN("rl_plume: dxcompiler.dll {} {}{}", signing.version.empty() ? "(no version)" : signing.version, how,
+                    signing.works ? "" : ": " + signing.error);
         if (!signing.works) {
             compiler = false;
             if (!signing.by_itself && !signing.dxil_loaded) {

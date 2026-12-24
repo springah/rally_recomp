@@ -91,9 +91,10 @@ bool g_signs_by_itself = false;
 // The version in a file's resources, and whether that DirectX shader compiler signs what
 // it makes without a dxil.dll. By Microsoft's release notes: until 1.8.2407 it cannot;
 // 1.8.2502 can, but still uses a dxil.dll it finds; from 1.8.2505 on it always signs with
-// what is built into it. Only the last kind is asked to do without. (1.8.2505.32 still
-// loads a dxil.dll it can reach by name, but does not use it: the game's 1,056 shaders
-// came out the same to the byte with an old one beside it and with none.)
+// what is built into it. For any other kind a dxil.dll beside the game is loaded; whether
+// signing works is not read from the version but tried (SignsDxil). (1.8.2505.32 still
+// loads a dxil.dll it can reach by name. It is not needed: with none within reach all of
+// the game's 1,056 shaders were made and signed.)
 void ReadVersion(const std::wstring& path) {
     DWORD ignored = 0;
     const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
@@ -106,9 +107,11 @@ void ReadVersion(const std::wstring& path) {
     }
     uint32_t v[4] = {HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS), HIWORD(info->dwFileVersionLS),
                      LOWORD(info->dwFileVersionLS)};
-    // RL_TEST_DXC_VERSION=1.8.2505.0: as if the file were of that version, a test.
-    if (const char* test = std::getenv("RL_TEST_DXC_VERSION"); test != nullptr) {
-        std::sscanf(test, "%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]);
+    // RL_TEST_DXC_VERSION=1.8.2505.0: as if the file were of that version, a test; anything
+    // that is no version: as if it did not say.
+    if (const char* test = std::getenv("RL_TEST_DXC_VERSION");
+        test != nullptr && std::sscanf(test, "%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]) != 4) {
+        return;
     }
     g_compiler_version = fmt::format("{}.{}.{}.{}", v[0], v[1], v[2], v[3]);
     g_signs_by_itself = std::tie(v[0], v[1], v[2]) >= std::make_tuple(1u, 8u, 2505u);
@@ -387,11 +390,7 @@ Signing SignsDxil() {
     if (!LoadCompiler()) return s;
     s.version = g_compiler_version;
     s.by_itself = g_signs_by_itself;
-    if (!s.by_itself && GetModuleHandleW(L"dxil.dll") == nullptr) {
-        s.error = "dxil.dll is missing";
-        return s;
-    }
-    // One small shader, to see it done.
+    // One small shader, to see it done, whatever the version lets one expect.
     std::vector<uint8_t> out;
     s.works = Compile("float4 main() : SV_Position { return 0; }", false, false, out, s.error);
     s.dxil_loaded = GetModuleHandleW(L"dxil.dll") != nullptr;

@@ -541,8 +541,9 @@ Each step is checked against the emulated renderer before the next starts.
    release and their licence texts. Since done (2026-12-22): the file lives in
    the cache folder (`[Storage] cache_path`; one beside the executable is still
    read), a failed write is said once in the log, "Preparing shaders: n of m"
-   shows while builders are busy, and a message box names the two libraries
-   when they are missing and the file has nothing usable. The native renderer
+   shows while builders are busy, and a message box says that the shader
+   compiler (`dxcompiler.dll`) is missing or does not work when the file has nothing
+   usable. The native renderer
    is now the default; `--gpu_plugin=xenos` gives the emulated one.*
 3. **Front end first.** *Done: boot screens, title and menus match the
    emulated renderer's pictures (compared at the same moments; the menu movies
