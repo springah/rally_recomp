@@ -20,7 +20,7 @@ names them. A pre-release is not offered to players.
 | File | From |
 |------|------|
 | `rally.exe` | the `win-amd64-release` build (one exe: the SDK runtime, both renderers and the shader translator are linked in; `RALLY_STATIC_RUNTIME` ON, the default) |
-| `dxcompiler.dll`, `dxil.dll` | Microsoft's DirectX Shader Compiler release, unchanged (`-DxcDir`) |
+| `dxcompiler.dll`, and `dxil.dll` with a release before 1.8.2505 | Microsoft's DirectX Shader Compiler release, unchanged (`-DxcDir`) |
 | `RUN.txt` | [`docs/RUN.release.txt`](docs/RUN.release.txt), the player's instructions |
 | `THIRD-PARTY-NOTICES.txt` | the repo's [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) with the DXC release's licence files appended |
 | `assets/PUT_GAME_FILES_HERE.txt` | written by the script; the folder is otherwise empty |
@@ -35,11 +35,24 @@ user name.
 ## The DirectX Shader Compiler and its licence files
 
 The game translates its shaders on the player's PC at the first start
-(`src/rl_shader_build.cpp`), so the zip carries Microsoft's two compiler
-libraries. They must be the ones from an official DirectXShaderCompiler
-release, and that release's licence files must ship with them.
+(`src/rl_shader_build.cpp`), so the zip carries Microsoft's compiler. It must be
+the one from an official DirectXShaderCompiler release, and that release's licence
+must ship with it.
 
-The two DLLs used so far are from DXC **v1.8.2407** (July 2024):
+Direct3D 12 takes signed shaders only, and that is where the releases differ:
+
+| DXC release | Signs with | The zip gets | Licence |
+|---|---|---|---|
+| before 1.8.2505 | `dxil.dll` | `dxcompiler.dll` and `dxil.dll` | LLVM for the first; **Microsoft's own terms** for `dxil.dll`, which ask users to agree to terms that protect Microsoft |
+| 1.8.2505 and later | itself; it never looks for a `dxil.dll` | `dxcompiler.dll` alone | LLVM |
+
+(1.8.2502 signs by itself too, but still takes a `dxil.dll` it finds. It is treated as
+an older one.) The game and the staging script go by the version in `dxcompiler.dll`;
+the game also makes one small shader at the start and logs how it was signed. **A
+release of the second kind has not been tried yet.** Shaders a player already has are
+kept when the compiler changes.
+
+The two files used so far are from DXC **v1.8.2407** (July 2024):
 `dxcompiler.dll` 1.8.2407.7 and `dxil.dll` 101.8.2407.12, both
 Microsoft-signed. The copy in `thirdparty/dxc-bin` of a XenosRecomp checkout
 holds the DLLs but no licence file, so it cannot be used for a release on its
@@ -53,11 +66,14 @@ own.
    and `LICENSE-MS.txt` there; if the release names them differently, pass the
    names with `-DxcLicenseFiles`. (`LICENSE-MS.txt` is the one that covers
    `dxil.dll`; read it before the first release.)
-3. Pass that folder as `-DxcDir`. The script checks that both DLLs are
-   Microsoft-signed and from one release, and appends every licence file to
-   the zip's `THIRD-PARTY-NOTICES.txt`.
+3. Pass that folder as `-DxcDir`. The script checks that what ships is
+   Microsoft-signed and from one release, and appends the licence files to
+   the zip's `THIRD-PARTY-NOTICES.txt`: all three, or from 1.8.2505 on
+   `LICENSE-LLVM.txt` alone.
 
-A newer DXC release works the same way; run the game with its DLLs first.
+Before a newer DXC release ships, run the game with its `dxcompiler.dll`, no
+`dxil.dll` anywhere and no `cache\`: every shader prepared, and the pictures
+compared with those of the last one.
 
 ## Step by step
 
@@ -118,8 +134,8 @@ A newer DXC release works the same way; run the game with its DLLs first.
    - Bring the "not tried yet" lists in `README.md` and `docs/RUN.release.txt` up
      to date with what these checks were.
    - Quit and start again: it goes straight into the game, no shader notice.
-   - Move `dxcompiler.dll` and `dxil.dll` to another folder and delete `cache\`:
-     a message box names the two files and the game ends. Put them back. (Do not
+   - Move the `.dll` files to another folder and delete `cache\`: a message box
+     says that the shader compiler is missing and the game ends. Put them back. (Do not
      rename them to `.old` on the spot: that is the updater's own mark for a file
      an update moved aside. One that is on its list it puts back or removes at the
      next start, and the next update replaces any.)

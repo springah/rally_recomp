@@ -241,8 +241,8 @@ endif()
 file(READ thirdparty/xenosrecomp/shader_common.h RL_SHADER_COMMON_TEXT)
 file(CONFIGURE OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated/rl_shader_common_text.inc"
      CONTENT "R\"RLSC(${RL_SHADER_COMMON_TEXT})RLSC\"\n" @ONLY)
-# dxcapi.h: the shader compiler's interface. The library itself (dxcompiler.dll
-# with dxil.dll) is loaded at run time from beside the executable if it is there.
+# dxcapi.h: the shader compiler's interface. The library itself (dxcompiler.dll, an older
+# one with dxil.dll) is loaded at run time from beside the executable if it is there.
 target_include_directories(rally PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated" thirdparty/dxc/inc)
 target_link_libraries(rally PRIVATE xenosrecomp)
 if(UNIX AND NOT APPLE)
@@ -316,7 +316,8 @@ target_include_directories(rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 # src/update/self_update.cpp on Windows: WinHTTP for the download, BCrypt for its
 # SHA-256 and the shell to open a page.
 if(WIN32)
-    target_link_libraries(rally PRIVATE winhttp bcrypt shell32)
+    # version: which release dxcompiler.dll is of (src/rl_shader_build.cpp).
+    target_link_libraries(rally PRIVATE winhttp bcrypt shell32 version)
 endif()
 
 # A link map beside the executable (rally.map): with no debug information in a

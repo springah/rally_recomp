@@ -17,10 +17,15 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <set>
+#include <tuple>
+
+#include <fmt/format.h>
 
 #include "pch.h"   // thirdparty/xenosrecomp: what its headers expect before them
 #include "shader_recompiler.h"
@@ -80,6 +85,33 @@ bool LoadCompiler() {
 
 using CreateInstanceProc = HRESULT(__stdcall*)(REFCLSID, REFIID, LPVOID*);
 CreateInstanceProc g_create_instance = nullptr;
+std::string g_compiler_version;     // of dxcompiler.dll: "1.8.2407.7"; empty: not there, or it does not say
+bool g_signs_by_itself = false;
+
+// The version in a file's resources, and whether that DirectX shader compiler signs what
+// it makes without a dxil.dll. By Microsoft's release notes: until 1.8.2407 it cannot;
+// 1.8.2502 can, but still takes a dxil.dll it finds; from 1.8.2505 on it never looks for
+// one. Only the last kind is asked to do without: what is beside the game then does not
+// matter.
+void ReadVersion(const std::wstring& path) {
+    DWORD ignored = 0;
+    const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);
+    std::vector<uint8_t> data(size);
+    VS_FIXEDFILEINFO* info = nullptr;
+    UINT length = 0;
+    if (size == 0 || !GetFileVersionInfoW(path.c_str(), 0, size, data.data()) ||
+        !VerQueryValueW(data.data(), L"\\", reinterpret_cast<void**>(&info), &length) || info == nullptr) {
+        return;
+    }
+    uint32_t v[4] = {HIWORD(info->dwFileVersionMS), LOWORD(info->dwFileVersionMS), HIWORD(info->dwFileVersionLS),
+                     LOWORD(info->dwFileVersionLS)};
+    // RL_TEST_DXC_VERSION=1.8.2505.0: as if the file were of that version, a test.
+    if (const char* test = std::getenv("RL_TEST_DXC_VERSION"); test != nullptr) {
+        std::sscanf(test, "%u.%u.%u.%u", &v[0], &v[1], &v[2], &v[3]);
+    }
+    g_compiler_version = fmt::format("{}.{}.{}.{}", v[0], v[1], v[2], v[3]);
+    g_signs_by_itself = std::tie(v[0], v[1], v[2]) >= std::make_tuple(1u, 8u, 2505u);
+}
 
 bool LoadCompiler() {
     static std::once_flag once;
@@ -89,9 +121,10 @@ bool LoadCompiler() {
         std::wstring dir(exe, n);
         const size_t slash = dir.find_last_of(L"\\/");
         dir = slash == std::wstring::npos ? std::wstring() : dir.substr(0, slash + 1);
-        // dxil.dll first, by its full path: the compiler asks for it by name
-        // only, and it signs the DXIL (D3D12 refuses an unsigned shader).
-        LoadLibraryW((dir + L"dxil.dll").c_str());
+        ReadVersion(dir + L"dxcompiler.dll");
+        // An older compiler: dxil.dll first, by its full path. The compiler asks for it
+        // by name only, and it signs the DXIL (D3D12 refuses an unsigned shader).
+        if (!g_signs_by_itself) LoadLibraryW((dir + L"dxil.dll").c_str());
         if (HMODULE library = LoadLibraryW((dir + L"dxcompiler.dll").c_str())) {
             g_create_instance = reinterpret_cast<CreateInstanceProc>(GetProcAddress(library, "DxcCreateInstance"));
         }
@@ -171,7 +204,7 @@ bool Compile(const std::string& source, bool pixel, bool spirv, std::vector<uint
         const bool dxbc = out.size() >= 20 && std::memcmp(out.data(), "DXBC", 4) == 0;
         const bool is_signed = dxbc && std::any_of(out.begin() + 4, out.begin() + 20, [](uint8_t b) { return b != 0; });
         if (!is_signed) {
-            error = "the DXIL was not signed (is dxil.dll beside the executable?)";
+            error = "the DXIL was not signed";
             return false;
         }
     }
@@ -346,6 +379,24 @@ void ElementsFromContainer(const uint8_t* d, size_t size, const ShaderRecompiler
 }  // namespace
 
 bool Available() { return LoadCompiler(); }
+
+#if defined(_WIN32)
+Signing SignsDxil() {
+    Signing s;
+    if (!LoadCompiler()) return s;
+    s.version = g_compiler_version;
+    s.by_itself = g_signs_by_itself;
+    if (!s.by_itself && GetModuleHandleW(L"dxil.dll") == nullptr) {
+        s.error = "dxil.dll is missing";
+        return s;
+    }
+    // One small shader, to see it done.
+    std::vector<uint8_t> out;
+    s.works = Compile("float4 main() : SV_Position { return 0; }", false, false, out, s.error);
+    s.dxil_loaded = GetModuleHandleW(L"dxil.dll") != nullptr;
+    return s;
+}
+#endif
 
 bool Build(const uint8_t* container, size_t size, bool want_spirv, bool want_dxil, Built& out, std::string& error) {
     if (container == nullptr || size < 64) {

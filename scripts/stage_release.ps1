@@ -6,15 +6,16 @@
 .DESCRIPTION
     Input: the win-amd64-release build tree (rally.exe: one executable, the SDK runtime and
     both renderers are linked into it), and a folder holding Microsoft's DirectX Shader
-    Compiler DLLs (dxcompiler.dll, dxil.dll) together with the licence files of the DXC
-    release they came from (-DxcDir).
+    Compiler (dxcompiler.dll; before release 1.8.2505 with dxil.dll) together with the
+    licence files of the DXC release it came from (-DxcDir).
     Output, under -OutDir (default out\release\, git-ignored):
       <bundle>-v<Version>\       the staged folder
       <bundle>-v<Version>.zip    one root folder, forward slashes, text files CRLF
       <bundle>-v<Version>.zip.sha256
       <bundle>-v<Version>.commit.txt   the commit it was staged from: what the tag has to name
 
-    The bundle holds: rally.exe, dxcompiler.dll, dxil.dll, RUN.txt (docs\RUN.release.txt),
+    The bundle holds: rally.exe, dxcompiler.dll, dxil.dll (only with a DXC release before
+    1.8.2505, which cannot sign shaders without it), RUN.txt (docs\RUN.release.txt),
     THIRD-PARTY-NOTICES.txt (the repo's, with the DXC release's licence texts appended),
     assets\PUT_GAME_FILES_HERE.txt.
     Nothing else goes in: no game data (assets\, extracted\, generated\, packages), no
@@ -27,8 +28,9 @@
     RECOMP_TEST_HOOKS; nothing in the checkout is changed or added and every submodule is
     at the recorded commit, unchanged; the exe was built from that commit; the exe is not
     running;
-    THIRD-PARTY-NOTICES.txt is what scripts\gen_third_party_notices.sh writes now; the two
-    DXC DLLs are Microsoft-signed, from one DXC release, and their licence files are there;
+    THIRD-PARTY-NOTICES.txt is what scripts\gen_third_party_notices.sh writes now; the DXC
+    files are Microsoft-signed, from one DXC release, and their licence files are there;
+    nothing of the SDK's GPL disassembler is in the exe;
     the staged tree is exactly the allow-list; nothing in it is named like a game file, an
     ini, a log, a cache or a shader file; no user folder (or, for the binaries, the build
     folder) of this machine is recorded in anything that ships; and every DLL the staged
@@ -47,13 +49,14 @@
     a suffix (0.1.0-rc1).
 
 .PARAMETER DxcDir
-    A folder holding dxcompiler.dll and dxil.dll (directly, or in bin\x64\ as in
-    Microsoft's DirectXShaderCompiler release zip) and the licence files of that
+    A folder holding dxcompiler.dll, and dxil.dll before release 1.8.2505 (directly, or
+    in bin\x64\ as in Microsoft's DirectXShaderCompiler release zip) and the licence files of that
     release (see -DxcLicenseFiles), directly in the folder. Required.
 
 .PARAMETER DxcLicenseFiles
     The names of the DXC release's licence files, looked for directly in -DxcDir.
-    Default: LICENSE-LLVM.txt, LICENSE-MIT.txt, LICENSE-MS.txt.
+    Default: LICENSE-LLVM.txt, LICENSE-MIT.txt, LICENSE-MS.txt; from DXC 1.8.2505 on,
+    where dxcompiler.dll ships alone, LICENSE-LLVM.txt.
 
 .PARAMETER BuildDir
     The build tree, relative to the repo root unless rooted.
@@ -117,11 +120,14 @@ $BuildFiles  = @('rally.exe')
 # Microsoft's shader compiler, from -DxcDir; the runtime loads both by name
 # (src\rl_shader_build.cpp: LoadLibraryW), so no import table names them.
 $PluginDlls  = @('dxcompiler.dll', 'dxil.dll')
+$DxcAloneFrom = '1.8.2505'                   # from this DXC release on without dxil.dll
 # Other files, repo path -> name in the bundle (all converted to CRLF).
 $RepoFiles   = [ordered]@{
     'docs\RUN.release.txt' = 'RUN.txt'
 }
-$Placeholder = $true                         # assets\PUT_GAME_FILES_HERE.txt (the folder stays empty)
+# Names from the SDK's GPL disassembler that must not be in the exe (all three are in the SDK's own rexglue.exe).
+$GplNames    = @('bdnzflrl+', 'evmhogsmiaa', 'nmacchwso.')
+$Placeholder = $true                       # assets\PUT_GAME_FILES_HERE.txt (the folder stays empty)
 # [error] log lines every run of this game writes, which the boot check names but
 # does not refuse (regular expressions). The game asks for "\Device" once at its
 # start; every run from the build tree logs it too (checked 2026-12-22).
@@ -454,6 +460,12 @@ try {
     elseif ($wrongBuild) { Fail "${wrongBuild}: build it again (scripts\incbuild.ps1)" }
     else { Info "$GameExe was built from that commit" }
 
+    # The SDK's code generator uses GNU binutils' PowerPC disassembler (thirdparty/disasm/ppc-dis.c), which is under
+    # the GPL. It has no place in the game: three instruction names that stand in its table and nowhere else.
+    $gpl = @($GplNames | Where-Object { $exeText.Contains($_) })
+    if ($gpl.Count -gt 0) { Fail "$GameExe holds $($gpl -join ', '): that is the SDK's ppc-dis.c, GNU binutils code under the GPL. It must not ship; find out what links it (rally.map)" }
+    Info "none of the GPL disassembler's names is in $GameExe"
+
     # --- the output folder: git-ignored when inside the repo -------------------
     if ((Slash $Out).StartsWith((Slash $Root) + '/', [System.StringComparison]::OrdinalIgnoreCase) -and (Get-Command git -ErrorAction SilentlyContinue)) {
         & git -C $Root check-ignore -q -- (Join-Path $Out 'x.zip')
@@ -466,6 +478,20 @@ try {
     $dllDir = $Dxc
     if (-not (Test-Path -LiteralPath (Join-Path $dllDir 'dxcompiler.dll'))) { $dllDir = Join-Path $Dxc 'bin\x64' }
     $dxcFiles = [ordered]@{}
+    # The release decides what ships: from $DxcAloneFrom on the compiler signs shaders by itself (src\rl_shader_build.cpp
+    # has the same number), and dxil.dll, which comes under Microsoft's own terms, stays out.
+    $cp = Join-Path $dllDir 'dxcompiler.dll'
+    if (-not (Test-Path -LiteralPath $cp -PathType Leaf)) { Fail "no dxcompiler.dll in $Dxc or $Dxc\bin\x64" }
+    $vc = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($cp)
+    $relm = [regex]::Match($vc.FileVersion, '^([0-9]+\.[0-9]+\.[0-9]+)')
+    if (-not $relm.Success) { Fail "cannot read dxcompiler.dll's version ('$($vc.FileVersion)')" }
+    $dxcRelease = $relm.Groups[1].Value
+    $dxcAlone = [version]$dxcRelease -ge [version]$DxcAloneFrom
+    if ($dxcAlone) {
+        $PluginDlls = @($PluginDlls | Where-Object { $_ -ne 'dxil.dll' })
+        if (-not $PSBoundParameters.ContainsKey('DxcLicenseFiles')) { $DxcLicenseFiles = @('LICENSE-LLVM.txt') }
+        elseif ($DxcLicenseFiles -match 'LICENSE-MS') { Fail "LICENSE-MS.txt is for dxil.dll, which does not ship with DXC $dxcRelease" }
+    }
     foreach ($d in $PluginDlls) {
         $p = Join-Path $dllDir $d
         if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "no $d in $Dxc or $Dxc\bin\x64" }
@@ -474,15 +500,21 @@ try {
         if ($sig.SignerCertificate.Subject -notmatch 'O=Microsoft Corporation') { Fail "$p is signed by '$($sig.SignerCertificate.Subject)', not Microsoft" }
         $dxcFiles[$d] = $p
     }
-    $vc = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dxcFiles['dxcompiler.dll'])
-    $vd = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dxcFiles['dxil.dll'])
-    $relm = [regex]::Match($vc.FileVersion, '^([0-9]+\.[0-9]+\.[0-9]+)')
-    if (-not $relm.Success) { Fail "cannot read dxcompiler.dll's version ('$($vc.FileVersion)')" }
-    $dxcRelease = $relm.Groups[1].Value
-    if ($vd.ProductVersion -notmatch [regex]::Escape($dxcRelease)) {
-        Fail "dxcompiler.dll is $($vc.FileVersion) but dxil.dll is $($vd.ProductVersion): take both from the same DXC release"
+    if ($dxcAlone) {
+        $dxcNames = 'dxcompiler.dll'
+        $dxcVersions = "dxcompiler.dll $($vc.FileVersion)"
+        Info "${dxcVersions}: Microsoft-signed, DXC release $dxcRelease. It signs shaders by itself: dxil.dll does not ship"
+    } else {
+        $vd = [System.Diagnostics.FileVersionInfo]::GetVersionInfo($dxcFiles['dxil.dll'])
+        if ($vd.ProductVersion -notmatch [regex]::Escape($dxcRelease)) {
+            Fail "dxcompiler.dll is $($vc.FileVersion) but dxil.dll is $($vd.ProductVersion): take both from the same DXC release"
+        }
+        $dxcNames = 'dxcompiler.dll, dxil.dll'
+        $dxcVersions = "dxcompiler.dll $($vc.FileVersion), dxil.dll $($vd.FileVersion)"
+        Info "${dxcVersions}: Microsoft-signed, DXC release $dxcRelease"
+        Warn "DXC $dxcRelease needs dxil.dll, and that file is under MICROSOFT'S OWN TERMS (LICENSE-MS.txt): among other"
+        Warn "things users must agree to terms that protect Microsoft. A release from $DxcAloneFrom on ships without it."
     }
-    Info "dxcompiler.dll $($vc.FileVersion) and dxil.dll $($vd.FileVersion): Microsoft-signed, DXC release $dxcRelease"
     $licencePaths = @()
     $missingLic = @()
     foreach ($l in $DxcLicenseFiles) {
@@ -491,7 +523,7 @@ try {
     }
     if ($missingLic.Count -gt 0) {
         $why = "the licence file(s) $($missingLic -join ', ') of the DirectX Shader Compiler release are not in $Dxc. " +
-               "dxcompiler.dll and dxil.dll may only ship with them. Unpack Microsoft's DirectXShaderCompiler release " +
+               "$dxcNames may only ship with them. Unpack Microsoft's DirectXShaderCompiler release " +
                "v$dxcRelease zip (github.com/microsoft/DirectXShaderCompiler/releases) and pass that folder as -DxcDir; " +
                "if that release names its licence files differently, list them with -DxcLicenseFiles."
         if (-not $TestWithoutDxcLicences) { Fail $why }
@@ -547,11 +579,11 @@ try {
 
     # The notices: the repo's file, then the DXC release's licence texts.
     $nl = "`n"
-    $tail = $nl + $nl + ('=' * 79) + $nl + 'DIRECTX SHADER COMPILER (dxcompiler.dll, dxil.dll, beside rally.exe)' + $nl +
-            "dxcompiler.dll $($vc.FileVersion), dxil.dll $($vd.FileVersion): Microsoft's DirectXShaderCompiler release $dxcRelease" + $nl +
+    $tail = $nl + $nl + ('=' * 79) + $nl + "DIRECTX SHADER COMPILER ($dxcNames, beside rally.exe)" + $nl +
+            "${dxcVersions}: Microsoft's DirectXShaderCompiler release $dxcRelease" + $nl +
             'https://github.com/microsoft/DirectXShaderCompiler' + $nl + ('=' * 79) + $nl + $nl +
-            'The two files are Microsoft''s, unchanged, as its release of the DirectX Shader' + $nl +
-            'Compiler ships them. The licence files of that release follow, as they are.' + $nl
+            'Microsoft''s, unchanged, as its release of the DirectX Shader Compiler ships' + $nl +
+            'it. The licence of that release follows, as it is.' + $nl
     if ($licencePaths.Count -eq 0) {
         $tail += $nl + '[THE LICENCE TEXTS ARE MISSING: this is a test bundle, NOT FOR RELEASE.]' + $nl
     }
@@ -569,7 +601,7 @@ try {
 
     if ($TestWithoutDxcLicences) {
         $nf = "NOT FOR RELEASE.`n`nThis bundle was staged for a test without the licence files of the DirectX`n" +
-              "Shader Compiler (dxcompiler.dll, dxil.dll). Do not publish or share it.`n"
+              "Shader Compiler ($dxcNames). Do not publish or share it.`n"
         [System.IO.File]::WriteAllBytes((Join-Path $Stage 'NOT-FOR-RELEASE.txt'), [RallyStageUtil]::Crlf([System.Text.Encoding]::ASCII.GetBytes($nf)))
         $expected.Add('NOT-FOR-RELEASE.txt')
     }
@@ -594,6 +626,7 @@ try {
     $missing = @($expected | Where-Object { $rel -notcontains $_ })
     if ($extra.Count -gt 0) { Fail "not on the allow-list: $($extra -join ', ')" }
     if ($missing.Count -gt 0) { Fail "missing from the stage: $($missing -join ', ')" }
+    if ($dxcAlone -and @($rel | Where-Object { $_ -match '(^|/)dxil\.dll$' }).Count -gt 0) { Fail "dxil.dll is in the stage: it does not ship with DXC $dxcRelease" }
 
     # game data, settings, logs, caches, shaders, debug files: by folder and by name
     $badName = '(^|/)(assets|extracted|generated|dlc|game|gamedata|logs|cache|saves|shader_work|shader_capture|rl_shaders|rl_frames|media|58410AC2|000D0000)(/|$)|' +
@@ -779,6 +812,12 @@ try {
         if (-not $title.StartsWith("$TitleStamp$TreeVer")) { Fail "the window title is '$title', expected it to start with '$TitleStamp$TreeVer'" }
         if ($logs.Count -eq 0) { Fail 'the staged exe wrote no log' }
         if ($errLines.Count -gt 0) { Fail "$($errLines.Count) [error]/[critical] line(s) in the boot log, the first: $($errLines[0]) (compare with the same run from the build tree; the log is in $bootRoot\logs)" }
+        # How the shaders were signed, in the exe's own words.
+        $signed = [string]@($lines | Where-Object { $_ -match 'dxcompiler\.dll .* signs shaders' } | ForEach-Object { $_ -replace '^.*?rl_plume: ', '' })[0]
+        if ($signed) { Info $signed }
+        if ($dxcAlone -and ($signed -notmatch 'by itself' -or $signed -match 'loaded all the same|does not work')) {
+            Fail "with DXC $dxcRelease the exe should sign shaders with no dxil.dll; its log says: '$signed'"
+        }
         if (-not $shaderFile) { Fail "the staged exe built no shader file (cache\rally_shaders.bin): the shader compiler did not work from the bundle" }
         Remove-Item -LiteralPath $BootDir, $ScratchDir -Recurse -Force
     }

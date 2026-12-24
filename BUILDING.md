@@ -144,10 +144,9 @@ native renderer is checked against. See `docs/NOTES_native_renderer_plan.md`.
 It needs the game's shaders translated, on the machine that has the game. The
 game does that itself: XenosRecomp's translator is built in
 (`thirdparty/xenosrecomp`, `src/rl_shader_build.cpp`), and with the DirectX
-shader compiler's two libraries beside the executable (`dxcompiler.dll` and
-`dxil.dll`, from a DirectXShaderCompiler release or from
-`thirdparty/dxc-bin/bin/x64` of a XenosRecomp checkout) a shader that
-`rally_shaders.bin` does not have is translated and compiled the first time the
+shader compiler beside the executable (`dxcompiler.dll` of a DirectXShaderCompiler
+release; one before 1.8.2505 needs that release's `dxil.dll` too, for Direct3D 12;
+`RELEASING.md` says why) a shader that `rally_shaders.bin` does not have is translated and compiled the first time the
 game creates it, on threads of its own, and the file is written to the cache
 folder (`[Storage] cache_path` in `rally.ini`, `cache` beside the executable by
 default) when they are done. A file beside the executable, where earlier builds
@@ -158,9 +157,10 @@ its shaders as it starts: a first run builds them in about five seconds on a
 twelve-thread processor, while the boot screens show with "Preparing shaders:
 n of m" at the bottom left. Only the form the renderer in use needs is built
 (DXIL for D3D12, SPIR-V for Vulkan); the other is added by the first run that
-needs it. Without the two libraries the game draws only what the file already
-has, and when the file has nothing usable either, a message box names the two
-files and the game ends. Windows only so far.
+needs it. Without the compiler the game draws only what the file already has, and
+when the file has nothing usable either, a message box says which file is missing
+and the game ends. Windows only so far. `RL_TEST_DXC_VERSION=1.8.2505.0` takes
+`dxcompiler.dll` for one of that release, whatever it is.
 
 The same file can be made ahead of time, which is how the translator is
 worked on:

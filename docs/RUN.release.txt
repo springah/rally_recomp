@@ -8,8 +8,8 @@ Releases, source and bug reports: https://github.com/springah/rally_recomp
 
 UNZIP IT FIRST
   Unzip the whole folder somewhere you can write to (your Documents, or a
-  games folder; not Program Files). Keep rally.exe, dxcompiler.dll and
-  dxil.dll together in that folder: the game needs all three.
+  games folder; not Program Files). Keep rally.exe and every .dll file that
+  came with it together in that folder: the game needs them.
 
 ADD YOUR GAME
   SEGA Rally Online Arcade is an XBLA title, so there is no disc. What you
@@ -59,9 +59,9 @@ REQUIREMENTS
   - A processor with AVX2 (most from 2013 to 2015 on; not every Pentium or
     Celeron). Without it the game will not start.
   - About 1.5 GB of space for the game, next to rally.exe.
-  Nothing else to install. The game is rally.exe; dxcompiler.dll and
-  dxil.dll beside it are Microsoft's DirectX Shader Compiler, which the game
-  uses to prepare its shaders.
+  Nothing else to install. The game is rally.exe; dxcompiler.dll
+  beside it (with dxil.dll, if there is one) is Microsoft's DirectX Shader
+  Compiler, which the game uses to prepare its shaders.
 
 CONTROLS
   An Xbox controller is read as the console reads it (left stick steers,
@@ -245,10 +245,10 @@ WHERE THINGS ARE
     the newest 20 are kept.
 
 IF SOMETHING IS MISSING
-  - "the shader compiler is missing": dxcompiler.dll or dxil.dll is not next
+  - "the shader compiler is missing": a .dll file of the download is not next
     to rally.exe (some antivirus programs move files away, and some unzip
-    tools leave files out). Unzip the download again, keep the three files
-    together and start the game again.
+    tools leave files out). Unzip the download again, keep its files together
+    and start the game again.
   - "could not start its graphics": this PC offered neither Direct3D 12 nor
     Vulkan. Install the latest driver for your graphics card from its maker
     (AMD, Intel or NVIDIA) and start the game again.
@@ -280,8 +280,9 @@ STATUS - THIS IS AN EARLY BUILD
 LICENCES
   This build links third-party open-source components (including FFmpeg and
   libmspack under the LGPL-2.1) and ships Microsoft's DirectX Shader Compiler
-  (dxcompiler.dll, dxil.dll). Their licences, and the LGPL's written offer of
-  source, are in THIRD-PARTY-NOTICES.txt beside this file.
+  (dxcompiler.dll, and dxil.dll if it is there). Their licences, and the
+  LGPL's written offer of source, are in THIRD-PARTY-NOTICES.txt beside this
+  file.
 
 Built with heavy use of AI tooling. Hobby project, no warranty. SEGA owns all
 rights to SEGA Rally Online Arcade.

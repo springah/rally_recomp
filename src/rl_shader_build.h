@@ -30,9 +30,23 @@ struct Built {
     std::vector<Element> elements;                                 // a vertex shader's inputs
 };
 
-// Whether shaders can be built here: the compiler's library (dxcompiler.dll,
-// with dxil.dll, beside the executable) is there and loads. Asked once.
+// Whether shaders can be built here: the compiler's library (dxcompiler.dll beside the
+// executable) is there and loads. Asked once. Enough for Vulkan.
 bool Available();
+
+#if defined(_WIN32)
+// D3D12 takes signed shaders only. A compiler older than release 1.8.2505 needs dxil.dll
+// beside the executable for that; from that release on it signs by itself and no dxil.dll
+// is loaded, whether one is there or not.
+struct Signing {
+    bool works = false;         // a small shader was made and signed
+    bool by_itself = false;     // the compiler is of a release that does without dxil.dll
+    bool dxil_loaded = false;   // a dxil.dll is in the program all the same
+    std::string version;        // of dxcompiler.dll
+    std::string error;
+};
+Signing SignsDxil();
+#endif
 
 // Translates the container (the bytes the game hands to
 // D3DDevice_CreateVertexShader / _CreatePixelShader) and compiles it: SPIR-V
