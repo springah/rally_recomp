@@ -373,6 +373,9 @@ try {
     }
     $static = Get-CacheValue $cache 'RALLY_STATIC_RUNTIME'
     if ($static -notin 'ON', 'TRUE', '1') { Fail "$Build has RALLY_STATIC_RUNTIME=${static}: the bundle is one exe with the SDK runtime linked in (configure with it ON, the default)" }
+    # The scripted checks' hooks: asked here, and looked for in the exe below, which may be older than the cache.
+    $hooks = Get-CacheValue $cache 'RECOMP_TEST_HOOKS'
+    if ($hooks -and $hooks -notin 'OFF', 'FALSE', 'NO', 'N', '0') { Fail "$Build has RECOMP_TEST_HOOKS=${hooks}: that is a build for the scripted checks (configure with -DRECOMP_TEST_HOOKS=OFF and rebuild it)" }
     Info "build tree: Release, RALLY_STATIC_RUNTIME on, configured at $cacheVer for this checkout, SDK and ports_menu = the submodules"
 
     # --- the exe: the version it was built with --------------------------------
