@@ -111,6 +111,7 @@ set(RALLY_SOURCES
     src/rl_wheel.cpp
     # The pad's left stick as steering: dead zone, speed ([Controller] in rally.ini).
     src/rl_stick.cpp
+    src/rl_commit.cpp
     # --prepare: unpacks the player's XBLA package (extract_game.py's reader, in
     # C++), as daytona_recomp's dt_prepare.
     src/rl_prepare.cpp
@@ -279,6 +280,17 @@ if(RALLY_TEST_VERSION)
 else()
     target_compile_definitions(rally PRIVATE RALLY_VERSION=${PROJECT_VERSION})
 endif()
+
+# The commit the program is built from, looked up at every build: scripts/stage_release.ps1
+# refuses a program that was not built from the commit it stages.
+set(RALLY_COMMIT_DIR "${CMAKE_BINARY_DIR}/rally_commit")
+add_custom_target(rally_commit
+    COMMAND "${CMAKE_COMMAND}" "-DROOT=${CMAKE_CURRENT_SOURCE_DIR}" "-DOUT=${RALLY_COMMIT_DIR}/rally_commit_id.h"
+        -P "${CMAKE_CURRENT_SOURCE_DIR}/scripts/write_commit.cmake"
+    BYPRODUCTS "${RALLY_COMMIT_DIR}/rally_commit_id.h"
+    COMMENT "Looking up the commit" VERBATIM)
+add_dependencies(rally rally_commit)
+target_include_directories(rally PRIVATE "${RALLY_COMMIT_DIR}")
 
 # For the scripted checks only: the switches that put a function of their own in front
 # of the system's (src/rl_plume_surface.cpp). Never in a release: a virus scanner may

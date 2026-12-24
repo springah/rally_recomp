@@ -9,6 +9,7 @@
 #include "launcher/launcher_dialog.h"
 #include "rl_achievements.h"
 #include "rl_aspect.h"
+#include "rl_commit.h"
 #include "rl_hud.h"
 #include "rl_menu.h"
 #include "rl_null_audio.h"
@@ -625,6 +626,7 @@ class RallyApp : public rex::ReXApp {
     } else {
       config.audio_factory = REX_AUDIO_BACKEND(rl_null_audio::ResilientAudioSystem);
     }
+    REXLOG_WARN("{}", RallyCommitStamp());
     rl_settings::LogWarnings();   // what rally.ini said that was not understood
     rl_stick::Start();
     rl_settings::RemoveOldLogs();   // this run's own is open by now and counts as the newest

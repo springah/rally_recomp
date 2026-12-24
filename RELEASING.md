@@ -98,7 +98,11 @@ A newer DXC release works the same way; run the game with its DLLs first.
    The checkout has to be exactly one commit: the script refuses when anything is
    changed or added, or a submodule is not at the recorded commit. It writes that
    commit's id into `SEGA-Rally-Online-Arcade-PC-vX.Y.Z.commit.txt`, beside the zip
-   and not in it. A new commit means building and staging again. For a try,
+   and not in it. A new commit means building and staging again, also when it changed
+   documents only: every build writes its commit into `rally.exe` (a few seconds,
+   `scripts\write_commit.cmake`; it is also in the log), and the script refuses an exe
+   from another commit or from a changed checkout. What no commit vouches for is
+   `generated\`: the recompiled game code is not in git. For a try,
    `-Rehearsal` stages all the same; the zip is then named
    `SEGA Rally Online Arcade PC REHEARSAL DO NOT UPLOAD`.
 6. **Hand checks before publishing** (about ten minutes):

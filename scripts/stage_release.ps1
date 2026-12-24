@@ -25,7 +25,8 @@
     CMakeCache.txt and the version stamped into the exe; the build tree is a Release build
     of this checkout against the pinned SDK and ports_menu submodules, without
     RECOMP_TEST_HOOKS; nothing in the checkout is changed or added and every submodule is
-    at the recorded commit, unchanged; the exe is not running;
+    at the recorded commit, unchanged; the exe was built from that commit; the exe is not
+    running;
     THIRD-PARTY-NOTICES.txt is what scripts\gen_third_party_notices.sh writes now; the two
     DXC DLLs are Microsoft-signed, from one DXC release, and their licence files are there;
     the staged tree is exactly the allow-list; nothing in it is named like a game file, an
@@ -443,6 +444,15 @@ try {
         }
         Info "the submodule is at the commit the binaries were built from ($($gm.Groups[1].Value))"
     }
+    # The commit written into the exe by its build (scripts\write_commit.cmake) has to be the one staged.
+    $from = [regex]::Match($exeText, 'rally built from commit ([0-9a-f]+|unknown)(\+changed)?\.')
+    $wrongBuild = ''
+    if (-not $from.Success) { $wrongBuild = "$GameExe does not say which commit it was built from" }
+    elseif ($from.Groups[2].Success) { $wrongBuild = "$GameExe was built from a checkout with changes, at $($from.Groups[1].Value)" }
+    elseif ($from.Groups[1].Value -ne $Commit) { $wrongBuild = "$GameExe was built from $($from.Groups[1].Value), the checkout is at $Commit" }
+    if ($wrongBuild -and $Rehearsal) { Warn $wrongBuild }
+    elseif ($wrongBuild) { Fail "${wrongBuild}: build it again (scripts\incbuild.ps1)" }
+    else { Info "$GameExe was built from that commit" }
 
     # --- the output folder: git-ignored when inside the repo -------------------
     if ((Slash $Out).StartsWith((Slash $Root) + '/', [System.StringComparison]::OrdinalIgnoreCase) -and (Get-Command git -ErrorAction SilentlyContinue)) {
