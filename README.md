@@ -66,6 +66,13 @@ The SDK, the renderer's library and the settings menu
 [BUILDING.md](BUILDING.md) has the prerequisites, the game files and the steps
 by hand.
 
+## What it needs
+
+Windows 10 or 11 (64 bit), a graphics card with Direct3D 12 or Vulkan, a
+processor with AVX2 (most from 2013 to 2015 on; not every Pentium or Celeron;
+without it the game will not start), about 1.5 GB of space, and your own copy of
+the game.
+
 ## First start
 
 Started with no game in place, `rally.exe` opens a set-up window that asks
@@ -92,8 +99,10 @@ property of SEGA. This project is not affiliated with, endorsed by, or connected
 to SEGA in any way.
 
 - **No game data is distributed.** No content package, no game executable, no
-  textures, no audio, no artwork. The port is inert without a package you
-  provide.
+  textures, no audio, no artwork off the console. The port is inert without a
+  package you provide. The only game-derived files in this repository are the
+  application icon, for identification, and one screenshot of the port running,
+  to show what it does.
 - **The recompiled C++ is produced on your machine, from your own package.** It
   is a translation of SEGA's executable code, so it belongs to you no more than
   the game does. Don't redistribute it.
