@@ -99,14 +99,27 @@ COMPONENTS+=(
 )
 COMPONENTS+=(${COMPONENTS_AT_END[@]+"${COMPONENTS_AT_END[@]}"})
 
-# Components linked by the SDK that vendor no licence file. Named rather than
-# guessed at: quoting a licence text this tree does not contain would be worse
-# than admitting the gap.
+# Components linked by the SDK whose licence text stands in a source file, not in a
+# file of its own: taken from there word for word.
+# component | licence | upstream | file (relative to $SDK) | first line | last line
+# (first line: the first one that holds this text; last line: the first one from there
+# on that holds that text; plain text, no patterns)
+FROM_SOURCE=(
+  "picosha2 (SHA-256)|MIT|https://github.com/okdshin/PicoSHA2|thirdparty/picosha2/picosha2.h|The MIT License (MIT)|THE SOFTWARE."
+  "stb_image (pictures)|MIT or public domain|https://github.com/nothings/stb|thirdparty/stb/stb_image.h|This software is available under 2 licenses|WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."
+  "TinySHA1 (SHA-1)|see text|https://github.com/mohaps/TinySHA1|thirdparty/crypto/TinySHA1.hpp|TinySHA1 - a header only implementation|Modified for use by Xenia"
+  "rijndael-alg-fst (AES)|public domain|(vendored in the SDK)|thirdparty/crypto/rijndael-alg-fst.c|rijndael-alg-fst.c|EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
+  "RenderDoc's interface, renderdoc_app.h (RenderDoc is not included)|MIT|https://github.com/baldurk/renderdoc|thirdparty/renderdoc/renderdoc_app.h|The MIT License (MIT)|THE SOFTWARE."
+  "DXBCChecksum, derived from the RSA Data Security, Inc. MD5 Message Digest Algorithm|see text|https://github.com/GPUOpen-Archive/common-src-ShaderUtils|thirdparty/dxbc/DXBCChecksum.cpp|Copyright 2008-2016 (c), Advanced Micro Devices|documentation and/or software."
+)
+
+# Components whose files carry no licence text. Named rather than guessed at: quoting a
+# licence text this tree does not contain would be worse than admitting the gap.
 UNRESOLVED=(
-  "picosha2 (MIT upstream)"
-  "stb (MIT / public domain upstream)"
-  "DirectXShaderCompiler interface headers, dxcapi.h (University of Illinois/NCSA upstream; the same project as the two DLLs below, whose release licence texts are appended in the zip)"
-  "disruptorplus, disasm, dxbc, pe, ffmpeg-overlay (SDK-local helpers)"
+  "DirectXShaderCompiler interface headers, dxcapi.h and DxbcConverter.h (declarations only): \"distributed under the University of Illinois Open Source License. See LICENSE.TXT for details\"; that file is not beside them"
+  "disruptorplus (a queue, headers only): no copyright line and no licence in its files"
+  "pe_image.h (the layout of Windows program files): \"Copyright (c) Microsoft Corporation. All rights reserved.\" and no licence"
+  "DXBCChecksum: AMD's copyright line comes with no licence of AMD's in the file; the RSA text below is the only one there"
 )
 
 emit() {
@@ -149,6 +162,10 @@ emit() {
     IFS='|' read -r name lic url _path <<<"$entry"
     printf '  %-66s %-22s %s\n' "$name" "$lic" "$url"
   done
+  for entry in "${FROM_SOURCE[@]}"; do
+    IFS='|' read -r name lic url _path _first _last <<<"$entry"
+    printf '  %-66s %-22s %s\n' "$name" "$lic" "$url"
+  done
   echo
   echo "  Shipped beside the executable as separate files (not linked in):"
   for entry in ${SHIPPED_BESIDE[@]+"${SHIPPED_BESIDE[@]}"}; do
@@ -161,9 +178,8 @@ emit() {
   echo "  that ends before \"DIRECTX SHADER COMPILER\" is the source repository's,"
   echo "  without them."
   echo
-  echo "  Linked components whose licence text is not vendored in the SDK tree, and"
-  echo "  which therefore are NOT reproduced below (upstream licence named for"
-  echo "  reference only -- this gap should be closed in the SDK):"
+  echo "  Compiled in, but no licence text comes with their files, so that none is"
+  echo "  reproduced below; what the files do say:"
   for u in "${UNRESOLVED[@]}"; do echo "    - $u"; done
   echo
 
@@ -182,6 +198,26 @@ emit() {
       cat "$path"
     else
       echo "  [licence text not found at $path -- see $url]"
+      missing=$((missing + 1))
+    fi
+    echo
+  done
+  for entry in "${FROM_SOURCE[@]}"; do
+    IFS='|' read -r name lic url path first last <<<"$entry"
+    echo
+    echo "==============================================================================="
+    echo "$name"
+    echo "$lic -- $url"
+    echo "As it stands in the SDK's $path:"
+    echo "==============================================================================="
+    echo
+    # index(), not a pattern: the texts are looked for as they are. Both must be there.
+    if ! FIRST="$first" LAST="$last" awk '
+        !on && index($0, ENVIRON["FIRST"]) { on = 1 }
+        on { print }
+        on && index($0, ENVIRON["LAST"]) { done = 1; exit }
+        END { exit done ? 0 : 1 }' "$SDK/$path"; then
+      echo "ERROR: $SDK/$path no longer holds the licence text looked for ($name)" >&2
       missing=$((missing + 1))
     fi
     echo
