@@ -14,6 +14,7 @@
 // race: rl_wheel.cpp); "80:Stick=0.35" holds the stick there instead, from then on
 // (-1 left .. 1 right). With no pad and no keyboard driver
 // answering for user 0, the script's pad is reported as connected.
+// RL_AUTOPILOT_USER=1 (to 3): the script has the second pad (to the fourth) instead.
 
 #include "rally_init.h"
 #include "rl_pause.h"
@@ -110,9 +111,13 @@ const Script& TheScript() {
 // right trigger u8 @7, left stick X s16 @8; 16 bytes in all.
 void AfterGetState(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state_ea) {
     const Script& script = TheScript();
-    if (!script.on || user != 0 || state_ea == 0) return;
+    static const uint32_t whose = [] {
+        const char* v = std::getenv("RL_AUTOPILOT_USER");
+        return v != nullptr ? uint32_t(std::atoi(v)) & 3 : 0;
+    }();
+    if (!script.on || user != whose || state_ea == 0) return;
     if (ctx.r3.u32 != 0) {
-        // Nothing answered for user 0: report the script's pad, at rest.
+        // Nothing answered for this user: report the script's pad, at rest.
         std::memset(base + state_ea, 0, 16);
         ctx.r3.u64 = 0;
     }

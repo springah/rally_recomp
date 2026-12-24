@@ -667,6 +667,10 @@ void Shift(uint8_t* base, uint32_t model, uint32_t car, bool with_wheel) {
 
 }  // namespace
 
+// (Player 1 always has the first pad here. The game would take another one, but it asks
+// for a signed-in profile first, and the SDK signs in the first user only: Start on the
+// second pad ends at "A gamer profile is required to play", RL_AUTOPILOT_USER=1. Should
+// that change, the pad's number is at +112 of the entry kActiveDevice is +52 of.)
 uint32_t PadOfPlayer1(const uint8_t* base, uint32_t driver, uint32_t actions) {
     const uint32_t player = Follow(base, driver + 4), record = g_record.load();
     if (record == 0 || player != kPlayers || actions != player + 8 || LocalPlayer(base, player) != 0) return 0;
