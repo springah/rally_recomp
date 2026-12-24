@@ -220,7 +220,8 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << (deck ? "resolution = 1280x800\n" : "resolution = 1920x1080\n")
        << "fullscreen = false\n"
        << "monitor = 0\n"
-       << "# true shows the picture without tearing; it does not slow the game.\n"
+       << "# true shows the picture without tearing, where the screen can do that\n"
+       << "# without waiting.\n"
        << "vsync = true\n"
        << "# Pictures per second. game = what the game itself does (60 in the menus,\n"
        << "# 30 in a race), 60 = 60 in a race too, display = as many as the display\n"
