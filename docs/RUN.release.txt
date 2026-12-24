@@ -42,6 +42,11 @@ TO PLAY
   Double-click rally.exe. Once the game is in place it starts straight away;
   the set-up window only appears when there is no game to play.
 
+  Windows may say "Windows protected your PC" at the first start: rally.exe is
+  not signed, and few people have started it yet. Check that the zip came from
+  the address above, and its SHA-256 if you like (the .sha256 file beside the
+  download); then "More info" and "Run anyway" start it.
+
   The FIRST start prepares the game's shaders for your graphics card: the
   boot screens show "Preparing shaders: n of m" at the bottom left for a few
   seconds (longer on a slow processor). The result is kept in the cache
@@ -51,6 +56,9 @@ TO PLAY
 REQUIREMENTS
   - Windows 10/11 x64 with a Direct3D 12 GPU. When Direct3D 12 is not
     there, the game tries Vulkan by itself.
+  - A processor with AVX2 (most from 2013 to 2015 on; not every Pentium or
+    Celeron). Without it the game ends at once.
+  - About 1.5 GB of space for the game, next to rally.exe.
   Nothing else to install. The game is rally.exe; dxcompiler.dll and
   dxil.dll beside it are Microsoft's DirectX Shader Compiler, which the game
   uses to prepare its shaders.
@@ -147,7 +155,8 @@ STEERING WHEEL (NEW; NOBODY HAS TRIED IT WITH A REAL WHEEL YET)
   A useful report: which wheel, its rotation, what happened at each of the four
   steps, and the newest file from logs\ of a run with "Wheel log" on (F4 >
   Debug), in which you turned the wheel, pressed each pedal and each button
-  once, and drove a race.
+  once, and drove a race. A longer list of what to try is in the source
+  repository: docs/WHEEL_TESTING.md.
 
 SETTINGS AND LOGS
   Press F4 for the settings; on a pad Start and Back together, or both sticks

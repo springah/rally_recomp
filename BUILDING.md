@@ -134,7 +134,7 @@ publishing. The version is `project(rally VERSION ...)` in `CMakeLists.txt`.
 - `scripts/capture_window.ps1 -ProcessId <pid> -OutFile <png>` saves a picture
   of the game's window, also when it is behind other windows.
 
-## The native renderer (being built)
+## The native renderer
 
 The game is drawn by the native renderer, `src/rl_plume.cpp`, by default: the
 boot screens, the title, the menus and a race. `--gpu_plugin=xenos` on the
