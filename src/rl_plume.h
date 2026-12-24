@@ -39,8 +39,7 @@ enum class VsyncOffGives { kTearing, kNoTearing, kWaiting };
 VsyncOffGives WhatVsyncOffGives();
 // Which screen the window is on, asked for now and then on the window's thread
 // (0 = not known). When it is another one than before, the present mode is chosen
-// again for it (Vulkan, unless V-Sync is on and has mailbox), and WhatVsyncOffGives
-// says what that came to.
+// again for it (Vulkan), and WhatVsyncOffGives says what that came to.
 void WindowIsOn(uint64_t screen);
 // The window as the swap chain has it, in pixels (0x0 before there is one).
 void WindowPixels(uint32_t& width, uint32_t& height);

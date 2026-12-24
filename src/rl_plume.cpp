@@ -1494,15 +1494,12 @@ void FollowVsyncSetting() {
 // The window is on another screen (WindowIsOn). Plume asks a surface for its
 // present modes once, when it is made, so the choice made for the first screen
 // (EnsureSwapchain) would stay, and with it what the settings say about it. On
-// D3D12 every screen has the same. With V-Sync on and mailbox nothing is made again
-// either: that is the best there is, and the old surface goes before the new one is
-// there, a risk for nothing. Switching V-Sync off chooses anew (FollowVsyncSetting).
-// (daytona_recomp's FollowScreen.)
+// D3D12 every screen has the same. V-Sync on chooses by the screen too: mailbox, or
+// what there is without it. (daytona_recomp's FollowScreen.)
 void FollowScreen() {
     if (!g_screen_changed.load(std::memory_order_relaxed)) return;
     g_screen_changed.store(false, std::memory_order_relaxed);
     if (g_swapchain == nullptr || std::string_view(g_backend) == "D3D12") return;
-    if (g_swapchain_tear_free && std::string_view(g_swapchain->getPresentModeName()) == "mailbox") return;
     LetSwapchainGo("the window is on another screen");
 }
 
@@ -1537,13 +1534,14 @@ bool EnsureSwapchain() {
     const bool d3d12 = std::string_view(g_backend) == "D3D12";
     plume::RenderSwapChainDesc sc(g_window, kColorFormat, (tear_free && !d3d12) ? 3 : 2, d3d12, 2);
     // RL_TEST_NO_IMMEDIATE (Vulkan)=1: as if there were no immediate mode; =2: nor a
-    // mailbox one; =3: an immediate one, but no mailbox.
-    static const int test_modes = [] {
-        const char* v = std::getenv("RL_TEST_NO_IMMEDIATE");
-        return v == nullptr ? 0 : std::atoi(v);
-    }();
+    // mailbox one. RL_TEST_NO_MAILBOX=1, with V-Sync on: as if this screen had no
+    // mailbox mode; =2: as if RL_TEST_OTHER_SCREEN's had none.
+    const auto number = [](const char* v) { return v == nullptr ? 0 : std::atoi(v); };
+    static const int test_modes = number(std::getenv("RL_TEST_NO_IMMEDIATE"));
+    static const int test_mailbox = number(std::getenv("RL_TEST_NO_MAILBOX"));
     const int test = g_test_screen_moved ? 0 : test_modes;
-    sc.preferMailbox = tear_free && !d3d12 && test != 3;
+    const bool hide_mailbox = test_mailbox == (g_test_screen_moved ? 2 : 1);
+    sc.preferMailbox = tear_free && !d3d12 && !hide_mailbox;
     if (!d3d12) TestRefuseSurfaces(g_swapchain_reason);
     bool no_surface = false;
     const auto create = [&] {
@@ -1572,7 +1570,7 @@ bool EnsureSwapchain() {
     // the same.)
     VsyncOffGives gives = VsyncOffGives::kTearing;
     if (chain != nullptr && !chain->isEmpty() && !tear_free && !d3d12 &&
-        (test == 1 || test == 2 || std::string_view(chain->getPresentModeName()) != "immediate")) {
+        (test > 0 || std::string_view(chain->getPresentModeName()) != "immediate")) {
         const auto again = [&](bool mailbox) {
             chain.reset();   // a window takes only one surface at a time
             sc.textureCount = mailbox ? 3 : 2;
