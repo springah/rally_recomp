@@ -205,7 +205,8 @@ Built so far, each taken from daytona_recomp:
   log says which, and so does a line "V-Sync now" on the Display page. On another
   screen the choice is made again, with V-Sync on or off (Vulkan; the window's screen
   is asked for every two seconds; tried with a pretended second screen only). A
-  window that gives no surface is asked again at the next picture
+  window that gives no surface (or, on D3D12, no swap chain) is asked again at the
+  next picture, and a swap chain that could not be resized is made anew
   (`src/rl_plume_surface.cpp`). Tried only with refusals made on purpose, not with a
   driver that really refused.
 

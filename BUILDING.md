@@ -260,10 +260,12 @@ Switches for looking into the native renderer (environment variables):
   `RL_TEST_NO_MAILBOX=1` does the same for V-Sync on: no mailbox on the first screen
   (the log has to say that the picture may tear), with `=2` none on the other one.
   The log names the mode taken before and after the move.
-  `RL_TEST_NO_SURFACE=<n>:<word>` (Vulkan only) refuses the window's next `n`
-  surfaces, from the first swap chain on whose reason in the log has the word in it
-  (`first frame`, `V-Sync changed`, `another screen`, `set-up window`): one log line
-  for each, and then the picture is back.
+  `RL_TEST_NO_SURFACE=<n>:<word>` refuses the window's next `n` surfaces (on D3D12
+  the swap chains), from the first swap chain on whose reason in the log has the
+  word in it (`first frame`, `set-up window`, `resize failed`; on Vulkan also
+  `V-Sync changed` and `another screen`): one log line for each, and then the picture
+  is back. `RL_TEST_NO_RESIZE=<n>` lets the next `n` resizes fail: the swap chain has
+  to be made anew.
 - `RL_FORCE_INTERVAL=<n>` puts that presentation interval in force whatever
   `[Display] refresh_rate` says (1 = every vblank, 2 = every second one).
   `RL_TICK_CAP=1` gives the race's step counter the game's own limit back, and

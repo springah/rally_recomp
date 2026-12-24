@@ -1510,14 +1510,14 @@ bool EnsureSwapchain() {
         if (!g_swapchain->needsResize()) return true;
         WaitForFramesInFlight();
         g_backbuffer_fbs.clear();
-        if (g_swapchain->resize() || std::string_view(g_backend) == "D3D12" || g_swapchain->getWidth() == 0 ||
-            g_swapchain->getHeight() == 0) {
+        TestRefuseResize(*g_swapchain, std::string_view(g_backend) == "D3D12");
+        if (g_swapchain->resize() || g_swapchain->getWidth() == 0 || g_swapchain->getHeight() == 0) {
             RebuildBackbufferTargets();
             REXLOG_WARN("rl_plume: swap chain resized to {}x{}", g_swapchain->getWidth(), g_swapchain->getHeight());
             return !g_swapchain->needsResize();
         }
-        // The window has a size and yet it failed: this surface may not offer the
-        // present mode any more.
+        // The window has a size and yet it failed: on Vulkan this surface may not offer
+        // the present mode any more, on D3D12 the old pictures are gone by now.
         LetSwapchainGo("the resize failed");
     }
 #if defined(_WIN32) || defined(__linux__)
@@ -1542,7 +1542,7 @@ bool EnsureSwapchain() {
     const int test = g_test_screen_moved ? 0 : test_modes;
     const bool hide_mailbox = test_mailbox == (g_test_screen_moved ? 2 : 1);
     sc.preferMailbox = tear_free && !d3d12 && !hide_mailbox;
-    if (!d3d12) TestRefuseSurfaces(g_swapchain_reason);
+    TestRefuseSurfaces(g_swapchain_reason, d3d12);
     bool no_surface = false;
     const auto create = [&] {
         auto made = g_queue->createSwapChain(sc);
@@ -1552,7 +1552,8 @@ bool EnsureSwapchain() {
     };
     auto chain = create();
     if (chain != nullptr) chain->setVsyncEnabled(tear_free);
-    // A Vulkan swap chain is born empty; its images appear on the first resize.
+    // A Vulkan swap chain is born empty; its images appear on the first resize. A D3D12
+    // one is empty only when it could not be created, and then stays so.
     if (chain != nullptr && chain->isEmpty()) chain->resize();
     // Vulkan with no mailbox mode on this surface: plume fell back to the mode
     // that waits for the display, which would pace the game; tearing instead.
