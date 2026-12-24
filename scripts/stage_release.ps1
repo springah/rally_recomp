@@ -23,7 +23,7 @@
     It refuses unless -Version matches project() in CMakeLists.txt, the build tree's
     CMakeCache.txt and the version stamped into the exe; the build tree is a Release build
     of this checkout against the pinned SDK and ports_menu submodules, without
-    RECOMP_TEST_HOOKS; the exe is not running;
+    RECOMP_TEST_HOOKS; ports_menu and plume are at the recorded commits, unchanged; the exe is not running;
     THIRD-PARTY-NOTICES.txt is what scripts\gen_third_party_notices.sh writes now; the two
     DXC DLLs are Microsoft-signed, from one DXC release, and their licence files are there;
     the staged tree is exactly the allow-list; nothing in it is named like a game file, an
@@ -362,14 +362,16 @@ try {
     if (-not $menuDir -or (Slash $menuDir) -ne ((Slash $Root) + '/thirdparty/ports_menu')) {
         Fail "$Build builds against '$menuDir', not the pinned thirdparty/ports_menu submodule (reconfigure without -DRALLY_PORTS_MENU_DIR)"
     }
-    # The exe does not say which commit of the library it holds, so the submodule at least has to be the recorded one, unchanged.
+    # The exe does not say which commits of these two it holds, so the submodules at least have to be the recorded ones, unchanged.
     if (Get-Command git -ErrorAction SilentlyContinue) {
-        $menuAt = [string](& git -C $Root submodule status -- thirdparty/ports_menu)
-        if ($LASTEXITCODE -ne 0 -or -not $menuAt.StartsWith(' ')) {
-            Fail "thirdparty/ports_menu is not at the recorded commit ('$menuAt'): git submodule update --init, then rebuild"
+        foreach ($sub in 'thirdparty/ports_menu', 'thirdparty/plume') {
+            $at = [string](& git -C $Root submodule status -- $sub)
+            if ($LASTEXITCODE -ne 0 -or -not $at.StartsWith(' ')) {
+                Fail "$sub is not at the recorded commit ('$at'): git submodule update --init, then rebuild"
+            }
+            $dirt = @(& git -C (Join-Path $Root $sub) status --porcelain)
+            if ($LASTEXITCODE -ne 0 -or $dirt.Count -gt 0) { Fail "$sub has local changes: $($dirt -join ', ')" }
         }
-        $menuDirt = @(& git -C (Join-Path $Root 'thirdparty\ports_menu') status --porcelain)
-        if ($LASTEXITCODE -ne 0 -or $menuDirt.Count -gt 0) { Fail "thirdparty/ports_menu has local changes: $($menuDirt -join ', ')" }
     }
     $static = Get-CacheValue $cache 'RALLY_STATIC_RUNTIME'
     if ($static -notin 'ON', 'TRUE', '1') { Fail "$Build has RALLY_STATIC_RUNTIME=${static}: the bundle is one exe with the SDK runtime linked in (configure with it ON, the default)" }
