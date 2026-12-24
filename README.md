@@ -71,7 +71,7 @@ by hand.
 Windows 10 or 11 (64 bit), a graphics card with Direct3D 12 or Vulkan, a
 processor with AVX2 (most from 2013 to 2015 on; not every Pentium or Celeron;
 without it the game will not start), about 1.5 GB of space, and your own copy of
-the game.
+the game. Everything so far ran on Windows 11; nobody has tried Windows 10 yet.
 
 ## First start
 

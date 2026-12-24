@@ -494,6 +494,7 @@ try {
     }
     # dxcompiler.dll is under this one, whatever else is named.
     if ($DxcLicenseFiles -notcontains 'LICENSE-LLVM.txt') { Fail "-DxcLicenseFiles has to name LICENSE-LLVM.txt, the licence of dxcompiler.dll" }
+    if (-not $dxcAlone -and $DxcLicenseFiles -notcontains 'LICENSE-MS.txt') { Fail "DXC $dxcRelease needs dxil.dll, and -DxcLicenseFiles has to name LICENSE-MS.txt, its licence" }
     foreach ($d in $PluginDlls) {
         $p = Join-Path $dllDir $d
         if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "no $d in $Dxc or $Dxc\bin\x64" }

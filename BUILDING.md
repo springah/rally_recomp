@@ -365,7 +365,7 @@ Switches for looking into the native renderer (environment variables):
   settings menu, for as long as it is open) or, under `--gpu_plugin=xenos`,
   while an overlay dialog has the keyboard, none of them reaches the game.
 - `RL_TEST_NO_DEVICE=1` acts as if neither D3D12 nor Vulkan were there, and
-  `RL_TEST_NO_COMPILER=1` as if the two compiler libraries were missing: for
+  `RL_TEST_NO_COMPILER=1` as if the shader compiler were missing: for
   seeing the start-up messages on a PC that has everything.
 - `RL_NOAUDIO=1` never opens a sound device (silent, for unattended runs), and
   with it `RL_AUDIO_DUMP=<file>` writes the game's front left and right sound

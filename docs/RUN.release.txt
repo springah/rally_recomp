@@ -55,7 +55,8 @@ TO PLAY
 
 REQUIREMENTS
   - Windows 10/11 x64 with a Direct3D 12 GPU. When Direct3D 12 is not
-    there, the game tries Vulkan by itself.
+    there, the game tries Vulkan by itself. Tried on Windows 11 only so
+    far, not on Windows 10.
   - A processor with AVX2 (most from 2013 to 2015 on; not every Pentium or
     Celeron). Without it the game will not start.
   - About 1.5 GB of space for the game, next to rally.exe.
