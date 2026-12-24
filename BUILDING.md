@@ -257,9 +257,9 @@ Switches for looking into the native renderer (environment variables):
   the Display page have to say what is used instead.
   `RL_TEST_OTHER_SCREEN=<seconds>` with it moves the window, so to speak, to a
   screen that has them all: the choice has to be made again, and the line has to go.
-  `RL_TEST_NO_MAILBOX=1` does the same for V-Sync on: no mailbox on the first screen
-  (the log has to say that the picture may tear), with `=2` none on the other one.
-  The log names the mode taken before and after the move.
+  `RL_TEST_NO_MAILBOX=1` does the same for V-Sync on: no mailbox on the first screen,
+  with `=2` none on the other one. The log and the Display page have to say "May tear
+  on this screen", and "Waits for the screen" with `RL_TEST_NO_IMMEDIATE=1` as well.
   `RL_TEST_NO_SURFACE=<n>:<word>` refuses the window's next `n` surfaces (on D3D12
   the swap chains), from the first swap chain on whose reason in the log has the
   word in it (`first frame`, `set-up window`, `resize failed`; on Vulkan also

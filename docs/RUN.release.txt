@@ -182,8 +182,9 @@ SETTINGS AND LOGS
   level under [Diagnostics]. Most settings have a line of explanation above
   them.
 
-  V-Sync off cannot tear on every display. Where it cannot, the game takes the
-  nearest there is, and the Display page has a line "V-Sync now" that says what.
+  V-Sync does not come to the same on every display (with Vulkan): off cannot
+  always tear, and on may tear or wait. The game takes the nearest there is, and
+  the Display page then has a line "V-Sync now" that says what.
 
   For ten seconds after the start the picture shows the keys worth knowing;
   startup_hint = false under [Display] turns that off.

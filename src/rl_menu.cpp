@@ -99,14 +99,17 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
   menu.add_category("Display", [] {
     std::vector<Row> rows = SettingRows({"fullscreen", "window_size", "monitor", "vsync", "frame_rate",
                                          "internal_resolution", "aspect_ratio", "hud_position"});
-    // Off is not always what it says: under gamescope, for one.
-    if (const auto gives = rl_plume::WhatVsyncOffGives(); gives != rl_plume::VsyncOffGives::kTearing) {
-      rows.insert(rows.begin() + 4, Row::text("V-Sync now", [gives] {
-                    return std::string(gives == rl_plume::VsyncOffGives::kNoTearing
-                                           ? "No wait, but this screen never tears"
-                                           : "Still on: this screen always waits");
-                  }));
+    // The tick is not always what the screen can do: off under gamescope, on where there
+    // is no mailbox mode.
+    const char* now = nullptr;
+    switch (rl_plume::WhatVsyncGives()) {
+      case rl_plume::VsyncGives::kWhatItSays: break;
+      case rl_plume::VsyncGives::kOffNoTearing: now = "No wait, but this screen never tears"; break;
+      case rl_plume::VsyncGives::kOffWaiting: now = "Still on: this screen always waits"; break;
+      case rl_plume::VsyncGives::kOnMayTear: now = "May tear on this screen"; break;
+      case rl_plume::VsyncGives::kOnWaiting: now = "Waits for the screen"; break;
     }
+    if (now != nullptr) rows.insert(rows.begin() + 4, Row::text("V-Sync now", [now] { return std::string(now); }));
     return rows;
   });
   menu.add_category("Sound", [] { return SettingRows({"mute"}); });

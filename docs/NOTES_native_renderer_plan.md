@@ -202,9 +202,11 @@ Built so far, each taken from daytona_recomp:
   flag of each present on D3D12, a new swap chain on Vulkan.
   Off means a present that tears. A Vulkan display without one (gamescope) gets
   the nearest it has: mailbox, which does not wait, else FIFO, which does; the
-  log says which, and so does a line "V-Sync now" on the Display page. On another
-  screen the choice is made again, with V-Sync on or off (Vulkan; the window's screen
-  is asked for every two seconds; tried with a pretended second screen only). A
+  log says which, and so does a line "V-Sync now" on the Display page. On without
+  mailbox takes one that may tear, and only without that FIFO; the line is there then
+  too. On another screen the choice is made again, with V-Sync on or off (Vulkan;
+  the window's screen is asked for every two seconds; tried with pretended screens
+  only). A
   window that gives no surface (or, on D3D12, no swap chain) is asked again at the
   next picture, and a swap chain that could not be resized is made anew
   (`src/rl_plume_surface.cpp`). Tried only with refusals made on purpose, not with a

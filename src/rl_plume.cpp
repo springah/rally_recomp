@@ -233,7 +233,7 @@ uint32_t g_swapchain_refused = 0;
 // test.)
 std::atomic<bool> g_vsync_request{true};
 bool g_swapchain_tear_free = true;   // how g_swapchain presents: the setting as it was taken up
-std::atomic<VsyncOffGives> g_vsync_off_gives{VsyncOffGives::kTearing};   // EnsureSwapchain
+std::atomic<VsyncGives> g_vsync_gives{VsyncGives::kWhatItSays};   // EnsureSwapchain
 // The window is on another screen than when the swap chain was made (WindowIsOn).
 std::atomic<bool> g_screen_changed{false};
 std::atomic<bool> g_test_screen_moved{false};   // RL_TEST_OTHER_SCREEN
@@ -1534,8 +1534,8 @@ bool EnsureSwapchain() {
     const bool d3d12 = std::string_view(g_backend) == "D3D12";
     plume::RenderSwapChainDesc sc(g_window, kColorFormat, (tear_free && !d3d12) ? 3 : 2, d3d12, 2);
     // RL_TEST_NO_IMMEDIATE (Vulkan)=1: as if there were no immediate mode; =2: nor a
-    // mailbox one. RL_TEST_NO_MAILBOX=1, with V-Sync on: as if this screen had no
-    // mailbox mode; =2: as if RL_TEST_OTHER_SCREEN's had none.
+    // mailbox one (V-Sync off). RL_TEST_NO_MAILBOX=1, with V-Sync on: as if this
+    // screen had no mailbox mode; =2: as if RL_TEST_OTHER_SCREEN's had none.
     const auto number = [](const char* v) { return v == nullptr ? 0 : std::atoi(v); };
     static const int test_modes = number(std::getenv("RL_TEST_NO_IMMEDIATE"));
     static const int test_mailbox = number(std::getenv("RL_TEST_NO_MAILBOX"));
@@ -1557,7 +1557,7 @@ bool EnsureSwapchain() {
     if (chain != nullptr && chain->isEmpty()) chain->resize();
     // Vulkan with no mailbox mode on this surface: plume fell back to the mode
     // that waits for the display, which would pace the game; tearing instead.
-    if (chain != nullptr && !chain->isEmpty() && tear_free && !d3d12 &&
+    if (chain != nullptr && !chain->isEmpty() && tear_free && !d3d12 && test == 0 &&
         std::string_view(chain->getPresentModeName()) == "fifo") {
         chain->setVsyncEnabled(false);
         chain->resize();
@@ -1569,7 +1569,7 @@ bool EnsureSwapchain() {
     // image. Where that did not give mailbox either it is FIFO, and with two images
     // again: a third one is a picture more that waits its turn. (daytona_recomp does
     // the same.)
-    VsyncOffGives gives = VsyncOffGives::kTearing;
+    VsyncGives gives = VsyncGives::kWhatItSays;
     if (chain != nullptr && !chain->isEmpty() && !tear_free && !d3d12 &&
         (test > 0 || std::string_view(chain->getPresentModeName()) != "immediate")) {
         const auto again = [&](bool mailbox) {
@@ -1582,9 +1582,9 @@ bool EnsureSwapchain() {
             if (chain->isEmpty()) chain->resize();
             return !chain->isEmpty() && std::string_view(chain->getPresentModeName()) == "mailbox";
         };
-        gives = VsyncOffGives::kWaiting;
+        gives = VsyncGives::kOffWaiting;
         if (test < 2 && again(true)) {
-            gives = VsyncOffGives::kNoTearing;
+            gives = VsyncGives::kOffNoTearing;
         } else {
             again(false);
         }
@@ -1615,15 +1615,20 @@ bool EnsureSwapchain() {
         g_render_sems[i] = g_device->createCommandSemaphore();
     }
     RebuildBackbufferTargets();
-    g_vsync_off_gives.store(gives, std::memory_order_relaxed);
+    if (tear_free && !d3d12) {
+        const std::string_view mode = g_swapchain->getPresentModeName();
+        if (mode == "immediate") gives = VsyncGives::kOnMayTear;
+        if (mode == "fifo") gives = VsyncGives::kOnWaiting;
+    }
+    g_vsync_gives.store(gives, std::memory_order_relaxed);
     const char* how = tear_free ? "no tearing" : "tearing allowed";
-    if (gives == VsyncOffGives::kNoTearing) {
+    if (gives == VsyncGives::kOffNoTearing) {
         how = "V-Sync off was asked for, but this display offers no present that tears; the one that does not wait instead";
-    } else if (gives == VsyncOffGives::kWaiting) {
+    } else if (gives == VsyncGives::kOffWaiting) {
         how = "V-Sync off was asked for, but this display only offers a present that waits";
-    } else if (tear_free && !d3d12 && std::string_view(g_swapchain->getPresentModeName()) == "immediate") {
+    } else if (gives == VsyncGives::kOnMayTear) {
         how = "it may tear: V-Sync is on, but this display offers no present without tearing that does not wait";
-    } else if (tear_free && !d3d12 && std::string_view(g_swapchain->getPresentModeName()) == "fifo") {
+    } else if (gives == VsyncGives::kOnWaiting) {
         how = "no tearing; waits for the display when the game is ahead of it";
     }
     REXLOG_WARN("rl_plume: swap chain ready: {}x{}, {} images, {}{}", g_swapchain->getWidth(),
@@ -5794,8 +5799,11 @@ bool PresentOverlayOnly() {
 
 void SetVsync(bool on) { g_vsync_request.store(on); }
 bool Vsync() { return TearFreePresent(); }
-VsyncOffGives WhatVsyncOffGives() {
-    return Vsync() ? VsyncOffGives::kTearing : g_vsync_off_gives.load(std::memory_order_relaxed);
+VsyncGives WhatVsyncGives() {
+    const VsyncGives gives = g_vsync_gives.load(std::memory_order_relaxed);
+    // Just switched, and not taken up yet: nothing is known about the new choice.
+    const bool on = gives == VsyncGives::kOnMayTear || gives == VsyncGives::kOnWaiting;
+    return on == Vsync() ? gives : VsyncGives::kWhatItSays;
 }
 void WindowIsOn(uint64_t screen) {
     static std::atomic<uint64_t> last{0};
