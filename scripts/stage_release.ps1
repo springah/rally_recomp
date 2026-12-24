@@ -702,12 +702,15 @@ try {
         # The game data is read where it is; the saves go to a scratch folder; rally.ini,
         # cache\ (the shaders it builds) and logs\ are made beside the unzipped exe and go
         # with the boot folder.
+        # Nobody may be watching: no sound, and no message box that stays on the screen.
         $savedQuiet = $env:RL_NOAUDIO
+        $savedBoxes = $env:RECOMP_NO_BOXES
         try {
             $env:RL_NOAUDIO = '1'
+            $env:RECOMP_NO_BOXES = '1'
             $proc = Start-Process -FilePath (Join-Path $bootRoot $GameExe) -WorkingDirectory $bootRoot -PassThru `
                 -ArgumentList "--game_data_root=`"$BootGameData`"", "--user_data_root=`"$ScratchDir`""
-        } finally { $env:RL_NOAUDIO = $savedQuiet }
+        } finally { $env:RL_NOAUDIO = $savedQuiet; $env:RECOMP_NO_BOXES = $savedBoxes }
         $alive = $false; $resp = $false; $title = ''
         try {
             for ($i = 0; $i -lt $BootSeconds; $i++) {
