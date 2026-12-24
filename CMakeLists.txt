@@ -88,6 +88,7 @@ set(RALLY_SOURCES
     # docs/NOTES_native_renderer_plan.md.
     src/rl_imgui_blobs.cpp
     src/rl_plume.cpp
+    src/rl_plume_surface.cpp
     src/rl_settings.cpp
     src/rl_settings_rows.cpp
     src/rl_shader_build.cpp

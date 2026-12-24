@@ -203,8 +203,9 @@ Built so far, each taken from daytona_recomp:
   Off means a present that tears. A Vulkan display without one (gamescope) gets
   the nearest it has: mailbox, which does not wait, else FIFO, which does; the
   log says which, and so does a line "V-Sync now" on the Display page. On another
-  screen the choice is made again (Vulkan; the window's screen is asked for every
-  two seconds).
+  screen the choice is made again (Vulkan, unless V-Sync is on and has mailbox; the
+  window's screen is asked for every two seconds). A window that gives no surface is
+  asked again at the next picture (`src/rl_plume_surface.cpp`).
 
 **Internal resolution: built** (2026-12-22). `[Graphics]
 internal_resolution_scale` in `rally.ini`, Daytona's key: 1 to 6 times the

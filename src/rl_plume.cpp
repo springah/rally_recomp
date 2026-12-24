@@ -37,6 +37,7 @@
 #include "rl_device.h"
 #include "rl_frame_rate.h"
 #include "rl_hud.h"
+#include "rl_plume_surface.h"
 #include "rl_profile.h"
 #include "rl_shader_build.h"
 #include "rl_guest_mem.h"
@@ -223,6 +224,10 @@ std::unique_ptr<plume::RenderCommandSemaphore> g_render_sems[2];
 std::unique_ptr<plume::RenderSwapChain> g_swapchain;
 std::vector<std::unique_ptr<plume::RenderFramebuffer>> g_backbuffer_fbs;
 bool g_swapchain_warned = false;
+// Why the next swap chain is made, and the tries in a row in which the window gave no
+// surface, or no swap chain on it.
+const char* g_swapchain_reason = "first frame";
+uint32_t g_swapchain_refused = 0;
 // [Display] vsync from rally.ini: a picture without tearing. It may change while
 // the game runs (FollowVsyncSetting). (RL_PLUME_VSYNC=0 / 1 overrides it, as a
 // test.)
@@ -1463,6 +1468,7 @@ void WaitForFramesInFlight() {
 // The swap chain is to be made again, on a new surface, between two pictures.
 void LetSwapchainGo(const char* reason) {
     REXLOG_WARN("rl_plume: {}: a new swap chain", reason);
+    g_swapchain_reason = reason;
     WaitForFramesInFlight();
     g_backbuffer_fbs.clear();
     g_swapchain.reset();
@@ -1488,13 +1494,16 @@ void FollowVsyncSetting() {
 // The window is on another screen (WindowIsOn). Plume asks a surface for its
 // present modes once, when it is made, so the choice made for the first screen
 // (EnsureSwapchain) would stay, and with it what the settings say about it. On
-// D3D12 every screen has the same. (daytona_recomp's FollowScreen.)
+// D3D12 every screen has the same. With V-Sync on and mailbox nothing is made again
+// either: that is the best there is, and the old surface goes before the new one is
+// there, a risk for nothing. Switching V-Sync off chooses anew (FollowVsyncSetting).
+// (daytona_recomp's FollowScreen.)
 void FollowScreen() {
     if (!g_screen_changed.load(std::memory_order_relaxed)) return;
     g_screen_changed.store(false, std::memory_order_relaxed);
-    if (g_swapchain != nullptr && std::string_view(g_backend) != "D3D12") {
-        LetSwapchainGo("the window is on another screen");
-    }
+    if (g_swapchain == nullptr || std::string_view(g_backend) == "D3D12") return;
+    if (g_swapchain_tear_free && std::string_view(g_swapchain->getPresentModeName()) == "mailbox") return;
+    LetSwapchainGo("the window is on another screen");
 }
 
 bool EnsureSwapchain() {
@@ -1535,7 +1544,15 @@ bool EnsureSwapchain() {
     }();
     const int test = g_test_screen_moved ? 0 : test_modes;
     sc.preferMailbox = tear_free && !d3d12 && test != 3;
-    auto chain = g_queue->createSwapChain(sc);
+    if (!d3d12) TestRefuseSurfaces(g_swapchain_reason);
+    bool no_surface = false;
+    const auto create = [&] {
+        auto made = g_queue->createSwapChain(sc);
+        no_surface = made != nullptr && !d3d12 && !HasSurface(*made);
+        if (no_surface) made.reset();   // nothing may be asked of that one
+        return made;
+    };
+    auto chain = create();
     if (chain != nullptr) chain->setVsyncEnabled(tear_free);
     // A Vulkan swap chain is born empty; its images appear on the first resize.
     if (chain != nullptr && chain->isEmpty()) chain->resize();
@@ -1560,7 +1577,7 @@ bool EnsureSwapchain() {
             chain.reset();   // a window takes only one surface at a time
             sc.textureCount = mailbox ? 3 : 2;
             sc.preferMailbox = mailbox;
-            chain = g_queue->createSwapChain(sc);
+            chain = create();
             if (chain == nullptr) return false;
             chain->setVsyncEnabled(true);
             if (chain->isEmpty()) chain->resize();
@@ -1574,15 +1591,24 @@ bool EnsureSwapchain() {
         }
     }
     if (chain == nullptr || chain->isEmpty()) {
-        if (!g_swapchain_warned) {
+        // Which it is: the window gives no surface (or the driver no swap chain on
+        // it), or it has no size yet. Both are tried again at the next picture.
+        if (chain == nullptr || (chain->getWidth() != 0 && chain->getHeight() != 0)) {
+            // One line for each try; after ten in a row only for every 300th.
+            if (++g_swapchain_refused <= 10 || g_swapchain_refused % 300 == 0) {
+                REXLOG_WARN("rl_plume: no picture for now ({}) -- {}; try {}, the next one comes with the next picture",
+                            g_swapchain_reason, no_surface ? "the window gave no surface to show it on"
+                                                           : "the swap chain could not be created", g_swapchain_refused);
+            }
+        } else if (!g_swapchain_warned) {
             g_swapchain_warned = true;
-            REXLOG_WARN("rl_plume: no swap chain yet ({}); trying again at the next frame",
-                        chain == nullptr ? "the surface could not be created" : "the window has no size");
+            REXLOG_WARN("rl_plume: no swap chain yet (the window has no size); trying again at the next frame");
         }
         return false;
     }
     g_swapchain = std::move(chain);
     g_swapchain_tear_free = tear_free;
+    g_swapchain_refused = 0;
     // A Vulkan acquire needs a semaphore to signal, and its present must wait
     // for the submit that wrote the image.
     for (uint32_t i = 0; i < 2; ++i) {
@@ -5727,6 +5753,7 @@ bool PresentOverlayOnly() {
     // The font atlas and any texture the last frame's dialogs asked for, before
     // the acquire (see OverlayBeforeAcquire).
     OverlayBeforeAcquire();
+    if (g_swapchain == nullptr) g_swapchain_reason = "set-up window";
     if (!EnsureSwapchain()) return false;
     uint32_t index = 0;
     if (!g_swapchain->acquireTexture(g_acquire_sems[g_slot].get(), &index) || index >= g_backbuffer_fbs.size()) {

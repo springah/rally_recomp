@@ -634,6 +634,8 @@ class RallyApp : public rex::ReXApp {
       // One window: the native renderer presents into this one.
       if (rl_plume::Enabled()) rl_plume::SetHostWindow(wnd->GetNativeWindowHandle());
       rl_frame_rate::ReadDisplayRate(wnd->GetNativeWindowHandle());
+      // The screen the first swap chain is made for: a move after this is one.
+      TellRendererTheScreen();
     }
   }
 
@@ -797,18 +799,21 @@ class RallyApp : public rex::ReXApp {
 
   // Every two seconds the renderer hears which screen the window is on, asked on the
   // thread the window belongs to: another one can offer other ways to show a picture
-  // (rl_plume::WindowIsOn). From the pre-draw hook.
+  // (rl_plume::WindowIsOn). From the pre-draw hook, and from the set-up window's frames.
   void TellScreen() {
     const auto now = std::chrono::steady_clock::now();
     if (now - screen_asked_ < std::chrono::seconds(2)) return;
     screen_asked_ = now;
-    app_context().CallInUIThread([] {
-      int count = 0;
-      if (SDL_Window** windows = SDL_GetWindows(&count)) {
-        if (count > 0) rl_plume::WindowIsOn(SDL_GetDisplayForWindow(windows[0]));
-        SDL_free(windows);
-      }
-    });
+    app_context().CallInUIThread([] { TellRendererTheScreen(); });
+  }
+
+  // UI thread.
+  static void TellRendererTheScreen() {
+    int count = 0;
+    if (SDL_Window** windows = SDL_GetWindows(&count)) {
+      if (count > 0) rl_plume::WindowIsOn(SDL_GetDisplayForWindow(windows[0]));
+      SDL_free(windows);
+    }
   }
 
   void RequestQuit(const char* source) {
@@ -913,6 +918,7 @@ class RallyApp : public rex::ReXApp {
   // UI thread, one per frame while the set-up window is up.
   void SetupTick() {
     if (!setup_frames_active_) return;
+    TellScreen();   // the pre-draw hook is not there yet
     const bool shown = rl_plume::PresentOverlayOnly();
     if (setup_env_ == nullptr) return;   // the dialog is up; that was its frame
     if (shown) {
