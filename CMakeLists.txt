@@ -278,6 +278,16 @@ else()
     target_compile_definitions(rally PRIVATE RALLY_VERSION=${PROJECT_VERSION})
 endif()
 
+# For the scripted checks only: the switches that put a function of their own in front
+# of the system's (src/rl_plume_surface.cpp). Never in a release: a virus scanner may
+# take offence at such code, whether it runs or not. scripts/stage_release.ps1 refuses it.
+option(RECOMP_TEST_HOOKS "Build the test switches that replace system functions (never for a release)" OFF)
+if(RECOMP_TEST_HOOKS)
+    set_source_files_properties(src/rl_plume.cpp src/rl_plume_surface.cpp PROPERTIES
+        COMPILE_DEFINITIONS RECOMP_TEST_HOOKS)
+    message(STATUS "rally: RECOMP_TEST_HOOKS is on: not for a release")
+endif()
+
 # The executable the recompiled code was made from, by its SHA-1: the set-up
 # window and --prepare install only that one (any other default.xex would run
 # the wrong code and crash somewhere later). A hash, never the file; a tree

@@ -22,7 +22,8 @@
 
     It refuses unless -Version matches project() in CMakeLists.txt, the build tree's
     CMakeCache.txt and the version stamped into the exe; the build tree is a Release build
-    of this checkout against the pinned SDK and ports_menu submodules; the exe is not running;
+    of this checkout against the pinned SDK and ports_menu submodules, without
+    RECOMP_TEST_HOOKS; the exe is not running;
     THIRD-PARTY-NOTICES.txt is what scripts\gen_third_party_notices.sh writes now; the two
     DXC DLLs are Microsoft-signed, from one DXC release, and their licence files are there;
     the staged tree is exactly the allow-list; nothing in it is named like a game file, an
@@ -377,6 +378,7 @@ try {
     # --- the exe: the version it was built with --------------------------------
     $exeBytes = [System.IO.File]::ReadAllBytes($exe)
     $exeText = Latin1 $exeBytes
+    if ($exeText.Contains('RL_TEST_NO_RESIZE')) { Fail "$GameExe holds the scripted checks' hooks: configure with -DRECOMP_TEST_HOOKS=OFF and rebuild it" }
     $stamps = @([regex]::Matches($exeText, [regex]::Escape($TitleStamp) + '([0-9]+(?:\.[0-9]+)+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
     if ($stamps.Count -ne 1 -or $stamps[0] -ne $TreeVer) {
         Fail "$GameExe carries the title stamp '$($stamps -join ', ')' (looked for '$TitleStamp$TreeVer'): it is stale, rebuild it"

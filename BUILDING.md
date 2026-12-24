@@ -265,7 +265,12 @@ Switches for looking into the native renderer (environment variables):
   word in it (`first frame`, `set-up window`, `resize failed`; on Vulkan also
   `V-Sync changed` and `another screen`): one log line for each, and then the picture
   is back. `RL_TEST_NO_RESIZE=<n>` lets the next `n` resizes fail: the swap chain has
-  to be made anew.
+  to be made anew. These two put a function of their own in front of the system's, so
+  they are only in a build made for the checks:
+  `cmake --preset win-amd64-release -DRECOMP_TEST_HOOKS=ON`, then build. CMake
+  remembers it: go back with `=OFF` and build again. An ordinary build, and a release,
+  has them not and ignores the variables. (All other switches here only read a
+  variable and are in every build.)
 - `RL_FORCE_INTERVAL=<n>` puts that presentation interval in force whatever
   `[Display] refresh_rate` says (1 = every vblank, 2 = every second one).
   `RL_TICK_CAP=1` gives the race's step counter the game's own limit back, and

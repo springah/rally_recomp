@@ -9,7 +9,7 @@
 #include <cstring>
 
 #include "plume_vulkan.h"
-#if defined(_WIN32)
+#if defined(_WIN32) && defined(RECOMP_TEST_HOOKS)
 #include "plume_d3d12.h"
 #endif
 
@@ -23,6 +23,7 @@ bool HasSurface(const plume::RenderSwapChain& vulkan_chain) {
     return chain.surface != VK_NULL_HANDLE && chain.pickedSurfaceFormat.format != VK_FORMAT_UNDEFINED;
 }
 
+#ifdef RECOMP_TEST_HOOKS
 namespace {
 // Stands in front of a function that is called through a pointer, and answers with an
 // error of its own as long as there is one left. One for each function.
@@ -106,5 +107,6 @@ void TestRefuseResize(const plume::RenderSwapChain& chain, bool d3d12) {
     RefuseMethod<ResizeBuffers>(static_cast<const plume::D3D12SwapChain&>(chain).d3d, kResizeBuffers, times);
 #endif
 }
+#endif   // RECOMP_TEST_HOOKS
 
 }  // namespace rl_plume
