@@ -11,7 +11,7 @@
 # Usage: scripts/gen_third_party_notices.sh [> THIRD-PARTY-NOTICES.txt]
 #        SDK=<path> overrides the SDK tree (default: the pinned submodule).
 #
-# The DirectX Shader Compiler's two DLLs ship beside rally.exe but their
+# The DirectX Shader Compiler ships beside rally.exe but its
 # licence texts are not in this repository: scripts/stage_release.ps1 appends
 # them, from the DXC release folder it is given, to the copy that goes in the
 # zip. The committed THIRD-PARTY-NOTICES.txt is this script's output without
@@ -54,7 +54,7 @@ COMPONENTS_AT_END=(
 )
 # Shipped beside the executable, licence texts appended by scripts/stage_release.ps1.
 SHIPPED_BESIDE=(
-  "DirectX Shader Compiler: dxcompiler.dll and dxil.dll (Microsoft; loaded at run time to compile the translated shaders)|see the texts at the end|https://github.com/microsoft/DirectXShaderCompiler"
+  "DirectX Shader Compiler: dxcompiler.dll, and dxil.dll where the zip has it (Microsoft; loaded at run time to compile the translated shaders)|see the texts at the end|https://github.com/microsoft/DirectXShaderCompiler"
 )
 # ===================== END OF PER-GAME BLOCK =================================
 
@@ -108,6 +108,10 @@ FROM_SOURCE=(
   "picosha2 (SHA-256)|MIT|https://github.com/okdshin/PicoSHA2|thirdparty/picosha2/picosha2.h|The MIT License (MIT)|THE SOFTWARE."
   "stb_image (pictures)|MIT or public domain|https://github.com/nothings/stb|thirdparty/stb/stb_image.h|This software is available under 2 licenses|WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE."
   "TinySHA1 (SHA-1)|see text|https://github.com/mohaps/TinySHA1|thirdparty/crypto/TinySHA1.hpp|TinySHA1 - a header only implementation|Modified for use by Xenia"
+  "SHA-256 by Stephan Brumme|zlib (named, no text)|http://create.stephan-brumme.com|thirdparty/crypto/sha256.cpp|Copyright (c) 2014,2015 Stephan Brumme|Licensed under zlib license when acquired."
+  "Parts of the shader description, by Rob Clark (freedreno)|MIT|https://github.com/freedreno/freedreno|include/rex/graphics/format/ucode.h|Copyright (c) 2012 Rob Clark|SOFTWARE."
+  "ProggyClean (font inside Dear ImGui)|MIT (named, no text)|http://www.proggyfonts.net|thirdparty/imgui/imgui_draw.cpp|// ProggyClean.ttf|MIT license (see License.txt"
+  "ProggyTiny (font of the SDK's own screens)|MIT (named, no text)|http://www.proggyfonts.net|thirdparty/imgui/docs/FONTS.md|**ProggyTiny.ttf**, by Tristan Grimmer|MIT License"
   "rijndael-alg-fst (AES)|public domain|(vendored in the SDK)|thirdparty/crypto/rijndael-alg-fst.c|rijndael-alg-fst.c|EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
   "RenderDoc's interface, renderdoc_app.h (RenderDoc is not included)|MIT|https://github.com/baldurk/renderdoc|thirdparty/renderdoc/renderdoc_app.h|The MIT License (MIT)|THE SOFTWARE."
   "DXBCChecksum, derived from the RSA Data Security, Inc. MD5 Message Digest Algorithm|see text|https://github.com/GPUOpen-Archive/common-src-ShaderUtils|thirdparty/dxbc/DXBCChecksum.cpp|Copyright 2008-2016 (c), Advanced Micro Devices|documentation and/or software."
@@ -119,6 +123,7 @@ UNRESOLVED=(
   "DirectXShaderCompiler interface headers, dxcapi.h and DxbcConverter.h (declarations only): \"distributed under the University of Illinois Open Source License. See LICENSE.TXT for details\"; that file is not beside them"
   "disruptorplus (a queue, headers only): no copyright line and no licence in its files"
   "pe_image.h (the layout of Windows program files): \"Copyright (c) Microsoft Corporation. All rights reserved.\" and no licence"
+  "SHA-256 by Stephan Brumme, ProggyClean, ProggyTiny: the tree names their licence (zlib; MIT; MIT) and does not hold its text; what it says is below"
   "DXBCChecksum: AMD's copyright line comes with no licence of AMD's in the file; the RSA text below is the only one there"
 )
 
@@ -173,7 +178,7 @@ emit() {
     echo "    - $name"
     echo "      $lic -- $url"
   done
-  echo "  Their licence texts, as Microsoft's release of those two files carries them,"
+  echo "  Its licence texts, as Microsoft's release of it carries them,"
   echo "  are added at the end of this file in the release zip. A copy of this file"
   echo "  that ends before \"DIRECTX SHADER COMPILER\" is the source repository's,"
   echo "  without them."
