@@ -94,6 +94,13 @@ A newer DXC release works the same way; run the game with its DLLs first.
    names another game folder. `-TestWithoutDxcLicences` stages without the
    licence files for a test of the kit only: the result is named
    `...-NOT-FOR-RELEASE` and must never be published.
+
+   The checkout has to be exactly one commit: the script refuses when anything is
+   changed or added, or a submodule is not at the recorded commit. It writes that
+   commit's id into `SEGA-Rally-Online-Arcade-PC-vX.Y.Z.commit.txt`, beside the zip
+   and not in it. A new commit means building and staging again. For a try,
+   `-Rehearsal` stages all the same; the zip is then named
+   `SEGA Rally Online Arcade PC REHEARSAL DO NOT UPLOAD`.
 6. **Hand checks before publishing** (about ten minutes):
    - Unzip the zip into a new folder (not the build tree) and start `rally.exe`
      with nothing else in it: the set-up window opens. Install from your own
@@ -117,9 +124,10 @@ A newer DXC release works the same way; run the game with its DLLs first.
    - Compare the zip's file list with the previous release's, if there is one,
      and account for every difference.
    - Look at the exe's icon in Explorer: the game's own icon (see below).
-7. **Publish** (by hand): tag the commit the zip was built from, make a GitHub
-   Release and attach the zip and its `.sha256`. A release asset is public the
-   moment it is uploaded, so every check above comes first.
+7. **Publish** (by hand): tag the commit named in the `.commit.txt` file (by its id,
+   not whatever is checked out), make a GitHub Release as a draft, attach the zip and
+   its `.sha256`, look at it, publish it. Once published an asset is public, so every
+   check above comes first.
 
 ## Icon
 

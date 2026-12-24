@@ -12,6 +12,7 @@
       <bundle>-v<Version>\       the staged folder
       <bundle>-v<Version>.zip    one root folder, forward slashes, text files CRLF
       <bundle>-v<Version>.zip.sha256
+      <bundle>-v<Version>.commit.txt   the commit it was staged from: what the tag has to name
 
     The bundle holds: rally.exe, dxcompiler.dll, dxil.dll, RUN.txt (docs\RUN.release.txt),
     THIRD-PARTY-NOTICES.txt (the repo's, with the DXC release's licence texts appended),
@@ -23,7 +24,8 @@
     It refuses unless -Version matches project() in CMakeLists.txt, the build tree's
     CMakeCache.txt and the version stamped into the exe; the build tree is a Release build
     of this checkout against the pinned SDK and ports_menu submodules, without
-    RECOMP_TEST_HOOKS; ports_menu and plume are at the recorded commits, unchanged; the exe is not running;
+    RECOMP_TEST_HOOKS; nothing in the checkout is changed or added and every submodule is
+    at the recorded commit, unchanged; the exe is not running;
     THIRD-PARTY-NOTICES.txt is what scripts\gen_third_party_notices.sh writes now; the two
     DXC DLLs are Microsoft-signed, from one DXC release, and their licence files are there;
     the staged tree is exactly the allow-list; nothing in it is named like a game file, an
@@ -72,6 +74,10 @@
     Do not refuse when the binaries record the build folder (a build without
     -ffile-prefix-map). User folders are refused regardless.
 
+.PARAMETER Rehearsal
+    Stage also when the checkout is not exactly one commit, and say what is different.
+    The zip and its folder are named "SEGA Rally Online Arcade PC REHEARSAL DO NOT UPLOAD".
+
 .PARAMETER TestWithoutDxcLicences
     For a test of the kit only: stage even though the DXC licence files are missing.
     The bundle is then named <bundle>-v<Version>-NOT-FOR-RELEASE, holds a
@@ -91,6 +97,7 @@ param(
     [int]$BootSeconds = 40,
     [switch]$SkipBoot,
     [switch]$AllowBuildPaths,
+    [switch]$Rehearsal,
     [switch]$TestWithoutDxcLicences
 )
 
@@ -100,6 +107,7 @@ $GameId      = 'rally'                       # project(<id> VERSION ...), <id>.i
 $GameExe     = 'rally.exe'
 $GameName    = 'SEGA Rally Online Arcade'    # the placeholder text in assets\
 $BundleName  = 'SEGA-Rally-Online-Arcade-PC' # <BundleName>-v<Version>\ and .zip
+$RehearsalName = 'SEGA Rally Online Arcade PC' # -Rehearsal: "<this> REHEARSAL DO NOT UPLOAD", which the updater does not know
 $TitleStamp  = 'SEGA Rally Online Arcade v'  # window-title stamp compiled into the exe, before the version
 $DataRoot    = 'extracted'                   # --game_data_root for the boot check, relative to the repo root
 $LogPrefix   = 'rally_'                      # logs\<prefix>NNN.log next to the exe
@@ -307,6 +315,30 @@ function Find-Rx([System.Text.RegularExpressions.Regex]$rx, [byte[]]$b) {
     }
     return $null
 }
+# The commit the checkout is at. Refuses (a rehearsal: says so) when the checkout is not exactly that commit.
+function Get-Checkout {
+    $id = [string](& git -C $Root rev-parse --verify HEAD)
+    if ($LASTEXITCODE -ne 0 -or $id -notmatch '^[0-9a-f]{40}$') { Fail 'git cannot say which commit this checkout is at' }
+    $wrong = @()
+    $changed = @(& git -C $Root status --porcelain --ignore-submodules=all)
+    if ($LASTEXITCODE -ne 0) { Fail 'git status failed' }
+    if ($changed.Count -gt 0) { $wrong += "the checkout has changes that are in no commit: $($changed -join ', ')" }
+    foreach ($line in @(& git -C $Root submodule status --recursive)) {
+        if ($line.StartsWith('+') -or $line.StartsWith('U')) { $wrong += "a submodule is not at the recorded commit: $line" }
+    }
+    foreach ($sub in 'thirdparty/rexglue-sdk', 'thirdparty/ports_menu', 'thirdparty/plume') {
+        $at = [string](& git -C $Root submodule status -- $sub)
+        if ($LASTEXITCODE -ne 0 -or $at -eq '' -or $at.StartsWith('-')) { $wrong += "$sub is not there (git submodule update --init --recursive)"; continue }
+        $dirt = @(& git -C (Join-Path $Root $sub) status --porcelain)
+        if ($LASTEXITCODE -ne 0 -or $dirt.Count -gt 0) { $wrong += "$sub has changes: $($dirt -join ', ')" }
+    }
+    if ($wrong.Count -gt 0) {
+        if (-not $Rehearsal) { Fail "$($wrong -join '; ') (commit or put back, rebuild, then stage; -Rehearsal stages all the same, under a name nobody uploads)" }
+        foreach ($w in $wrong) { Warn $w }
+    }
+    return $id
+}
+
 # A user folder of whoever built the binaries, or this machine's user name as a
 # folder of a path: none of these may ship.
 $UserPathRx = New-Object System.Text.RegularExpressions.Regex('[A-Za-z]:[\\/]+Users[\\/]|/Users/[^/\s]+/|/home/[^/\s]+/', 'IgnoreCase')
@@ -323,6 +355,7 @@ try {
     $Out = Resolve-Under $OutDir
     $Dxc = Resolve-Under $DxcDir
     $Name = "$BundleName-v$Version"
+    if ($Rehearsal) { $Name = "$RehearsalName REHEARSAL DO NOT UPLOAD" }
     if ($TestWithoutDxcLicences) { $Name += '-NOT-FOR-RELEASE' }
     $Stage = Join-Path $Out $Name
     $Zip = Join-Path $Out "$Name.zip"
@@ -362,17 +395,11 @@ try {
     if (-not $menuDir -or (Slash $menuDir) -ne ((Slash $Root) + '/thirdparty/ports_menu')) {
         Fail "$Build builds against '$menuDir', not the pinned thirdparty/ports_menu submodule (reconfigure without -DRALLY_PORTS_MENU_DIR)"
     }
-    # The exe does not say which commits of these two it holds, so the submodules at least have to be the recorded ones, unchanged.
-    if (Get-Command git -ErrorAction SilentlyContinue) {
-        foreach ($sub in 'thirdparty/ports_menu', 'thirdparty/plume') {
-            $at = [string](& git -C $Root submodule status -- $sub)
-            if ($LASTEXITCODE -ne 0 -or -not $at.StartsWith(' ')) {
-                Fail "$sub is not at the recorded commit ('$at'): git submodule update --init, then rebuild"
-            }
-            $dirt = @(& git -C (Join-Path $Root $sub) status --porcelain)
-            if ($LASTEXITCODE -ne 0 -or $dirt.Count -gt 0) { Fail "$sub has local changes: $($dirt -join ', ')" }
-        }
-    }
+    # The zip has to be what one commit makes: nothing changed or added in the checkout, every submodule at the
+    # recorded commit and unchanged. The commit's id is written beside the zip, for the tag.
+    if (-not (Get-Command git -ErrorAction SilentlyContinue)) { Fail 'no git on PATH: nothing can say which commit this is' }
+    $Commit = Get-Checkout
+    Info "commit $Commit$(if ($Rehearsal) { ' (a rehearsal: any difference is named above)' } else { ', nothing changed, the submodules at the recorded commits' })"
     $static = Get-CacheValue $cache 'RALLY_STATIC_RUNTIME'
     if ($static -notin 'ON', 'TRUE', '1') { Fail "$Build has RALLY_STATIC_RUNTIME=${static}: the bundle is one exe with the SDK runtime linked in (configure with it ON, the default)" }
     # The scripted checks' hooks: asked here, and looked for in the exe below, which may be older than the cache.
@@ -487,7 +514,8 @@ try {
 
     # --- stage into a fresh folder ----------------------------------------------
     Step "stage $Stage"
-    foreach ($p in @($Stage, $Zip, "$Zip.sha256", $BootDir, $ScratchDir)) {
+    $CommitFile = Join-Path $Out "$Name.commit.txt"
+    foreach ($p in @($Stage, $Zip, "$Zip.sha256", $CommitFile, $BootDir, $ScratchDir)) {
         if (Test-Path -LiteralPath $p) { Remove-Item -LiteralPath $p -Recurse -Force }
     }
     New-Item -ItemType Directory -Force -Path $Stage | Out-Null
@@ -746,6 +774,9 @@ try {
     }
 
     # --- done -------------------------------------------------------------------
+    # Once more: the zip took a minute to make.
+    if ((Get-Checkout) -ne $Commit) { Fail 'the checkout moved to another commit meanwhile: stage again' }
+    [System.IO.File]::WriteAllBytes($CommitFile, [System.Text.Encoding]::ASCII.GetBytes("$Commit`r`n"))
     Step 'done'
     $zi = Get-Item -LiteralPath $Zip
     Write-Host ''
@@ -755,6 +786,8 @@ try {
     }
     Write-Host ('  zip: {0:N0} bytes ({1:N1} MiB)  {2}' -f $zi.Length, ($zi.Length / 1MB), $Zip)
     Write-Host "  sha256: $hash"
+    Write-Host "  commit: $Commit  $CommitFile"
+    if ($Rehearsal) { Write-Host '  A REHEARSAL: never upload it.' -ForegroundColor Yellow }
     if ($TestWithoutDxcLicences) { Write-Host '  NOT FOR RELEASE: staged without the DXC licence files.' -ForegroundColor Yellow }
     Write-Host ('  {0:N0} s' -f ((Get-Date) - $startedAt).TotalSeconds)
 } catch {
