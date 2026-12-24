@@ -60,8 +60,8 @@ REQUIREMENTS
     Celeron). Without it the game will not start.
   - About 1.5 GB of space for the game, next to rally.exe.
   Nothing else to install. The game is rally.exe; dxcompiler.dll
-  beside it (with dxil.dll, if there is one) is Microsoft's DirectX Shader
-  Compiler, which the game uses to prepare its shaders.
+  beside it is Microsoft's DirectX Shader Compiler, which the game uses to
+  prepare its shaders.
 
 CONTROLS
   An Xbox controller is read as the console reads it (left stick steers,
@@ -280,9 +280,8 @@ STATUS - THIS IS AN EARLY BUILD
 LICENCES
   This build links third-party open-source components (including FFmpeg and
   libmspack under the LGPL-2.1) and ships Microsoft's DirectX Shader Compiler
-  (dxcompiler.dll, and dxil.dll if it is there). Their licences, and the
-  LGPL's written offer of source, are in THIRD-PARTY-NOTICES.txt beside this
-  file.
+  (dxcompiler.dll). Their licences, and the LGPL's written offer of source, are
+  in THIRD-PARTY-NOTICES.txt beside this file.
 
 Built with heavy use of AI tooling. Hobby project, no warranty. SEGA owns all
 rights to SEGA Rally Online Arcade.

@@ -54,7 +54,7 @@ COMPONENTS_AT_END=(
 )
 # Shipped beside the executable, licence texts appended by scripts/stage_release.ps1.
 SHIPPED_BESIDE=(
-  "DirectX Shader Compiler: dxcompiler.dll, and dxil.dll where the zip has it (Microsoft; loaded at run time to compile the translated shaders)|see the texts at the end|https://github.com/microsoft/DirectXShaderCompiler"
+  "DirectX Shader Compiler: dxcompiler.dll (Microsoft; loaded at run time to compile the translated shaders)|see the texts at the end|https://github.com/microsoft/DirectXShaderCompiler"
 )
 # ===================== END OF PER-GAME BLOCK =================================
 

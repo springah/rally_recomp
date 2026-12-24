@@ -44,28 +44,26 @@ Direct3D 12 takes signed shaders only, and that is where the releases differ:
 | DXC release | Signs with | The zip gets | Licence |
 |---|---|---|---|
 | before 1.8.2505 | `dxil.dll` | `dxcompiler.dll` and `dxil.dll` | LLVM for the first; **Microsoft's own terms** for `dxil.dll`, which ask users to agree to terms that protect Microsoft |
-| 1.8.2505 and later | itself; it never looks for a `dxil.dll` | `dxcompiler.dll` alone | LLVM |
+| 1.8.2505 and later | itself; a `dxil.dll` it can reach is loaded and not used | `dxcompiler.dll` alone | LLVM |
 
-(1.8.2502 signs by itself too, but still takes a `dxil.dll` it finds. It is treated as
+(1.8.2502 signs by itself too, but still uses a `dxil.dll` it finds. It is treated as
 an older one.) The game and the staging script go by the version in `dxcompiler.dll`;
-the game also makes one small shader at the start and logs how it was signed. **A
-release of the second kind has not been tried yet.** Shaders a player already has are
-kept when the compiler changes.
+the game also makes one small shader at the start and logs how it was signed. Shaders
+a player already has are kept when the compiler changes.
 
-The two files used so far are from DXC **v1.8.2407** (July 2024):
-`dxcompiler.dll` 1.8.2407.7 and `dxil.dll` 101.8.2407.12, both
-Microsoft-signed. The copy in `thirdparty/dxc-bin` of a XenosRecomp checkout
-holds the DLLs but no licence file, so it cannot be used for a release on its
-own.
+**The release to use is DXC v1.8.2505.1** (July 2025), whose `dxcompiler.dll` calls
+itself 1.8.2505.32 and is signed by Microsoft. `dxil.dll` is neither needed nor
+shipped. The copy in `thirdparty/dxc-bin` of a XenosRecomp checkout is an older one
+and has no licence file, so it cannot be used for a release.
 
 1. From https://github.com/microsoft/DirectXShaderCompiler/releases, take the
-   Windows zip of release v1.8.2407 (`dxc_2024_07_31.zip`) and unpack it into a
-   folder of its own, outside the repository.
-2. It holds `bin\x64\dxcompiler.dll`, `bin\x64\dxil.dll` and, at its top, the
-   licence files. The script looks for `LICENSE-LLVM.txt`, `LICENSE-MIT.txt`
-   and `LICENSE-MS.txt` there; if the release names them differently, pass the
-   names with `-DxcLicenseFiles`. (`LICENSE-MS.txt` is the one that covers
-   `dxil.dll`; read it before the first release.)
+   Windows zip of release v1.8.2505.1 (`dxc_2025_07_14.zip`, 26,505,604 bytes, sha256
+   `9ad895a6b039e3a8f8c22a1009f866800b840a74b50db9218d13319e215ea8a4`) and unpack it
+   into a folder of its own, outside the repository.
+2. It holds `bin\x64\dxcompiler.dll` and, at its top, the licence files. The table in
+   its `ReleaseNotes.md` says which is for which file: `LICENSE-LLVM.txt` is the one for
+   `dxcompiler.dll`. If another release names it differently, pass the name with
+   `-DxcLicenseFiles`.
 3. Pass that folder as `-DxcDir`. The script checks that what ships is
    Microsoft-signed and from one release, and appends the licence files to
    the zip's `THIRD-PARTY-NOTICES.txt`: all three, or from 1.8.2505 on

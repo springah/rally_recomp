@@ -90,9 +90,10 @@ bool g_signs_by_itself = false;
 
 // The version in a file's resources, and whether that DirectX shader compiler signs what
 // it makes without a dxil.dll. By Microsoft's release notes: until 1.8.2407 it cannot;
-// 1.8.2502 can, but still takes a dxil.dll it finds; from 1.8.2505 on it never looks for
-// one. Only the last kind is asked to do without: what is beside the game then does not
-// matter.
+// 1.8.2502 can, but still uses a dxil.dll it finds; from 1.8.2505 on it always signs with
+// what is built into it. Only the last kind is asked to do without. (1.8.2505.32 still
+// loads a dxil.dll it can reach by name, but does not use it: the game's 1,056 shaders
+// came out the same to the byte with an old one beside it and with none.)
 void ReadVersion(const std::wstring& path) {
     DWORD ignored = 0;
     const DWORD size = GetFileVersionInfoSizeW(path.c_str(), &ignored);

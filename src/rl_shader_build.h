@@ -36,12 +36,12 @@ bool Available();
 
 #if defined(_WIN32)
 // D3D12 takes signed shaders only. A compiler older than release 1.8.2505 needs dxil.dll
-// beside the executable for that; from that release on it signs by itself and no dxil.dll
-// is loaded, whether one is there or not.
+// beside the executable for that; from that release on it signs by itself, whether a
+// dxil.dll is there or not.
 struct Signing {
     bool works = false;         // a small shader was made and signed
     bool by_itself = false;     // the compiler is of a release that does without dxil.dll
-    bool dxil_loaded = false;   // a dxil.dll is in the program all the same
+    bool dxil_loaded = false;   // a dxil.dll is in the program
     std::string version;        // of dxcompiler.dll
     std::string error;
 };

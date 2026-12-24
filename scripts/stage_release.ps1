@@ -776,12 +776,15 @@ try {
         # Nobody may be watching: no sound, and no message box that stays on the screen.
         $savedQuiet = $env:RL_NOAUDIO
         $savedBoxes = $env:RECOMP_NO_BOXES
+        # Only Windows on the PATH, as on a player's PC: the Windows SDK has a dxil.dll of its own.
+        $savedPath = $env:Path
         try {
             $env:RL_NOAUDIO = '1'
             $env:RECOMP_NO_BOXES = '1'
+            $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
             $proc = Start-Process -FilePath (Join-Path $bootRoot $GameExe) -WorkingDirectory $bootRoot -PassThru `
                 -ArgumentList "--game_data_root=`"$BootGameData`"", "--user_data_root=`"$ScratchDir`""
-        } finally { $env:RL_NOAUDIO = $savedQuiet; $env:RECOMP_NO_BOXES = $savedBoxes }
+        } finally { $env:RL_NOAUDIO = $savedQuiet; $env:RECOMP_NO_BOXES = $savedBoxes; $env:Path = $savedPath }
         $alive = $false; $resp = $false; $title = ''
         try {
             for ($i = 0; $i -lt $BootSeconds; $i++) {
@@ -815,7 +818,7 @@ try {
         # How the shaders were signed, in the exe's own words.
         $signed = [string]@($lines | Where-Object { $_ -match 'dxcompiler\.dll .* signs shaders' } | ForEach-Object { $_ -replace '^.*?rl_plume: ', '' })[0]
         if ($signed) { Info $signed }
-        if ($dxcAlone -and ($signed -notmatch 'by itself' -or $signed -match 'loaded all the same|does not work')) {
+        if ($dxcAlone -and ($signed -notmatch 'by itself' -or $signed -match 'is loaded|does not work')) {
             Fail "with DXC $dxcRelease the exe should sign shaders with no dxil.dll; its log says: '$signed'"
         }
         if (-not $shaderFile) { Fail "the staged exe built no shader file (cache\rally_shaders.bin): the shader compiler did not work from the bundle" }

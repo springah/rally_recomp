@@ -748,20 +748,19 @@ void StartShaderBuilders() {
     g_builders_started = true;
     bool compiler = rl_shader_build::Available();
     const char* wrong = "the shader compiler is missing";
-    const char* needed =
-        "dxcompiler.dll must be in the same folder as rally.exe, and dxil.dll too if the download has one.";
+    const char* needed = "dxcompiler.dll must be in the same folder as rally.exe.";
 #ifdef _WIN32
     // On D3D12 a compiler is not enough: the shaders have to be signed.
     if (compiler && g_shader_format == plume::RenderShaderFormat::DXIL) {
         const rl_shader_build::Signing signing = rl_shader_build::SignsDxil();
         REXLOG_WARN("rl_plume: dxcompiler.dll {} {}{}{}", signing.version,
                     signing.by_itself ? "signs shaders by itself" : "signs shaders with dxil.dll",
-                    signing.by_itself && signing.dxil_loaded ? "; a dxil.dll is loaded all the same" : "",
+                    signing.by_itself && signing.dxil_loaded ? " (a dxil.dll is loaded but not used)" : "",
                     signing.works ? "" : fmt::format(": it does not work ({})", signing.error));
         if (!signing.works) {
             compiler = false;
             if (!signing.by_itself && !signing.dxil_loaded) {
-                needed = "Two files must be in the same folder as rally.exe: dxcompiler.dll and dxil.dll.";
+                needed = "This compiler also needs dxil.dll in the same folder as rally.exe.";
             } else {
                 wrong = "the shader compiler does not work";
                 needed = "It is the file dxcompiler.dll in the folder of rally.exe.";
@@ -781,7 +780,7 @@ void StartShaderBuilders() {
         if (usable == 0) {
             EndWithMessage(fmt::format(
                 "SEGA Rally Online Arcade cannot draw the game: {}.\n\n"
-                "{} What is needed comes with the game's download; unzip it again over this folder "
+                "{} It comes with the game's download; unzip that again over this folder "
                 "and start the game again.\n\n"
                 "The game uses the compiler on its first start to prepare its shaders, and keeps the result "
                 "in its cache folder, so a later start does not need it.",

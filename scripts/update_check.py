@@ -12,7 +12,7 @@ place (RECOMP_UPDATE_TEST_URL; the updater accepts no other host then). Nothing 
 no key or pad is played: the set-up window's buttons are "pressed" by RL_UPDATE_AUTO (src/launcher/launcher_update_page.cpp),
 which cannot press "Open the release page". Do not drive that page by a scripted pad instead: a wrong step opens it. The
 bundle holds four files the real one does not have, three .dll and one text in a folder: nothing loads them, they stand for
-the other files of a version. The shader compiler's two libraries are the real ones, from beside --cur.
+the other files of a version. The shader compiler is the real one, from beside --cur.
 
 The groups (--only):
   A  the check and what must not be installed: up to date, a wrong checksum, no checksum, a cancelled download, file names and
@@ -27,7 +27,7 @@ The groups (--only):
   H  the player's own files: rally.ini and the texts
   I  a start that is not the game's (--prepare) on a half-done update
   J  the message boxes: never on the screen here, their text is read from the log
-  K  a new version without dxcompiler.dll and dxil.dll: no install, whole or cut off, loses them
+  K  a new version without the shader compiler: no install, whole or cut off, loses them
   L  the new files taken away or changed right after they came in; write-protected files; a folder with foreign letters; a torn list
 
 "In n cases" at the end counts the situations; one case is several checks, and a good part of them only confirms its set-up.
@@ -78,7 +78,8 @@ FILES = ["RUN.txt", "THIRD-PARTY-NOTICES.txt", "docs/notes.txt", "part_a.dll", "
 # 1, 2: RUN.txt aside, in ... 7, 8: part_a.dll; 9, 10: part_b.dll; 11: part_new.dll in; 12 to 15: the shader compiler's two
 # libraries; 16, 17: the exe
 STEPS = 17
-# The program draws nothing without these two, not even the Updates page: the real ones, from beside --cur. Each version has
+# The program draws nothing without the shader compiler, not even the Updates page: the real one, from beside --cur. A compiler
+# before 1.8.2505 needs dxil.dll too; when that is not beside --cur, a made-up library stands in its place (main). Each version has
 # its own (some bytes behind the end of the file, which Windows' loader does not look at).
 REAL = {"dxcompiler.dll": b"", "dxil.dll": b""}
 
@@ -898,18 +899,18 @@ class Check:
             os.remove(self.path(name))
         code = self.collect(self.start(update=True, seconds=20))
         self.want("it ends by itself", code == 1, "exit code %s" % code)
-        self.want_log("the text", box + r".*the shader compiler is missing\. +Two files must be in the same folder")
+        self.want_log("the text", box + r".*the shader compiler is missing\. +dxcompiler\.dll must be in the same folder")
         self.fresh("J9 a window that cannot be drawn")  # minimised: five seconds, then the message boxes
         self.collect(self.start(update=True, minimized=True, seconds=40))
         self.want_log("the question", box + r"v9\.9\.9 is available")
 
     def group_K(self):
-        """A new version that does not bring the shader compiler: the player's two files stay. (In every other case both
+        """A new version that does not bring the shader compiler: the player's files stay. (In every other case both
         versions have them, and the whole folder is compared.)"""
         path = os.path.join(self.out, "bundle_k.zip")
         with zipfile.ZipFile(os.path.join(self.out, "bundle.zip")) as z, zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED, compresslevel=1) as k:
             for entry in z.namelist():
-                if entry.split("/", 1)[1] not in REAL:
+                if entry.split("/", 1)[1] not in FILES[-2:]:
                     k.writestr(entry, z.read(entry))
         with open(path, "rb") as f:
             data = f.read()
@@ -918,18 +919,18 @@ class Check:
             self.server.release(TAG, data, hashlib.sha256(data).hexdigest().encode())
             self.install(swap=swap, seconds=12)
             for when in ("after it", "after the next start"):
-                self.want("both libraries are there " + when, all(self.read(n) == content(n, "old") for n in REAL))
+                self.want("both libraries are there " + when, all(self.read(n) == content(n, "old") for n in FILES[-2:]))
                 if when == "after it":
                     code = self.collect(self.start())
             self.want("the next start runs", code == 0 and "settings menu is in use" in self.log, "exit code %s" % code)
-            wrong = set(self.differences("old" if swap else "new")) - (set() if swap else set(REAL))
+            wrong = set(self.differences("old" if swap else "new")) - (set() if swap else set(FILES[-2:]))
             self.want("the rest is one whole version", not wrong, ", ".join(wrong))
             self.want_tidy()
 
     def group_L(self):
         """What happens to the new files after they came in, write-protected files, a folder with foreign letters, a torn list."""
         for case, swap, name in (("L1 the new exe taken away right after the exchange", "gone", EXE),
-                                 ("L2 the new exe changed", "harm", EXE), ("L3 a new library changed", "harmdll", "dxil.dll")):
+                                 ("L2 the new exe changed", "harm", EXE), ("L3 a new library changed", "harmdll", FILES[-1])):
             self.fresh(case)
             self.install(swap=swap, seconds=16)
             self.want_log("it is noticed and undone", r"update install: %s was gone or changed right after .*the old files are back, "
@@ -1053,6 +1054,9 @@ def main():
             sys.exit("%s does not call itself %s" % (path, version.decode()))
     if b"RECOMP_NO_BOXES" not in open(args.cur, "rb").read():
         sys.exit("%s would put message boxes on the screen" % args.cur)
+    if not os.path.isfile(os.path.join(os.path.dirname(os.path.abspath(args.cur)), "dxil.dll")):
+        del REAL["dxil.dll"]
+        FILES[-1] = "part_z.dll"  # not a made-up dxil.dll: the compiler loads one it finds
     for name in REAL:
         there = os.path.join(os.path.dirname(os.path.abspath(args.cur)), name)
         if not os.path.isfile(there):

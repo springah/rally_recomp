@@ -72,7 +72,7 @@ COMPONENTS
   DXBCChecksum, derived from the RSA Data Security, Inc. MD5 Message Digest Algorithm see text               https://github.com/GPUOpen-Archive/common-src-ShaderUtils
 
   Shipped beside the executable as separate files (not linked in):
-    - DirectX Shader Compiler: dxcompiler.dll, and dxil.dll where the zip has it (Microsoft; loaded at run time to compile the translated shaders)
+    - DirectX Shader Compiler: dxcompiler.dll (Microsoft; loaded at run time to compile the translated shaders)
       see the texts at the end -- https://github.com/microsoft/DirectXShaderCompiler
   Its licence texts, as Microsoft's release of it carries them,
   are added at the end of this file in the release zip. A copy of this file

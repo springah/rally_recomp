@@ -144,8 +144,8 @@ native renderer is checked against. See `docs/NOTES_native_renderer_plan.md`.
 It needs the game's shaders translated, on the machine that has the game. The
 game does that itself: XenosRecomp's translator is built in
 (`thirdparty/xenosrecomp`, `src/rl_shader_build.cpp`), and with the DirectX
-shader compiler beside the executable (`dxcompiler.dll` of a DirectXShaderCompiler
-release; one before 1.8.2505 needs that release's `dxil.dll` too, for Direct3D 12;
+shader compiler beside the executable (`dxcompiler.dll` of DirectXShaderCompiler
+v1.8.2505.1; a release before 1.8.2505 needs its `dxil.dll` too, for Direct3D 12;
 `RELEASING.md` says why) a shader that `rally_shaders.bin` does not have is translated and compiled the first time the
 game creates it, on threads of its own, and the file is written to the cache
 folder (`[Storage] cache_path` in `rally.ini`, `cache` beside the executable by
