@@ -8,7 +8,8 @@ find_program(GIT git)
 if(GIT)
     execute_process(COMMAND "${GIT}" rev-parse --verify HEAD WORKING_DIRECTORY "${ROOT}"
         OUTPUT_VARIABLE head OUTPUT_STRIP_TRAILING_WHITESPACE ERROR_QUIET RESULT_VARIABLE no_head)
-    execute_process(COMMAND "${GIT}" status --porcelain WORKING_DIRECTORY "${ROOT}"
+    # (No optional locks: a commit made at that moment must not fail for this.)
+    execute_process(COMMAND "${GIT}" --no-optional-locks status --porcelain WORKING_DIRECTORY "${ROOT}"
         OUTPUT_VARIABLE changed ERROR_QUIET RESULT_VARIABLE no_status)
     if(NOT no_head AND head MATCHES "^[0-9a-f]+$")
         set(id "${head}")
