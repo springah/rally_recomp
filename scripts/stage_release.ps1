@@ -474,7 +474,10 @@ try {
         cmd.exe /c "`"$bash`" scripts/gen_third_party_notices.sh > `"$genOut`""
         if ($LASTEXITCODE -ne 0) { Fail 'gen_third_party_notices.sh failed' }
     } finally { Pop-Location }
-    if ((Get-FileHash -Algorithm SHA256 $genOut).Hash -ne (Get-FileHash -Algorithm SHA256 (Join-Path $Root 'THIRD-PARTY-NOTICES.txt')).Hash) {
+    # (Line ends aside: git may write either kind into a checkout.)
+    $fresh = (Latin1 ([System.IO.File]::ReadAllBytes($genOut))) -replace "`r", ''
+    $kept = (Latin1 ([System.IO.File]::ReadAllBytes((Join-Path $Root 'THIRD-PARTY-NOTICES.txt')))) -replace "`r", ''
+    if (-not [string]::Equals($fresh, $kept, [System.StringComparison]::Ordinal)) {
         Fail 'THIRD-PARTY-NOTICES.txt is not what scripts\gen_third_party_notices.sh writes now (a submodule pin moved?): regenerate and commit it'
     }
     Remove-Item -LiteralPath $genOut -Force
