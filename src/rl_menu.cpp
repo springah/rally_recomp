@@ -136,7 +136,7 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
     rows.push_back(owner->ResetAllRow());
     return rows;
   });
-  menu.add_action("Quit", [quit = host.overlay.quit] { quit("the menu"); }, "Quit SEGA Rally?");   // as long as the left list is wide
+  menu.add_action("Quit", [quit = host.overlay.quit] { quit("the menu"); }, "Quit SEGA Rally?");   // asked on a page first
 }
 
 }  // namespace

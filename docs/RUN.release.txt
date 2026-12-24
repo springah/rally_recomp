@@ -176,7 +176,8 @@ SETTINGS AND LOGS
   start where the row says so, and is written to rally.ini when the settings
   close; "Undo changes" takes back what was changed since they were opened.
   "Reset all settings" on the Debug page gives the settings of a new install.
-  Holding Start and Back for three seconds ends the game.
+  Quit, at the bottom of the list on the left, asks first. Holding Start and
+  Back for three seconds ends the game without asking.
 
   If a file rally.ini.saved (or .saved2 and so on) appears beside rally.ini, a
   save failed half way (a full disk, for one): the newest of them holds all the
