@@ -79,8 +79,10 @@ std::vector<HostSetting> DisplaySettings(const SettingsHost& host) {
     all.push_back(OfCvar(std::move(s), "monitor"));
   }
   {
-    Setting s =
-        Toggle(Base("vsync", "V-Sync", "No tearing. It does not slow the game down.", "Display", "vsync"), "true");
+    // (Only what always holds: the row "V-Sync now" says it when a screen cannot, rl_menu.cpp.)
+    Setting s = Toggle(Base("vsync", "V-Sync", "No tearing, where the screen can do that without waiting.", "Display",
+                            "vsync"),
+                       "true");
     s.apply = [](const std::string& v) {
       rex::cvar::SetFlagByName("vsync", v);
       rl_plume::SetVsync(v == "true");   // taken up at the next picture
