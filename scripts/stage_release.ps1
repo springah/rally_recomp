@@ -492,6 +492,8 @@ try {
         if (-not $PSBoundParameters.ContainsKey('DxcLicenseFiles')) { $DxcLicenseFiles = @('LICENSE-LLVM.txt') }
         elseif ($DxcLicenseFiles -match 'LICENSE-MS') { Fail "LICENSE-MS.txt is for dxil.dll, which does not ship with DXC $dxcRelease" }
     }
+    # dxcompiler.dll is under this one, whatever else is named.
+    if ($DxcLicenseFiles -notcontains 'LICENSE-LLVM.txt') { Fail "-DxcLicenseFiles has to name LICENSE-LLVM.txt, the licence of dxcompiler.dll" }
     foreach ($d in $PluginDlls) {
         $p = Join-Path $dllDir $d
         if (-not (Test-Path -LiteralPath $p -PathType Leaf)) { Fail "no $d in $Dxc or $Dxc\bin\x64" }
@@ -524,8 +526,7 @@ try {
     if ($missingLic.Count -gt 0) {
         $why = "the licence file(s) $($missingLic -join ', ') of the DirectX Shader Compiler release are not in $Dxc. " +
                "$dxcNames may only ship with them. Unpack Microsoft's DirectXShaderCompiler release " +
-               "v$dxcRelease zip (github.com/microsoft/DirectXShaderCompiler/releases) and pass that folder as -DxcDir; " +
-               "if that release names its licence files differently, list them with -DxcLicenseFiles."
+               "v$dxcRelease zip (github.com/microsoft/DirectXShaderCompiler/releases) and pass that folder as -DxcDir."
         if (-not $TestWithoutDxcLicences) { Fail $why }
         Warn $why
         Warn 'staging anyway for a TEST (-TestWithoutDxcLicences): the bundle is named NOT-FOR-RELEASE and must not be published'
@@ -583,7 +584,9 @@ try {
             "${dxcVersions}: Microsoft's DirectXShaderCompiler release $dxcRelease" + $nl +
             'https://github.com/microsoft/DirectXShaderCompiler' + $nl + ('=' * 79) + $nl + $nl +
             'Microsoft''s, unchanged, as its release of the DirectX Shader Compiler ships' + $nl +
-            'it. The licence of that release follows, as it is.' + $nl
+            'it. The licence of that release follows, as it is. SPIRV-Tools is inside' + $nl +
+            'dxcompiler.dll as well: its licence (Apache-2.0), further up in this file under' + $nl +
+            '"SPIRV-Tools", covers that copy too.' + $nl
     if ($licencePaths.Count -eq 0) {
         $tail += $nl + '[THE LICENCE TEXTS ARE MISSING: this is a test bundle, NOT FOR RELEASE.]' + $nl
     }
@@ -816,9 +819,9 @@ try {
         if ($logs.Count -eq 0) { Fail 'the staged exe wrote no log' }
         if ($errLines.Count -gt 0) { Fail "$($errLines.Count) [error]/[critical] line(s) in the boot log, the first: $($errLines[0]) (compare with the same run from the build tree; the log is in $bootRoot\logs)" }
         # How the shaders were signed, in the exe's own words.
-        $signed = [string]@($lines | Where-Object { $_ -match 'dxcompiler\.dll .* signs shaders' } | ForEach-Object { $_ -replace '^.*?rl_plume: ', '' })[0]
+        $signed = [string]@($lines | Where-Object { $_ -match 'dxcompiler\.dll .* signs? shaders' } | ForEach-Object { $_ -replace '^.*?rl_plume: ', '' })[0]
         if ($signed) { Info $signed }
-        if ($dxcAlone -and ($signed -notmatch 'by itself' -or $signed -match 'is loaded|does not work')) {
+        if ($dxcAlone -and ($signed -notmatch 'by itself' -or $signed -match 'is loaded|does not sign')) {
             Fail "with DXC $dxcRelease the exe should sign shaders with no dxil.dll; its log says: '$signed'"
         }
         if (-not $shaderFile) { Fail "the staged exe built no shader file (cache\rally_shaders.bin): the shader compiler did not work from the bundle" }

@@ -44,12 +44,13 @@ Direct3D 12 takes signed shaders only, and that is where the releases differ:
 | DXC release | Signs with | The zip gets | Licence |
 |---|---|---|---|
 | before 1.8.2505 | `dxil.dll` | `dxcompiler.dll` and `dxil.dll` | LLVM for the first; **Microsoft's own terms** for `dxil.dll`, which ask users to agree to terms that protect Microsoft |
-| 1.8.2505 and later | itself; a `dxil.dll` it can reach is loaded and not used | `dxcompiler.dll` alone | LLVM |
+| 1.8.2505 and later | itself; a `dxil.dll` it can reach is loaded, but not needed | `dxcompiler.dll` alone | LLVM |
 
-(1.8.2502 signs by itself too, but still uses a `dxil.dll` it finds. It is treated as
-an older one.) The game and the staging script go by the version in `dxcompiler.dll`;
-the game also makes one small shader at the start and logs how it was signed. Shaders
-a player already has are kept when the compiler changes.
+(1.8.2502 signs by itself too, but still uses a `dxil.dll` it finds. The staging
+script treats it as an older one.) The staging script goes by the version in
+`dxcompiler.dll`. The game makes one small shader at the start, goes by whether that
+was signed, and logs how. Shaders a player already has are kept when the compiler
+changes.
 
 **The release to use is DXC v1.8.2505.1** (July 2025), whose `dxcompiler.dll` calls
 itself 1.8.2505.32 and is signed by Microsoft. `dxil.dll` is neither needed nor
@@ -62,8 +63,7 @@ and has no licence file, so it cannot be used for a release.
    into a folder of its own, outside the repository.
 2. It holds `bin\x64\dxcompiler.dll` and, at its top, the licence files. The table in
    its `ReleaseNotes.md` says which is for which file: `LICENSE-LLVM.txt` is the one for
-   `dxcompiler.dll`. If another release names it differently, pass the name with
-   `-DxcLicenseFiles`.
+   `dxcompiler.dll`, and the script insists on it.
 3. Pass that folder as `-DxcDir`. The script checks that what ships is
    Microsoft-signed and from one release, and appends the licence files to
    the zip's `THIRD-PARTY-NOTICES.txt`: all three, or from 1.8.2505 on
