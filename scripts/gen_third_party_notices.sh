@@ -128,6 +128,21 @@ UNRESOLVED=(
   "DXBCChecksum: AMD's copyright line comes with no licence of AMD's in the file; the RSA text below is the only one there"
 )
 
+# The SDK's thirdparty/disasm is GNU binutils code under the GPL. The recompiler tool (src/codegen, src/rexglue) uses it; a
+# game must never link it. So: whoever else names it, its headers or the recompiler's library in a build file or a source
+# stops this script. (The stage scripts look for its code in the finished program as well.)
+gpl="$({
+  grep -rnwE '(rexcodegen|disasm)|rex::codegen' --include=CMakeLists.txt --include='*.cmake' "$SDK/src" "$SDK/cmake" "$SDK/CMakeLists.txt" \
+      CMakeLists.txt | grep -vE "^$SDK/(src/(codegen|rexglue)/|cmake/(embed_templates|rexglue_install)\.cmake:)|:[0-9]+:[[:space:]]*#"
+  grep -rnE '#[[:space:]]*include[[:space:]]*[<"](.*/)?(dis-asm|ppc-inst|ppc)\.h[>"]' "$SDK/src" "$SDK/include" src |
+    grep -vE "^$SDK/src/(codegen|rexglue)/"
+} || true)"
+if [ -n "$gpl" ]; then
+  echo "ERROR: GPL code (GNU binutils' PowerPC disassembler, $SDK/thirdparty/disasm) may get into the program:" >&2
+  printf '%s\n' "$gpl" >&2
+  exit 1
+fi
+
 emit() {
   local title="THIRD-PARTY NOTICES -- $GAME_NAME (recompiled)" rule
   rule="$(printf '%*s' "$TITLE_RULE_LEN" '' | tr ' ' '=')"

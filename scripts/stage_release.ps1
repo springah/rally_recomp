@@ -125,8 +125,8 @@ $DxcAloneFrom = '1.8.2505'                   # from this DXC release on without 
 $RepoFiles   = [ordered]@{
     'docs\RUN.release.txt' = 'RUN.txt'
 }
-# Names from the SDK's GPL disassembler that must not be in the exe (all three are in the SDK's own rexglue.exe).
-$GplNames    = @('bdnzflrl+', 'evmhogsmiaa', 'nmacchwso.')
+# Names from the SDK's GPL disassembler that must not be in the exe (all four are in the SDK's own rexglue.exe).
+$GplNames    = @('bdnzflrl+', 'evmhogsmiaa', 'nmacchwso.', 'addme64o')
 $Placeholder = $true                       # assets\PUT_GAME_FILES_HERE.txt (the folder stays empty)
 # [error] log lines every run of this game writes, which the boot check names but
 # does not refuse (regular expressions). The game asks for "\Device" once at its
@@ -461,7 +461,8 @@ try {
     else { Info "$GameExe was built from that commit" }
 
     # The SDK's code generator uses GNU binutils' PowerPC disassembler (thirdparty/disasm/ppc-dis.c), which is under
-    # the GPL. It has no place in the game: three instruction names that stand in its table and nowhere else.
+    # the GPL. It has no place in the game: four instruction names that stand in its table and nowhere else.
+    # (The notices script looks for whoever names it in the sources.)
     $gpl = @($GplNames | Where-Object { $exeText.Contains($_) })
     if ($gpl.Count -gt 0) { Fail "$GameExe holds $($gpl -join ', '): that is the SDK's ppc-dis.c, GNU binutils code under the GPL. It must not ship; find out what links it (rally.map)" }
     Info "none of the GPL disassembler's names is in $GameExe"
