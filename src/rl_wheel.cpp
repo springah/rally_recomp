@@ -53,6 +53,7 @@
 
 #include "rl_guest_mem.h"
 #include "rl_start_hint.h"
+#include "rl_stick.h"
 
 #include <ports_menu_rexglue/overlay_menu.h>   // InputClaimed
 
@@ -99,6 +100,8 @@ std::atomic<uint32_t> g_record{0};
 // The players (9280 bytes each) and which device each one drives with.
 constexpr uint32_t kPlayers = 0x82BD3AC0, kPlayerSize = 9280, kPlayerCount = 6;
 constexpr uint32_t kActiveDevice = 0x829CA954, kActiveSize = 136;
+// Player 1's button layouts, by the word before kActiveDevice (0 and 1: a gamepad's two).
+constexpr uint32_t kLayouts = 0x82BD1E80;
 
 // Pad reads since the race last moved this player's car. It is moved on the grid and
 // in a race, not in the game's pause menu, its other menus or the title's demo.
@@ -569,7 +572,8 @@ void AfterGetState(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state
         // The pad drives, but with the wheel's layout, which has none of the dead zone
         // the game gives a pad (a fifth): a stick that rests off its centre would steer.
         const float stick = float(int16_t(uint16_t((pad[4] << 8) | pad[5]))) / 32767.0f;
-        const float past = std::clamp((std::abs(stick) - 0.2f) / 0.8f, 0.0f, 1.0f);
+        const float zone = rl_stick::DeadZone();
+        const float past = std::clamp((std::abs(stick) - zone) / (1.0f - zone), 0.0f, 1.0f);
         Store16(pad + 4, uint16_t(int16_t(std::lround(std::copysign(past, stick) * 32767.0f))));
     }
     if (!has_the_car || !driving) return;
@@ -662,6 +666,19 @@ void Shift(uint8_t* base, uint32_t model, uint32_t car, bool with_wheel) {
 }
 
 }  // namespace
+
+uint32_t PadOfPlayer1(const uint8_t* base, uint32_t driver, uint32_t actions) {
+    const uint32_t player = Follow(base, driver + 4), record = g_record.load();
+    if (record == 0 || player != kPlayers || actions != player + 8 || LocalPlayer(base, player) != 0) return 0;
+    if (Follow(base, kActiveDevice) != 0) return 0;   // the wheel's place, and its layout
+    const uint32_t layout = Follow(base, kLayouts + 4 * Follow(base, kActiveDevice - 4));
+    return layout <= 1 && rl_guest_mem::Readable(record, kRecordSize) && rl_guest_mem::Readable(actions, 360) ? record : 0;
+}
+
+bool DrivenHere(const uint8_t* base, uint32_t car) {
+    const uint32_t player = Follow(base, car + 2012);
+    return LocalPlayer(base, player) >= 0 && Follow(base, player + 4) == car;
+}
 
 }  // namespace rl_wheel
 

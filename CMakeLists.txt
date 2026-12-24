@@ -109,6 +109,8 @@ set(RALLY_SOURCES
     # unattended test run (off by default).
     src/rl_autopilot.cpp
     src/rl_wheel.cpp
+    # The pad's left stick as steering: dead zone, speed ([Controller] in rally.ini).
+    src/rl_stick.cpp
     # --prepare: unpacks the player's XBLA package (extract_game.py's reader, in
     # C++), as daytona_recomp's dt_prepare.
     src/rl_prepare.cpp

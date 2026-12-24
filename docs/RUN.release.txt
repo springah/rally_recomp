@@ -82,6 +82,13 @@ CONTROLS
   The keys can be changed in the settings (F4, below): Controls, Keyboard
   keys.
 
+  The stick's steering can be tuned on the Controls page as well, or under
+  [Controller] in rally.ini: "Stick dead zone" is the part of the stick's
+  travel around the centre that does nothing (20 % is the game's own; smaller
+  for a precise stick, larger for one that drifts); "Stick speed" is how fast
+  the steering follows the stick, or a steering key. Both take effect at once,
+  and neither touches a steering wheel.
+
 STEERING WHEEL (NEW; NOBODY HAS TRIED IT WITH A REAL WHEEL YET)
   A wheel that is recognised as one becomes player 1's the first time you turn
   it, press a pedal nearly all the way down or press a button of it; also when
@@ -187,9 +194,9 @@ SETTINGS AND LOGS
   resolution, the picture's shape (aspect_ratio: 16:9 as on the console,
   auto for the window's shape, or 16:10, 21:9, 32:9, 4:3), where the race HUD
   sits on a wide picture (hud_position), texture filtering and the console's
-  colours (gamma_ramp) under [Graphics]; folders under [Storage]; and the log
-  level under [Diagnostics]. Most settings have a line of explanation above
-  them.
+  colours (gamma_ramp) under [Graphics]; the steering wheel under [Wheel]; the
+  stick under [Controller]; folders under [Storage]; and the log level under
+  [Diagnostics]. Most settings have a line of explanation above them.
 
   V-Sync does not come to the same on every display (with Vulkan): off cannot
   always tear, and on may tear or wait. The game takes the nearest there is, and

@@ -8,7 +8,8 @@
 //   [Wheel]       enabled, rotation, force_feedback, force_feedback_*, steering_axis,
 //                 accelerator_axis, brake_axis, buttons, device, log
 //   [Storage]     cache_path, user_data_path, game_path
-//   [Diagnostics] log_level, log_max_files, log_max_file_size_mb
+//   [Controller]  stick_dead_zone (another number is this game's own), stick_speed
+//   [Diagnostics] log_level, log_max_files, log_max_file_size_mb, stick_log
 // A key the port does not act on is not in the template.
 //
 // A key becomes an SDK setting (rex/cvar.h) or one of this port's own (InForce,
@@ -328,10 +329,22 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# The set-up window fills this in when you choose \"Play from where it is\".\n"
        << "game_path =\n"
        << "\n"
+       << "[Controller]\n"
+       << "# The pad's left stick as steering.\n"
+       << "# The part of the stick's travel around the centre that does nothing, in\n"
+       << "# percent, 0 to 30. 20 is the game's own. Smaller for a precise stick, larger\n"
+       << "# for one that drifts.\n"
+       << "stick_dead_zone = 20\n"
+       << "# How fast the steering follows the stick: slower, game, faster, fastest.\n"
+       << "stick_speed = game\n"
+       << "\n"
        << "[Diagnostics]\n"
        << "log_level = warn\n"
        << "log_max_files = 5\n"
-       << "log_max_file_size_mb = 5\n";
+       << "log_max_file_size_mb = 5\n"
+       << "# true writes what the game makes of the stick, and what the stick\n"
+       << "# settings did to it, into the log (also a switch on the F4 Debug page).\n"
+       << "stick_log = false\n";
 }
 
 // ------------------------------------------------------------------ reading
@@ -580,7 +593,12 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
     g_ini_game_path = p.is_absolute() ? p : base_dir / p;
   }
 
+  // [Controller]: the pad's stick as steering (rl_stick.cpp).
+  if (auto v = ini_int("controller.stick_dead_zone")) SetCvarInt("stick_dead_zone", ClampInt(*v, 0, 30));
+  ini_word("controller.stick_speed", "stick_speed");
+
   // [Diagnostics]
+  if (auto v = ini_bool("diagnostics.stick_log")) SetCvarBool("stick_log", *v);
   ini_word("diagnostics.log_level", "log_level");
   if (auto v = ini_int("diagnostics.log_max_files")) SetCvarInt("log_max_files", ClampInt(*v, 1, 50));
   if (auto v = ini_int("diagnostics.log_max_file_size_mb"))
@@ -743,6 +761,9 @@ constexpr IniBinding kIniBindings[] = {
     {"wheel", "buttons", "wheel_buttons", nullptr},
     {"wheel", "device", "wheel_device", nullptr},
     {"wheel", "log", "wheel_log", nullptr},
+    {"controller", "stick_dead_zone", "stick_dead_zone", nullptr},
+    {"controller", "stick_speed", "stick_speed", nullptr},
+    {"diagnostics", "stick_log", "stick_log", nullptr},
     {"diagnostics", "log_level", "log_level", nullptr},
     {"diagnostics", "log_max_files", "log_max_files", nullptr},
     {"diagnostics", "log_max_file_size_mb", "log_max_file_size_mb", nullptr},

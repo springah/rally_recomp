@@ -20,6 +20,7 @@
 #include "rl_frame_rate.h"
 #include "rl_settings_rows.h"
 #include "rl_start_hint.h"
+#include "rl_stick.h"
 #include "rl_timing_probe.h"
 #include "rl_updates.h"
 #include "rl_wheel.h"
@@ -625,6 +626,7 @@ class RallyApp : public rex::ReXApp {
       config.audio_factory = REX_AUDIO_BACKEND(rl_null_audio::ResilientAudioSystem);
     }
     rl_settings::LogWarnings();   // what rally.ini said that was not understood
+    rl_stick::Start();
     rl_settings::RemoveOldLogs();   // this run's own is open by now and counts as the newest
   }
 

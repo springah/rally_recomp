@@ -194,7 +194,8 @@ Built so far, each taken from daytona_recomp:
 - **rally.ini** (`src/rl_settings.cpp`): Daytona's sections and keys for what
   this port has: `[Display]` resolution, fullscreen, monitor, vsync,
   startup_hint; `[Storage]` cache_path, user_data_path, game_path;
-  `[Diagnostics]` log_level, log_max_files, log_max_file_size_mb. Written at
+  `[Controller]` stick_dead_zone (20 is this game's own, 9 Daytona's), stick_speed;
+  `[Diagnostics]` log_level, log_max_files, log_max_file_size_mb, stick_log. Written at
   the first run; the settings menu writes the keys the player changed, each in
   its place, and leaves every other line as it is.
 - **vsync** as Daytona has it: no tearing and no wait for the display
@@ -305,7 +306,8 @@ it a pad at rest while the menu has the input. The window's size changes at
 once; the SDK's `window_width` and `window_height` are left as they were, since
 the console's video mode is worked out from them. The steering wheel's pages are
 the library's, with this game's words (`src/rl_menu_wheel.cpp`); no real wheel has
-met them yet. No stick rows: this port has no stick settings.
+met them yet. Of Daytona's stick rows two are here (2026-12-24, `src/rl_stick.cpp`):
+"Stick response" is not, this game's curve is a straight line.
 
 **Frame rate: built** (`src/rl_frame_rate.cpp`, 2026-12-22). `[Display]
 refresh_rate` in `rally.ini`, Daytona's key: `game` (the default: 60 in the

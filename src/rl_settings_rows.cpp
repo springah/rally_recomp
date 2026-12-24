@@ -49,6 +49,9 @@ std::string_view OverlayCvarLabel(std::string_view name) {
   if (name == "audio_mute") return "Mute audio";
   if (name == "mnk_mode") return "Keyboard as a controller";
   if (name == "mnk_stick_ramp_ms") return "Steering key ramp (ms)";
+  if (name == "stick_dead_zone") return "Stick dead zone (%)";
+  if (name == "stick_speed") return "Stick steering speed";
+  if (name == "stick_log") return "Stick log";
   if (name == "show_startup_hints") return "Key hints at start";
   if (name == "monitor") return "Monitor";
   return {};

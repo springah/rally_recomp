@@ -40,6 +40,7 @@ picture features below rest on it.
 | More than 60 pictures a second in the menus and more than 30 in a race, with the game still running at its proper speed (`refresh_rate = display`) | Done |
 | Anisotropic texture filtering | Done |
 | In-game settings menu for keyboard, pad and mouse (F4 or Start+Back), and `rally.ini` | Built; run by script only |
+| Stick tuning: the dead zone (`stick_dead_zone`) and how fast the steering follows the stick (`stick_speed`) | Built; run by script only |
 | Steering wheels with force feedback: found by themselves, with pages in the settings to set axes and buttons by moving them. Once you turn a wheel in a race it steers instead of a gamepad; one nobody touches changes nothing | Built; run by script with stand-in wheels only. **Nobody has tried a real wheel**; reports are welcome ([what to try](docs/WHEEL_TESTING.md)) |
 | The game's achievements: a list (F7) and a notice when one is unlocked | Built; run by script only |
 | Check for a newer version, from the settings or `rally.exe --update` | Built; tried against a stand-in only, there is no release yet |

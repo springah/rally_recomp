@@ -138,6 +138,16 @@ std::vector<HostSetting> DisplaySettings(const SettingsHost& host) {
 std::vector<HostSetting> SoundAndControlsSettings() {
   std::vector<HostSetting> all;
   all.push_back(OfCvar(Toggle(Base("mute", "Mute", "No sound at all.", "", "audio_mute"), "false"), "audio_mute"));
+  all.push_back(OfCvar(Slide(Base("stick_dead_zone", "Stick dead zone",
+                                  "The part around the stick's centre that does nothing. 20 % is the game's own.",
+                                  "Controller", "stick_dead_zone"),
+                             0, 30, 1, " %", "20"),
+                       "stick_dead_zone"));
+  all.push_back(OfCvar(Pick(Base("stick_speed", "Stick speed", "How fast the steering follows the stick.",
+                                 "Controller", "stick_speed"),
+                            {{"slower", "Slower"}, {"game", "Game"}, {"faster", "Faster"}, {"fastest", "Fastest"}},
+                            "game"),
+                       "stick_speed"));
   all.push_back(OfCvar(Slide(Base("key_ramp", "Key steering ramp",
                                   "How long a held steering key takes to reach full lock.", "", "mnk_stick_ramp_ms"),
                              0, 1000, 10, " ms", "120"),
@@ -205,6 +215,11 @@ std::vector<HostSetting> Settings(const SettingsHost& host) {
   add(GameWheelSettings(wheel));
   add(DebugSettings());
   all.push_back(pmenu::rexglue::WheelLogSetting(wheel));
+  all.push_back(OfCvar(Toggle(Base("stick_log", "Stick log",
+                                   "Logs what the game makes of the stick, and what the stick settings did.",
+                                   "Diagnostics", "stick_log"),
+                              "false"),
+                       "stick_log"));
   return all;
 }
 

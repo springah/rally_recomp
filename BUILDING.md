@@ -433,6 +433,13 @@ accelerate with Up or W, brake with Down or S; Space (or 2) is A, Backspace
 (or 4) is B, Return or Escape is Start. The keys can be changed in
 the settings menu (Controls, Keyboard keys).
 
+`[Controller] stick_dead_zone` and `stick_speed` act on the stick as steering
+(`src/rl_stick.cpp`, which says how the game treats it). daytona_recomp's third,
+`stick_response`, is not here: it takes the bend out of that game's curve, and this
+game's is a straight line already. `RL_STICK_LOG=1`, or "Stick log" on the Debug page,
+writes what goes in and what comes out at every 20th step (`=2`: every one); `80:Stick=0.35` in `RL_AUTOPILOT_SCRIPT` holds
+the stick at a place from that second on.
+
 A steering wheel SDL finds becomes player 1's once it is used (`src/rl_wheel.cpp`;
 `[Wheel] enabled = false` leaves it alone). It has been tried with stand-ins only,
 never with a real one. With the emulated renderer the SDK's old settings screen does

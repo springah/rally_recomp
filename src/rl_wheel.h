@@ -15,6 +15,13 @@ namespace rl_wheel {
 // again when a wheel has appeared or gone (one answer "not connected": ctx.r3).
 void AfterGetState(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state_ea);
 
+// For the stick settings (rl_stick.cpp), in a race. The record of player 1's gamepad
+// when `driver` is that player's, `actions` are the gamepad's and its layout is one of
+// the two with the game's dead zone; else 0.
+uint32_t PadOfPlayer1(const uint8_t* base, uint32_t driver, uint32_t actions);
+// A person on this PC drives this car.
+bool DrivenHere(const uint8_t* base, uint32_t car);
+
 // [Wheel] force_feedback_checked: the wheel and the direction with which the player
 // has tried which way the forces go (rl_menu_wheel.cpp, "Before the first race").
 // With another wheel or direction a race's force is held to 25 % of the wheel's.

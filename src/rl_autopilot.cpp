@@ -11,7 +11,8 @@
 // Each entry is seconds:Button (Up Down Left Right Start Back LB RB A B X Y),
 // held for a quarter of a second. Drive holds the right trigger from that time
 // on, with a slow weave on the left stick (until a steering wheel is moved in the
-// race: rl_wheel.cpp). With no pad and no keyboard driver
+// race: rl_wheel.cpp); "80:Stick=0.35" holds the stick there instead, from then on
+// (-1 left .. 1 right). With no pad and no keyboard driver
 // answering for user 0, the script's pad is reported as connected.
 
 #include "rally_init.h"
@@ -21,6 +22,7 @@
 #include <rex/hook.h>
 #include <rex/logging.h>
 
+#include <algorithm>
 #include <atomic>
 #include <bit>
 #include <chrono>
@@ -30,6 +32,7 @@
 #include <cstring>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace rl_autopilot {
@@ -43,6 +46,7 @@ struct Script {
     bool on = false;
     std::vector<Step> steps;
     double drive_at = -1.0;
+    std::vector<std::pair<double, double>> stick;   // from this second on, held there (-1 .. 1)
 };
 
 constexpr struct {
@@ -77,6 +81,10 @@ Script ParseScript() {
         const std::string_view what = token.substr(colon + 1);
         if (what == "Drive") {
             script.drive_at = at;
+            continue;
+        }
+        if (what.starts_with("Stick=")) {
+            script.stick.emplace_back(at, std::atof(std::string(what.substr(6)).c_str()));
             continue;
         }
         bool known = false;
@@ -139,7 +147,10 @@ void AfterGetState(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state
     uint32_t bump = phase.load();
     if (driving) {
         base[state_ea + 7] = 255;
-        const int16_t stick = static_cast<int16_t>(9000.0 * std::sin(t * 1.2));
+        int16_t stick = static_cast<int16_t>(9000.0 * std::sin(t * 1.2));
+        for (const auto& [from, held] : script.stick) {
+            if (t >= from) stick = static_cast<int16_t>(32767.0 * std::clamp(held, -1.0, 1.0));
+        }
         const uint16_t be_stick = std::byteswap(static_cast<uint16_t>(stick));
         std::memcpy(base + state_ea + 8, &be_stick, 2);
         bump += static_cast<uint32_t>(t * 60.0);  // the stick moves every frame

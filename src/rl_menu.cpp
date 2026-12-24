@@ -114,7 +114,7 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
   });
   menu.add_category("Sound", [] { return SettingRows({"mute"}); });
   menu.add_category("Controls", [&menu, wheel = WheelRows(host.overlay.input, &menu)] {
-    std::vector<Row> rows = SettingRows({"key_ramp"});
+    std::vector<Row> rows = SettingRows({"stick_dead_zone", "stick_speed", "key_ramp"});
     rows.push_back(Row::open_page(
         "Keyboard keys", [&menu] { return shared::MakeKeysPage(menu, "Keyboard keys", KeyRows()); }));
     rows.push_back(Row::open_page("Steering wheel", [&menu, wheel] {
@@ -127,7 +127,8 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
   menu.add_page("Updates", shared::MakeUpdatesPage(menu, "Updates", UpdatesOf(host, owner)));
   menu.add_category("Debug", [owner, logs_dir = host.logs_dir, log_name = host.log_name] {
     std::vector<Row> rows =
-        SettingRows({"texture_filtering", "console_colours", "menu_text_size", "key_hints", "log_level", "wheel_log"});
+        SettingRows({"texture_filtering", "console_colours", "menu_text_size", "key_hints", "log_level", "wheel_log",
+                     "stick_log"});
     rows.push_back(owner->MarkLogRow());
     if (!shared::SteamGamingMode() && !logs_dir.empty()) {   // no file manager behind the game either
       rows.push_back(owner->LogFolderRow(log_name, [logs_dir] { return recomp::update::OpenFolder(logs_dir); }));
