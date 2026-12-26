@@ -88,7 +88,8 @@ compared with those of the last one.
    `out\build\win-amd64-release\`. A release build is that preset with
    `RALLY_STATIC_RUNTIME` ON (the default); no other option is needed. If the folder
    was last configured with `RECOMP_TEST_HOOKS` (`BUILDING.md`), turn it off first:
-   the stage script refuses such an exe.
+   the stage script refuses such an exe. The SDK's commit id goes into the exe when
+   CMake configures: after a pin move, run `cmake --preset win-amd64-release` first.
 4. **Notices.** After any submodule move, regenerate and commit:
 
    ```sh
