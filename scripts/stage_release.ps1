@@ -24,7 +24,7 @@
 
     It refuses unless -Version matches project() in CMakeLists.txt, the build tree's
     CMakeCache.txt and the version stamped into the exe; the build tree is a Release build
-    of this checkout against the pinned SDK and ports_menu submodules, without
+    (optimised, no assertions: asked of its options and of the exe) of this checkout against the pinned SDK and ports_menu submodules, without
     RECOMP_TEST_HOOKS; nothing in the checkout is changed or added and every submodule is
     at the recorded commit, unchanged; the exe was built from that commit; the exe is not
     running;
@@ -127,6 +127,8 @@ $RepoFiles   = [ordered]@{
 }
 # Names from the SDK's GPL disassembler that must not be in the exe (all four are in the SDK's own rexglue.exe).
 $GplNames    = @('bdnzflrl+', 'evmhogsmiaa', 'nmacchwso.', 'addme64o')
+# An assertion's text (thirdparty\xenosrecomp\shader_recompiler.cpp), UTF-16 in an exe that was built without NDEBUG.
+$AssertText  = '!instr.const0Relative && !instr.const1Relative'
 $Placeholder = $true                       # assets\PUT_GAME_FILES_HERE.txt (the folder stays empty)
 # [error] log lines every run of this game writes, which the boot check names but
 # does not refuse (regular expressions). The game asks for "\Device" once at its
@@ -390,6 +392,16 @@ try {
     # --- the build tree: a release build of THIS checkout ----------------------
     $bt = Get-CacheValue $cache 'CMAKE_BUILD_TYPE'
     if ($bt -ne 'Release') { Fail "$Build is a '$bt' build, not Release" }
+    # The name alone says little: a configure that failed half-way can leave these options empty, and the build then
+    # "works", unoptimised and with every assertion on.
+    foreach ($o in 'CMAKE_C_FLAGS_RELEASE', 'CMAKE_CXX_FLAGS_RELEASE') {
+        $flags = Get-CacheValue $cache $o
+        $words = @("$flags" -split '\s+')
+        $level = @($words | Where-Object { $_ -match '^[-/]O' }) | Select-Object -Last 1    # the last one counts
+        if ($level -notmatch '^[-/]O[23]$' -or $words -notcontains '-DNDEBUG') {
+            Fail "$Build has ${o}='$flags', not an optimised build without assertions (-O3 -DNDEBUG): delete that folder and build again with build.ps1"
+        }
+    }
     $home_ = Get-CacheValue $cache 'CMAKE_HOME_DIRECTORY'
     if (-not $home_ -or (Slash $home_) -ne (Slash $Root)) { Fail "$Build was configured for '$home_', not for $Root" }
     $cacheVer = Get-CacheValue $cache 'CMAKE_PROJECT_VERSION'
@@ -418,6 +430,8 @@ try {
     $exeBytes = [System.IO.File]::ReadAllBytes($exe)
     $exeText = Latin1 $exeBytes
     if ($exeText.Contains('RL_TEST_NO_RESIZE')) { Fail "$GameExe holds the scripted checks' hooks: configure with -DRECOMP_TEST_HOOKS=OFF and rebuild it" }
+    # The exe may be older than the options above: the text of an assertion is in it only when it was built without NDEBUG.
+    if ($exeText.Contains(($AssertText.ToCharArray() -join "`0"))) { Fail "$GameExe was built with assertions on (no NDEBUG): delete $Build and build again with build.ps1" }
     $stamps = @([regex]::Matches($exeText, [regex]::Escape($TitleStamp) + '([0-9]+(?:\.[0-9]+)+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
     if ($stamps.Count -ne 1 -or $stamps[0] -ne $TreeVer) {
         Fail "$GameExe carries the title stamp '$($stamps -join ', ')' (looked for '$TitleStamp$TreeVer'): it is stale, rebuild it"

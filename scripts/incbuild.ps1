@@ -27,6 +27,26 @@ if (-not (Test-Path (Join-Path $buildDir 'build.ninja'))) {
     throw "$buildDir is not configured yet: run build.ps1 once first."
 }
 
+# A configure that failed half-way can leave CMake's options for this configuration
+# empty; everything built after that is unoptimised, with every assertion on.
+$cache = [System.IO.File]::ReadAllText((Join-Path $buildDir 'CMakeCache.txt'))
+foreach ($o in "CMAKE_C_FLAGS_$($Config.ToUpper())", "CMAKE_CXX_FLAGS_$($Config.ToUpper())") {
+    if ($cache -notmatch "(?m)^${o}:[A-Z]+=[^\r\n]*\S") {
+        throw "$buildDir has an empty ${o}: a configure failed there. Delete that folder and run build.ps1."
+    }
+}
+
+# The presets name bare clang / clang++, and a change to CMakeLists.txt configures
+# again: without LLVM on PATH that fails, and empties the options above. The same
+# LLVM as build.ps1: the standalone install first, then PATH.
+$clang = Join-Path $env:ProgramFiles 'LLVM\bin\clang++.exe'
+if (-not (Test-Path $clang)) {
+    $found = Get-Command clang++.exe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    if (-not $found) { throw 'clang++.exe was not found under C:\Program Files\LLVM\bin or on PATH: install LLVM (build.ps1 does). Nothing was built.' }
+    $clang = $found.Source
+}
+$llvmBin = Split-Path $clang -Parent
+
 # A Unix tool set that is first on PATH (devkitPro's msys2, Cygwin) shadows
 # cmake and link; move such folders to the end, as build.ps1 does.
 $parts = @($env:Path -split ';' | Where-Object { $_ })
@@ -43,6 +63,7 @@ if (-not $vsPath) { throw 'No Visual Studio installation with the C++ tools was 
 $env:Path = "$(Split-Path $vswhere -Parent);$env:Path"
 Import-Module (Join-Path $vsPath 'Common7\Tools\Microsoft.VisualStudio.DevShell.dll')
 Enter-VsDevShell -VsInstallPath $vsPath -SkipAutomaticLocation -DevCmdArguments '-arch=x64 -host_arch=x64 -no_logo' | Out-Null
+$env:Path = "$llvmBin;$env:Path"    # ahead of any clang Visual Studio brings
 
 Push-Location $Root
 try {
