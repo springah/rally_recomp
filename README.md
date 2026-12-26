@@ -18,7 +18,10 @@ emulation. No game files are included: you bring your own copy.
 > muted, and some logged a few short gaps in the sound); an achievement that was
 > really earned; an update from a real release; a whole Championship; the
 > Lakeside stage; races of two or more players; Linux and the Steam Deck.
-> Nothing is released.
+> The first release, 0.1.0 of 26 December 2026, is on the
+> [Releases page](https://github.com/springah/rally_recomp/releases), for Windows.
+> It was not tried by hand before the release: **testers wanted**, please open an
+> [issue](https://github.com/springah/rally_recomp/issues) with what you find.
 
 > **Built with heavy use of AI coding tools.** A hobby project: expect rough
 > edges. No warranty.
@@ -43,7 +46,7 @@ picture features below rest on it.
 | Stick tuning: the dead zone (`stick_dead_zone`) and how fast the steering follows the stick (`stick_speed`) | Built; run by script only |
 | Steering wheels with force feedback: found by themselves, with pages in the settings to set axes and buttons by moving them. Once you turn a wheel in a race it steers instead of a gamepad; one nobody touches changes nothing | Built; run by script with stand-in wheels only. **Nobody has tried a real wheel**; reports are welcome ([what to try](docs/WHEEL_TESTING.md)) |
 | The game's achievements: a list (F7) and a notice when one is unlocked | Built; run by script only |
-| Check for a newer version, from the settings or `rally.exe --update` | Built; tried against a stand-in only, there is no release yet |
+| Check for a newer version, from the settings or `rally.exe --update` | Built; tried against a stand-in only, never yet from one real release to the next |
 | First start with no developer steps: a set-up window unpacks your own copy | Done |
 | Steam Deck / Linux | Not yet: Windows first |
 

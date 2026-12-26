@@ -4,13 +4,11 @@
 # in generated/rexglue.cmake, which `rexglue codegen` emits. Run scripts/regen.sh
 # to (re)generate it together with the recompiled sources under generated/.
 #
-# Same shape as daytona_recomp's CMakeLists.txt, without that port's native
-# renderer: this one draws through the SDK's emulated GPU (rexgpu-xenos) for now.
+# Same shape as daytona_recomp's CMakeLists.txt.
 
 cmake_minimum_required(VERSION 3.25)
-# 0.0.x: scaffold. The game on the SDK's emulated renderer, kept as a reference
-# for a native renderer. Nothing is released from this line.
-project(rally VERSION 0.0.1 LANGUAGES C CXX)
+# The number of the next release, or of the last one (RELEASING.md).
+project(rally VERSION 0.1.0 LANGUAGES C CXX)
 
 set(CMAKE_CXX_STANDARD 23)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
