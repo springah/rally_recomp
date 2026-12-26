@@ -18,9 +18,10 @@ emulation. No game files are included: you bring your own copy.
 > muted, and some logged a few short gaps in the sound); an achievement that was
 > really earned; an update from a real release; a whole Championship; the
 > Lakeside stage; races of two or more players; Linux and the Steam Deck.
-> The first release, 0.1.0 of 26 December 2026, is on the
+> The first release was 0.1.0, of 26 December 2026; 0.1.1 adds what a launcher
+> needs. Both are on the
 > [Releases page](https://github.com/springah/rally_recomp/releases), for Windows.
-> It was not tried by hand before the release: **testers wanted**, please open an
+> Neither was tried by hand before its release: **testers wanted**, please open an
 > [issue](https://github.com/springah/rally_recomp/issues) with what you find.
 
 > **Built with heavy use of AI coding tools.** A hobby project: expect rough
