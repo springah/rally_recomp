@@ -115,6 +115,8 @@ set(RALLY_SOURCES
     src/rl_prepare.cpp
     # Where everything the game writes goes: --data_root, a launcher's variable, or neither.
     src/rl_data_folder.cpp
+    # The first thing a start does: no path of 260 bytes or more reaches the graphics driver.
+    src/rl_exe_path.cpp
     # The set-up window (daytona_recomp's): first-run install of the player's
     # own game files, inside rally.exe. Shown when the game data root holds no
     # default.xex.

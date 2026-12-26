@@ -257,6 +257,10 @@ IF SOMETHING IS MISSING
   - "cannot write to this folder": the game writes a log at every start, and
     could not. The message says which folder and what to do; mostly the game
     is in a place Windows protects, such as Program Files. Move its folder.
+  - "the name of the folder it is in is too long": all folders above rally.exe
+    count, and a Japanese, Chinese or Korean letter counts three times. Such a
+    path can crash the graphics driver and the whole PC, so the game does not
+    start from it. Move it to a short one, such as Games\Rally right on a drive.
   - "cannot draw the game: the shader compiler is missing", or "does not
     work": dxcompiler.dll is not next to rally.exe, or it is damaged (some
     antivirus programs move files away, and some unzip tools leave files out).
@@ -268,7 +272,8 @@ IF SOMETHING IS MISSING
   - The set-up window says your copy is a different version: this build is
     made from one version of the game's program and cannot run another.
   - Anything else: the newest file in logs\ says what went wrong. It is the
-    most useful thing to attach to a bug report.
+    most useful thing to attach to a bug report. (Your Windows account's folder
+    is written as %USERPROFILE% in it, not with your name.)
 
 STATUS - THIS IS AN EARLY BUILD
   The title screen, the menus, races on the Tropical, Canyon and Alpine

@@ -486,7 +486,7 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
         throw Failure(lock.busy() ? "SEGA Rally Online Arcade is already being set up. Wait for that to finish, "
                                     "then try again."
                                   : "Could not write to " + Utf8(data_root) +
-                                        ". Is it read-only, or on a drive that is not connected?");
+                                        ". Is it read-only, full, or on a drive that is not connected?");
     }
     // What a run that was cut short left behind. Only a run holding the lock
     // gets here, so no other one is still writing it. A run stopped while it

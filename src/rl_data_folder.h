@@ -37,12 +37,21 @@ inline constexpr int kCannotWrite = 20;
 // (RECOMP_NO_BOXES), and ends the program with kCannotWrite. Leaves no file behind.
 void EndIfNotWritable(const std::filesystem::path& exe_dir);
 
+// The text with the player's profile folder as %USERPROFILE% (~ on Linux), wherever it stands in
+// it. Its name is his account's, for many people their real one, and players attach the log to
+// public reports. A folder elsewhere stays as it is.
+std::string WithoutProfile(std::string text);
+
+// Every line of the log from here on is written that way, whoever logs it: this port, the menu
+// library, the SDK. Once, right after the log is opened (RallyApp::OnPostInitLogging).
+void HideProfileInLog();
+
 // For the log, at every start: the folder in use and why, and where the saves are.
 std::string LogLine(const std::filesystem::path& saves);
 
 // Are there saves in the place without a folder (`usual`) and none yet in `saves`? Nothing is moved
-// or copied: OldSaves then has a sentence for the player, and OldSavesPlace the place. Both are
-// empty otherwise.
+// or copied: OldSaves then has a sentence for the player, and OldSavesPlace the place, both with
+// the full paths. Both are empty otherwise.
 void LookForOldSaves(const std::filesystem::path& usual, const std::filesystem::path& saves);
 const std::string& OldSaves();
 const std::string& OldSavesPlace();

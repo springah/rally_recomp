@@ -10,8 +10,8 @@
 #include "rl_achievements.h"
 #include "rl_aspect.h"
 #include "rl_commit.h"
-#include "rl_hud.h"
 #include "rl_data_folder.h"
+#include "rl_hud.h"
 #include "rl_menu.h"
 #include "rl_null_audio.h"
 #include "rl_overlay_font.h"
@@ -238,6 +238,8 @@ class RallyApp : public rex::ReXApp {
   }
 
   static std::unique_ptr<rex::ui::WindowedApp> Create(rex::ui::WindowedAppContext& ctx) {
+    // (Before this, before wWinMain even: rl_exe_path.cpp ends a start from a path that
+    // is too long for the graphics driver.)
     // First of all, whatever this start is for: an update that an earlier run
     // did not finish.
     rl_updates::FinishUpdate(REXCVAR_GET(prepare));
@@ -261,6 +263,9 @@ class RallyApp : public rex::ReXApp {
   }
 
  protected:
+  // The log is open, and nothing has been written to it yet.
+  void OnPostInitLogging() override { rl_data_folder::HideProfileInLog(); }
+
   void OnConfigurePaths(rex::PathConfig& paths) override {
     const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
     // --data_root moves rally.ini, cache/, logs/, the saves (saves/) and the
@@ -591,7 +596,7 @@ class RallyApp : public rex::ReXApp {
       TellScreen();
       rl_hud::RunTest();
       rl_start_hint::ShowOnce(overlay_imgui_.get(), &PickOverlayFont, rl_settings::WarningCount(),
-                              rl_data_folder::OldSavesPlace());
+                              rl_data_folder::WithoutProfile(rl_data_folder::OldSavesPlace()));
       if (auto unlocked = rl_achievements::TakeUnlocked(); !unlocked.empty()) {
         settings_menu_->ShowUnlocked(std::move(unlocked));
       }
