@@ -17,7 +17,7 @@
     The bundle holds: rally.exe, dxcompiler.dll, dxil.dll (only with a DXC release before
     1.8.2505, which cannot sign shaders without it), RUN.txt (docs\RUN.release.txt),
     THIRD-PARTY-NOTICES.txt (the repo's, with the DXC release's licence texts appended),
-    assets\PUT_GAME_FILES_HERE.txt.
+    recomplauncher.json (how a launcher sets the game up), assets\PUT_GAME_FILES_HERE.txt.
     Nothing else goes in: no game data (assets\, extracted\, generated\, packages), no
     rally.ini (the game writes its own at the first start), no log, no cache, no shader
     file, no link map.
@@ -40,7 +40,7 @@
 
     Adapted from daytona_recomp's scripts\stage_release.ps1 (same checks, layout and
     naming). The differences: the DXC DLLs and their licences, no ini, no extractor,
-    no recomplauncher.json, and the extra name checks.
+    and the extra name checks.
 
     It makes no release, tag or upload; attaching the zip is a separate step.
 
@@ -124,6 +124,7 @@ $DxcAloneFrom = '1.8.2505'                   # from this DXC release on without 
 # Other files, repo path -> name in the bundle (all converted to CRLF).
 $RepoFiles   = [ordered]@{
     'docs\RUN.release.txt' = 'RUN.txt'
+    'recomplauncher.json'  = 'recomplauncher.json'   # a launcher reads it from the download, not from the repo
 }
 # Names from the SDK's GPL disassembler that must not be in the exe (all four are in the SDK's own rexglue.exe).
 $GplNames    = @('bdnzflrl+', 'evmhogsmiaa', 'nmacchwso.', 'addme64o')
@@ -684,6 +685,14 @@ try {
         if ($drive.Success) { Fail "$($f.Name) holds a Windows path ('$($drive.Value)...')" }
     }
     Info 'text files are CRLF throughout and hold no Windows path'
+
+    # recomplauncher.json: readable, of this repository, and the programs it starts are in the bundle
+    try { $rlj = [System.IO.File]::ReadAllText((Join-Path $Stage 'recomplauncher.json')) | ConvertFrom-Json } catch { Fail "recomplauncher.json is not JSON: $($_.Exception.Message)" }
+    if ($rlj.repo -ne "springah/${GameId}_recomp") { Fail "recomplauncher.json names the repository '$($rlj.repo)'" }
+    foreach ($p in @($rlj.start.program) + @($rlj.prepare.program)) {
+        if ($rel -notcontains $p) { Fail "recomplauncher.json starts '$p', which is not in the stage" }
+    }
+    Info "recomplauncher.json: starts and sets up with $(@($rlj.start.program) -join ', ')"
 
     # no path of the build machine in anything that ships
     $rootRx = New-Object System.Text.RegularExpressions.Regex(([regex]::Escape((Slash $Root)) -replace '/', '[\\/]+'), 'IgnoreCase')

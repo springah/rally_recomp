@@ -23,6 +23,7 @@ names them. A pre-release is not offered to players.
 | `dxcompiler.dll`, and `dxil.dll` with a release before 1.8.2505 | Microsoft's DirectX Shader Compiler release, unchanged (`-DxcDir`) |
 | `RUN.txt` | [`docs/RUN.release.txt`](docs/RUN.release.txt), the player's instructions |
 | `THIRD-PARTY-NOTICES.txt` | the repo's [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) with the DXC release's licence files appended |
+| `recomplauncher.json` | the repo's [`recomplauncher.json`](recomplauncher.json): how a launcher (RecompLauncher) sets the game up and starts it. It is read from the download, so a change to it reaches players with the next release only |
 | `assets/PUT_GAME_FILES_HERE.txt` | written by the script; the folder is otherwise empty |
 
 Never in it: game data of any kind (`assets/`, `extracted/`, `generated/`, the
