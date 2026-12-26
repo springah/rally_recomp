@@ -464,6 +464,16 @@ void UseParentConsole() {
 #endif
 }
 
+// The package will not do. RecompLauncher's setup screen goes back to the row it was picked in, with
+// the reason, when it reads this line on stdout (its guide, "prepare").
+[[noreturn]] void WrongPackage(const std::string& why) {
+    std::string line = why;
+    std::replace(line.begin(), line.end(), '\n', ' ');
+    std::printf("wrong-input game %s\n", line.c_str());
+    std::fflush(stdout);
+    throw Failure(why);
+}
+
 int Unpack(const fs::path& package, const fs::path& data_root, const std::string& expected_xex_sha1) {
     const fs::path game = data_root / "game";
     const fs::path partial = data_root / "game.partial";
@@ -475,7 +485,8 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
     if (!lock.held()) {
         throw Failure(lock.busy() ? "SEGA Rally Online Arcade is already being set up. Wait for that to finish, "
                                     "then try again."
-                                  : "Could not write to " + Utf8(data_root) + ".");
+                                  : "Could not write to " + Utf8(data_root) +
+                                        ". Is it read-only, or on a drive that is not connected?");
     }
     // What a run that was cut short left behind. Only a run holding the lock
     // gets here, so no other one is still writing it. A run stopped while it
@@ -494,13 +505,17 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
         Progress(1.0, "Already set up");
         return 0;
     }
-    if (!have_package) {
-        throw Failure(package.empty()
-                          ? "The game is not unpacked yet. Pick your SEGA Rally Online Arcade package "
-                            "(--game=<package>)."
-                          : "Your package was not found: " + Utf8(package));
+    if (package.empty()) {
+        throw Failure("The game is not unpacked yet. Pick your SEGA Rally Online Arcade package "
+                      "(--game=<package>).");
     }
-    const Identity identity = ReadIdentity(package);
+    if (!have_package) WrongPackage("Your package was not found: " + Utf8(package));
+    Identity identity;
+    try {
+        identity = ReadIdentity(package);
+    } catch (const Failure& why) {
+        WrongPackage(why.what());
+    }
     if (unpacked && *unpacked == identity) {
         Progress(1.0, "Already set up");
         return 0;
@@ -524,7 +539,7 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
             Progress(0.97, "Checking the game's executable");
             const std::string sha1 = Sha1Hex(partial / "default.xex");
             if (sha1 != expected_xex_sha1) {
-                throw Failure("This package holds another version of SEGA Rally Online Arcade than the one this "
+                WrongPackage("This package holds another version of SEGA Rally Online Arcade than the one this "
                               "program was made for (its default.xex has SHA-1 " +
                               (sha1.empty() ? std::string("(unreadable)") : sha1) + "; this program runs " +
                               expected_xex_sha1 + "). Nothing was set up.");
