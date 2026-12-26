@@ -233,6 +233,9 @@ NEW VERSIONS
   Do not keep a file of your own named rally.exe.old there: it is removed.
   By hand: unzip the new version over the old folder; keep your assets\
   folder, rally.ini and cache\.
+  Started by RecompLauncher, the game leaves updates to the launcher and says
+  so on that page. The game, rally.ini, the saves, cache\ and logs\ are then
+  all in the folder recompdata inside the game's folder.
 
 WHERE THINGS ARE
   - Your game files: assets\ next to rally.exe (or the folder in rally.ini

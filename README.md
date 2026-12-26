@@ -86,7 +86,8 @@ was made for, unpacks it into the `assets` folder beside `rally.exe`, and
 starts the game; later starts go straight in. No Python is needed for this.
 Launchers can do the same without the window:
 `rally.exe --prepare --game=<package> --data_root=<folder>`, then
-`rally.exe --data_root=<folder>` ([BUILDING.md](BUILDING.md#first-start-without-the-game-in-place-the-set-up-window)).
+`rally.exe --data_root=<folder>` ([BUILDING.md](BUILDING.md#first-start-without-the-game-in-place-the-set-up-window));
+[`recomplauncher.json`](recomplauncher.json) in the download tells RecompLauncher how.
 
 ## Credits
 
