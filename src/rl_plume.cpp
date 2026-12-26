@@ -1765,9 +1765,9 @@ plume::RenderRect HostRect(const plume::RenderRect& r) {
     return plume::RenderRect(HostX(r.left), HostY(r.top), HostX(r.right), HostY(r.bottom));
 }
 
-// The wide picture, stage two: the game's 2D (HUD, menus, text, the title logo,
-// the loading box, result tables) in the centre 16:9 block of a picture of any
-// other shape, so that it keeps the console's proportions. This is the ONE
+// The wide picture, stage two: the game's 2D (HUD, menus, text, the loading box,
+// result tables; the title logo is 3D, rl_aspect.cpp) in the centre 16:9 block of a
+// picture of any other shape, so that it keeps the console's proportions. This is the ONE
 // place that decides it (Hud2DKindOf, HudQuadInside) and places it
 // (Squeeze2DVertices, CentredViewport, CentredRect); Draw calls them.
 //

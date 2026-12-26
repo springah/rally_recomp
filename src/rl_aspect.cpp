@@ -62,6 +62,20 @@
 // sub_82778908: 2D sizes) reads it only when the index at +12 is 0, the game's
 // own 4:3 mode, which stays off: the HUD never sees the value.
 //
+// The menus are such a 3D scene behind the 2D (sub_8277EC58 sets its camera up,
+// once a frame, on the title and every menu screen and never in a race).
+// sub_82758B28 draws two quads in it, both a number times the aspect wide: the
+// backdrop (1.5 high and 1.5 * aspect wide each way, 2.75 away: 94.5 % of the
+// view, so the black border around it is the game's own), which has to widen
+// with the picture, and the SEGA RALLY logo (0.9 and 0.9 * aspect, 2.65 away), a
+// picture that has to keep its shape: it gets the game's 16:9 back. When the
+// picture is narrower than 16:9 the 2D is as wide as the picture and so smaller
+// than its height allows (rl_plume.cpp, GetCentreBlock); cards and logo drawn
+// with the full height would then run into the text. So there the menus' camera,
+// and only that one, keeps the game's width of view and shows more above and
+// below, and the backdrop quad grows by the same amount. A race keeps its
+// vertical view at every shape.
+//
 // The table itself (0x820B2870, the obvious single place) cannot be written:
 // it is in the executable's read-only section and a write there stops the
 // game with an access violation (tried 2026-12-22).
@@ -95,6 +109,7 @@
 #include <mutex>
 #include <optional>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace rl_aspect {
@@ -279,6 +294,12 @@ constexpr uint32_t kDisplay = 0x82D326A8;        // the display block
 constexpr uint32_t kAspectIndex = kDisplay + 12; // 0 = 4:3, 1 = 16:9
 constexpr uint32_t kAspectNow = kDisplay + 16;   // the aspect in force (float)
 constexpr float kGameWide = 16.0f / 9.0f;
+constexpr uint32_t kCameras = 0x82D32720;               // the camera records, 1232 bytes each
+constexpr uint32_t kCameraNow = kCameras + 19712;       // the current one's index
+constexpr uint32_t kCameraSize = 1232, kCameraFov = 1208;   // radians, vertical
+
+thread_local int t_menu_quad = -1;         // inside sub_82758B28: 0 the backdrop comes next, 1 the logo
+thread_local bool t_menu_camera = false;   // inside sub_8277EC58, before its projection
 
 uint32_t LoadU32(const uint8_t* base, uint32_t ea) {
   uint32_t v;
@@ -361,7 +382,53 @@ REX_HOOK_RAW(sub_82758B28) {
       StoreF32(base, kAspectNow, g_applied);
     }
   }
+  t_menu_quad = 0;
   __imp__sub_82758B28(ctx, base);
+  t_menu_quad = -1;
+}
+
+// sub_82773E38(scene, r4 primitive, r5 vertices, ...): draws such a quad; four
+// corners of x, y, z on the caller's stack. Only the two of sub_82758B28 are fitted.
+REX_HOOK_RAW(sub_82773E38) {
+  if (t_menu_quad >= 0 && LoadU32(base, kAspectIndex) == 1 && rl_guest_mem::Readable(ctx.r5.u32, 48)) {
+    const bool logo = t_menu_quad++ == 1;
+    const float fit = kGameWide / LoadF32(base, kAspectNow);
+    const float x = logo ? fit : std::max(fit, 1.0f), y = logo ? 1.0f : std::max(fit, 1.0f);
+    for (uint32_t v = ctx.r5.u32; v < ctx.r5.u32 + 48; v += 12) {
+      StoreF32(base, v, LoadF32(base, v) * x);
+      StoreF32(base, v + 4, LoadF32(base, v + 4) * y);
+    }
+  }
+  __imp__sub_82773E38(ctx, base);
+}
+
+// sub_8277EC58: the menus' 3D scene. It gives the current camera a view of 60
+// degrees and has sub_8267FD48(f1 aspect) make the projection of it.
+REX_HOOK_RAW(sub_8277EC58) {
+  t_menu_camera = true;
+  __imp__sub_8277EC58(ctx, base);
+  t_menu_camera = false;
+}
+REX_HOOK_RAW(sub_8267FD48) {
+  if (!std::exchange(t_menu_camera, false)) {   // the scene's first projection is its own
+    __imp__sub_8267FD48(ctx, base);
+    return;
+  }
+  float aspect = float(ctx.f1.f64);
+  {
+    std::lock_guard<std::mutex> lock(g_game_mutex);
+    ApplyLocked(base);
+    if (IsOldShape(aspect)) aspect = g_applied;   // as the builder below will take it
+  }
+  const uint32_t fov = kCameras + LoadU32(base, kCameraNow) * kCameraSize + kCameraFov;
+  if (!(aspect < kGameWide - 0.001f) || !(aspect > 0.0f) || !rl_guest_mem::Readable(fov, 4)) {
+    __imp__sub_8267FD48(ctx, base);
+    return;
+  }
+  const float was = LoadF32(base, fov);
+  StoreF32(base, fov, 2.0f * std::atan(std::tan(was * 0.5f) * kGameWide / aspect));
+  __imp__sub_8267FD48(ctx, base);
+  StoreF32(base, fov, was);   // the game's own again; what draws reads the matrix
 }
 
 // sub_82685B00(viewport object): makes a viewport current and copies the

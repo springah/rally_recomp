@@ -277,11 +277,14 @@ viewport instead. So fades, solid backdrops, the loading pictures, the
 leaderboard rows and the TIME OVER banner's strip fill the wider picture
 (stretched), and the HUD, text, logos, boxes and tables keep their shape. The
 menus' backdrop, preview card and card stack, the AT/MT cards and the course
-arrows are 3D and were right already. `RL_ASPECT_HUD=0` turns stage two off.
-Known: at 4:3 the menus' 3D preview card keeps its size while the 2D around it
-shrinks to the block, so it covers the menu's subtitle line (a camera that keeps
-the game's width of view below 16:9 would fix it); a piece that slides in from
-past the edge shows in the side strips before it reaches the 16:9 block.
+arrows are 3D. `RL_ASPECT_HUD=0` turns stage two off. Fixed 2026-12-27
+(`src/rl_aspect.cpp`, what is said there about `sub_82758B28` and `sub_8277EC58`):
+the title's SEGA RALLY logo is 3D too, a quad as wide as the aspect says, and was
+stretched with it; it has its own shape now. And at a picture narrower than 16:9
+the menus' camera keeps the game's width of view, so that cards and logo shrink
+with the 2D and no longer run into the text above them; a race keeps its height
+of view. Known: a piece that slides in from past the edge shows in the side
+strips before it reaches the 16:9 block.
 
 **The race HUD at the edges: built** (`src/rl_hud.cpp`, 2026-12-22). `[Graphics]
 hud_position` = `centre` (default) or `edges`, Daytona's key. The game makes each
