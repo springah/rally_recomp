@@ -85,7 +85,8 @@ void Say(std::string text) {
   g_next = std::move(text);
 }
 
-void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float), int ini_trouble) {
+void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float), int ini_trouble,
+              const std::string& old_saves) {
   static bool done = false;
   if (drawer == nullptr) return;
   if (done) {
@@ -116,6 +117,10 @@ void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float), int ini
     if (!text.empty()) text += "\n";
     text += "rally.ini: " + std::to_string(ini_trouble) + (ini_trouble == 1 ? " line was" : " lines were") +
             " not understood (the log says which)";
+  }
+  if (!old_saves.empty()) {
+    if (!text.empty()) text += "\n";
+    text += "Your earlier saves are still in " + old_saves + "\n(what to do: Settings, Debug, Old saves)";
   }
   if (text.empty()) return;
   REXLOG_WARN("start hint: {}", text);

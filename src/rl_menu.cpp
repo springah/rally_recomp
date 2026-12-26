@@ -2,6 +2,7 @@
 
 #include "rl_menu.h"
 
+#include "rl_data_folder.h"
 #include "rl_menu_keys.h"
 #include "rl_menu_wheel.h"
 #include "rl_plume.h"
@@ -13,6 +14,7 @@
 #include <ports_menu_rexglue/keys_page.h>
 #include <ports_menu_rexglue/updates_page.h>
 
+#include <rex/filesystem.h>
 #include <rex/logging.h>
 
 #include <initializer_list>
@@ -128,7 +130,15 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
     menu.add_category("Updates", [version = host.overlay.version] {
       std::vector<Row> rows;
       rows.push_back(Row::text("This version", [version] { return "v" + version; }));
-      rows.push_back(Row::heading(rl_updates::kByLauncher));
+      rows.push_back(Row::text("Updates", [] { return std::string("Off: RecompLauncher does them"); }));
+      rows.push_back(Row::text("Seen by", [] { return std::string("the variable RECOMPLAUNCHER=1"); }));
+      rows.push_back(Row::text("Is that wrong?", [] { return std::string("Remove that variable, start again"); }));
+      rows.push_back(Row::text("All versions", [] { return std::string("github.com/springah/rally_recomp"); }));
+      for (Row& row : rows) {
+        row.takes_cursor = true;
+        row.help = "Not started by RecompLauncher? Then the variable RECOMPLAUNCHER was left set on this PC. Remove it "
+                   "and start the game again: this page then checks for updates itself.";
+      }
       return rows;
     });
   } else {
@@ -143,6 +153,22 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
       rows.push_back(owner->LogFolderRow(log_name, [logs_dir] { return recomp::update::OpenFolder(logs_dir); }));
     }
     rows.push_back(owner->ResetAllRow());
+    // Only for who may wonder where his settings and saves are.
+    if (const auto& folder = rl_data_folder::InUse(); folder.from == rl_data_folder::From::kVariable) {
+      const std::string where = rex::path_to_utf8(folder.root);
+      Row row = Row::text("Data folder", [where] { return where; });
+      row.takes_cursor = true;
+      row.help = where + ": settings, saves, logs. Named by the variable RECOMPLAUNCHER_DATA, which RecompLauncher "
+                 "sets. If you do not use the launcher, remove that variable; the game then uses its own folder and "
+                 "Documents again.";
+      rows.push_back(std::move(row));
+    }
+    if (const std::string& old = rl_data_folder::OldSaves(); !old.empty()) {
+      Row row = Row::text("Old saves", [] { return rl_data_folder::OldSavesPlace(); }, pmenu::Tone::Marker);
+      row.takes_cursor = true;
+      row.help = old;
+      rows.push_back(std::move(row));
+    }
     return rows;
   });
   menu.add_action("Quit", [quit = host.overlay.quit] { quit("the menu"); }, "Quit SEGA Rally?");   // asked on a page first

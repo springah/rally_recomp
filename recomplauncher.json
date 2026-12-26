@@ -32,6 +32,9 @@
     }
   ],
   "saves": ["{data}/saves"],
+  "exit_codes": {
+    "20": "It could not write to its data folder. Is that folder read-only, or on a drive that is not connected? Put that right, or move the game to another place, then press Play again."
+  },
   "folders": {
     "game": [{ "path": "{data}/game" }],
     "saves": [{ "path": "{data}/saves" }],

@@ -26,7 +26,8 @@ recomp::update::Config Config();
 // installs and updates the game, so this program does not. The menu's Updates page
 // and the set-up window say so instead, --update does nothing, Ask asks nobody.
 bool ByLauncher();
-inline constexpr const char* kByLauncher = "RecompLauncher keeps this game up to date.";
+inline constexpr const char* kByLauncher =
+    "RecompLauncher started the game and updates it (the variable RECOMPLAUNCHER is set).";
 
 // The first thing every start does, whatever it is for: the first one after an
 // update checks the program's files and removes the old ones, and one after an

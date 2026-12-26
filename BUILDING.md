@@ -426,7 +426,12 @@ which every release zip carries, tells it so. It also sets two variables. The
 folder in `RECOMPLAUNCHER_DATA` counts as `--data_root` when that is not given
 (the launcher's "Skip Easy Setup" passes no arguments; a game already in `assets`
 is then still played from there). With `RECOMPLAUNCHER=1` this port's own
-updates are off, because the launcher updates the game.
+updates are off, because the launcher updates the game. The log says at every
+start which folder is in use and why (`data folder: ...`). When the usual place
+holds saves and the folder none, the log, the start-up line, the F4 Debug page
+and the set-up window say so; nothing is moved or copied. A folder that cannot
+be written to ends the start with a message and exit code 20
+(`src/rl_data_folder.cpp`), which `recomplauncher.json` has words for.
 
 Test switches: `--rally_setup_source=<file or folder>` installs from it with
 no clicks and plays (`--rally_setup_no_copy` plays it from where it is);

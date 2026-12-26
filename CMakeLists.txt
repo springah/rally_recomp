@@ -113,6 +113,8 @@ set(RALLY_SOURCES
     # --prepare: unpacks the player's XBLA package (extract_game.py's reader, in
     # C++), as daytona_recomp's dt_prepare.
     src/rl_prepare.cpp
+    # Where everything the game writes goes: --data_root, a launcher's variable, or neither.
+    src/rl_data_folder.cpp
     # The set-up window (daytona_recomp's): first-run install of the player's
     # own game files, inside rally.exe. Shown when the game data root holds no
     # default.xex.
