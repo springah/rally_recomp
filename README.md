@@ -16,8 +16,8 @@ emulation. No game files are included: you bring your own copy.
 > anybody:** playing it by hand, with a real controller, keyboard, mouse or
 > steering wheel; the settings menu by hand; the sound by ear (test runs were
 > muted, and some logged a few short gaps in the sound); an achievement that was
-> really earned; an update from a real release; a whole Championship; the
-> Lakeside stage; races of two or more players; Linux and the Steam Deck.
+> really earned; an update by hand (a script did the first one); a whole
+> Championship; the Lakeside stage; races of two or more players; Linux and the Steam Deck.
 > The first release was 0.1.0, of 26 December 2026. What is released is on the
 > [Releases page](https://github.com/springah/rally_recomp/releases), for Windows.
 > No release was tried by hand before it came out: **testers wanted**, please open an
@@ -46,7 +46,7 @@ picture features below rest on it.
 | Stick tuning: the dead zone (`stick_dead_zone`) and how fast the steering follows the stick (`stick_speed`) | Built; run by script only |
 | Steering wheels with force feedback: found by themselves, with pages in the settings to set axes and buttons by moving them. Once you turn a wheel in a race it steers instead of a gamepad; one nobody touches changes nothing | Built; run by script with stand-in wheels only. **Nobody has tried a real wheel**; reports are welcome ([what to try](docs/WHEEL_TESTING.md)) |
 | The game's achievements: a list (F7) and a notice when one is unlocked | Built; run by script only |
-| Check for a newer version, from the settings or `rally.exe --update` | Built; tried against a stand-in only, never yet from one real release to the next |
+| Check for a newer version, from the settings or `rally.exe --update` | Built; a script updated 0.1.0 to 0.1.1 from the real release, settings and saves kept. Nobody has done it by hand yet |
 | First start with no developer steps: a set-up window unpacks your own copy | Done |
 | Steam Deck / Linux | Not yet: Windows first |
 

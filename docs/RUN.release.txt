@@ -285,7 +285,8 @@ STATUS - THIS IS AN EARLY BUILD
     - the settings menu by hand;
     - the sound by ear. The test runs were muted, and a few of them logged
       short gaps in the sound, which would be heard as ticks;
-    - an achievement that was really earned, and an update from a real release;
+    - an achievement that was really earned;
+    - an update by hand (a script did the first one, from 0.1.0 to 0.1.1);
     - a whole Championship, the Lakeside stage, races of two or more players
       (and the race HUD at the edges of the screen in those).
   There is no Xbox LIVE, so the game's online parts cannot connect.
