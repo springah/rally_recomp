@@ -235,7 +235,12 @@ NEW VERSIONS
   folder, rally.ini and cache\.
   Started by RecompLauncher, the game leaves updates to the launcher and says
   so on that page. The game, rally.ini, the saves, cache\ and logs\ are then
-  all in the folder recompdata inside the game's folder.
+  all in the folder recompdata inside the game's folder. Saves you made
+  without the launcher stay in Documents\rally. To go on with them, close the
+  game and copy what is in that folder into recompdata\saves.
+  The launcher tells the game so with two variables, RECOMPLAUNCHER and
+  RECOMPLAUNCHER_DATA. If the game believes it was started by the launcher and
+  was not, one of them was left set on your PC: remove it.
 
 WHERE THINGS ARE
   - Your game files: assets\ next to rally.exe (or the folder in rally.ini
@@ -249,6 +254,9 @@ WHERE THINGS ARE
     the newest 20 are kept.
 
 IF SOMETHING IS MISSING
+  - "cannot write to this folder": the game writes a log at every start, and
+    could not. The message says which folder and what to do; mostly the game
+    is in a place Windows protects, such as Program Files. Move its folder.
   - "cannot draw the game: the shader compiler is missing", or "does not
     work": dxcompiler.dll is not next to rally.exe, or it is damaged (some
     antivirus programs move files away, and some unzip tools leave files out).
