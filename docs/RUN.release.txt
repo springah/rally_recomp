@@ -272,8 +272,8 @@ IF SOMETHING IS MISSING
   - The set-up window says your copy is a different version: this build is
     made from one version of the game's program and cannot run another.
   - Anything else: the newest file in logs\ says what went wrong. It is the
-    most useful thing to attach to a bug report. (Your Windows account's folder
-    is written as %USERPROFILE% in it, not with your name.)
+    most useful thing to attach to a bug report. (Your user folder is written
+    as %USERPROFILE% in it.)
 
 STATUS - THIS IS AN EARLY BUILD
   The title screen, the menus, races on the Tropical, Canyon and Alpine

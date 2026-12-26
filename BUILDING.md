@@ -437,7 +437,8 @@ line of the log the player's profile folder is written as `%USERPROFILE%`.
 **A path of 260 bytes or more in UTF-8** (`src/rl_exe_path.cpp`) ends the start
 with a message and exit code 21, before `wWinMain`: a graphics driver has taken
 the whole PC down there. Never try it with a real folder of that length;
-`RL_TEST_EXE_PATH_BYTES=<n>` makes the check believe the path has n bytes.
+`RL_TEST_EXE_PATH_BYTES=<n>` makes the check believe the path has n bytes, if
+that is more than it has: the variable cannot switch the check off.
 
 Test switches: `--rally_setup_source=<file or folder>` installs from it with
 no clicks and plays (`--rally_setup_no_copy` plays it from where it is);

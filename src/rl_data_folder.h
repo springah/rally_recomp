@@ -39,7 +39,8 @@ void EndIfNotWritable(const std::filesystem::path& exe_dir);
 
 // The text with the player's profile folder as %USERPROFILE% (~ on Linux), wherever it stands in
 // it. Its name is his account's, for many people their real one, and players attach the log to
-// public reports. A folder elsewhere stays as it is.
+// public reports. A Documents folder outside the profile is written as Documents, for the same
+// reason. Any other folder stays as it is.
 std::string WithoutProfile(std::string text);
 
 // Every line of the log from here on is written that way, whoever logs it: this port, the menu

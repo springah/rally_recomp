@@ -6,7 +6,8 @@
 // of the rest of the program that has to be set up first.
 //
 // Never test it with a real path of that length: that is the crash it is there for.
-// RL_TEST_EXE_PATH_BYTES=<n> makes it believe that the path is n bytes long.
+// RL_TEST_EXE_PATH_BYTES=<n> makes it believe that the path is n bytes long, if that is
+// more than it is.
 
 #include "rl_exe_path.h"
 
@@ -33,6 +34,7 @@ static_assert(!TooLong(259) && TooLong(260));
 #endif
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 
@@ -49,7 +51,8 @@ int Check() {
   path.resize(GetModuleFileNameW(nullptr, path.data(), DWORD(path.size())));
   std::size_t bytes = Utf8Bytes(path);
   if (const char* test = std::getenv("RL_TEST_EXE_PATH_BYTES"); test != nullptr && *test != '\0') {
-    bytes = std::strtoull(test, nullptr, 10);
+    // The larger of the two: the variable can make the guard speak, never keep it quiet. (No number reads as 0.)
+    bytes = std::max<std::size_t>(bytes, std::strtoull(test, nullptr, 10));
   }
   if (!TooLong(bytes)) return 0;
   const std::string text =

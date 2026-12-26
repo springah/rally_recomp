@@ -109,23 +109,30 @@ bool CanAddTo(const fs::path& file) {
   return false;
 }
 
-// The profile folder in the spellings a path may have it in; without the last slash.
-std::vector<std::string> ProfileFolders() {
-  std::vector<std::string> names;
-  const auto add = [&names](std::string name) {
+struct Hidden {
+  std::string folder;   // without the last slash
+  std::string shown;
+};
+
+// The profile folder in the spellings a path may have it in, and last the Documents folder, which then only
+// counts where it was moved out of the profile ("D:\OneDrive - Ann Smith\Documents").
+std::vector<Hidden> HiddenFolders() {
+  std::vector<Hidden> names;
+  const auto add = [&names](std::string name, const char* shown) {
     while (!name.empty() && (name.back() == '\\' || name.back() == '/')) name.pop_back();
-    if (name.size() > 3 && std::find(names.begin(), names.end(), name) == names.end()) names.push_back(std::move(name));
+    if (name.size() > 3) names.push_back({std::move(name), shown});
   };
 #ifdef _WIN32
   const std::string home = rex::platform::env::get("USERPROFILE").value_or("");
-  add(home);
+  add(home, "%USERPROFILE%");
   if (!home.empty()) {   // and as the short form (C:\Users\ABCDEF~1), which temporary folders are often named by
     std::wstring small(MAX_PATH, L'\0');
     const DWORD n = GetShortPathNameW(rex::to_path(home).c_str(), small.data(), DWORD(small.size()));
-    if (n > 0 && n < small.size()) add(rex::path_to_utf8(fs::path(small.substr(0, n))));
+    if (n > 0 && n < small.size()) add(rex::path_to_utf8(fs::path(small.substr(0, n))), "%USERPROFILE%");
   }
+  add(rex::path_to_utf8(rex::filesystem::GetUserFolder()), "Documents");
 #else
-  add(rex::platform::env::get("HOME").value_or(""));
+  add(rex::platform::env::get("HOME").value_or(""), "~");
 #endif
   return names;
 }
@@ -247,13 +254,8 @@ void EndIfNotWritable(const fs::path& exe_dir) {
 }
 
 std::string WithoutProfile(std::string text) {
-  static const std::vector<std::string> folders = ProfileFolders();
-#ifdef _WIN32
-  constexpr const char* kShown = "%USERPROFILE%";
-#else
-  constexpr const char* kShown = "~";
-#endif
-  for (const std::string& folder : folders) {
+  static const std::vector<Hidden> hidden = HiddenFolders();
+  for (const auto& [folder, shown] : hidden) {
     for (auto at = text.begin();;) {
       at = std::search(at, text.end(), folder.begin(), folder.end(), SameLetter);
       if (at == text.end()) break;
@@ -263,8 +265,8 @@ std::string WithoutProfile(std::string text) {
         ++at;
         continue;
       }
-      text.replace(size_t(start), folder.size(), kShown);
-      at = text.begin() + start + std::char_traits<char>::length(kShown);
+      text.replace(size_t(start), folder.size(), shown);
+      at = text.begin() + start + std::ptrdiff_t(shown.size());
     }
   }
   return text;
