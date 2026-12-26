@@ -831,13 +831,17 @@ int WarningCount() { return int(g_ini_warnings.size()); }
 
 namespace {
 
+std::filesystem::path g_logs_dir;   // KeepLogsIn's; empty: logs beside the executable, which the SDK names
+
 // The logs folder's rally_<digits>.log files by their number; anything else put
 // there is not looked at.
 std::vector<std::filesystem::path> LogsNewestFirst() {
+  const std::filesystem::path folder =
+      g_logs_dir.empty() ? rex::filesystem::GetExecutableFolder() / "logs" : g_logs_dir;
   constexpr std::string_view kPrefix = "rally_";
   std::error_code ec;
   std::vector<std::pair<int32_t, std::filesystem::path>> logs;
-  for (const auto& entry : std::filesystem::directory_iterator(rex::filesystem::GetExecutableFolder() / "logs", ec)) {
+  for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
     if (!entry.is_regular_file(ec) || entry.path().extension() != ".log") continue;
     const std::string stem = rex::path_to_utf8(entry.path().stem());
     if (!stem.starts_with(kPrefix)) continue;
@@ -853,6 +857,27 @@ std::vector<std::filesystem::path> LogsNewestFirst() {
 
 }  // namespace
 
+// (daytona_recomp's NextLogPath, named as the SDK names the ones beside the executable.)
+void KeepLogsIn(const std::filesystem::path& folder) {
+  if (!rex::cvar::GetFlagByName("log_file").empty()) return;
+  std::error_code ec;
+  std::filesystem::create_directories(folder, ec);
+  g_logs_dir = folder;
+  int next = 1;
+  if (const auto logs = LogsNewestFirst(); !logs.empty()) {
+    next = ParseInt(rex::path_to_utf8(logs.front().stem()).substr(6)).value_or(0) + 1;
+  }
+  char name[32];
+  std::snprintf(name, sizeof(name), "rally_%03d.log", next);
+  // The SDK opens log_file by its narrow name; a folder the code page cannot
+  // spell keeps the logs beside the executable instead.
+  try {
+    SetCvar("log_file", (folder / name).string());
+  } catch (const std::exception&) {
+    g_logs_dir.clear();
+  }
+}
+
 std::filesystem::path ThisRunsLog() {
   if (const std::string named = rex::cvar::GetFlagByName("log_file"); !named.empty()) {
     std::error_code ec;
@@ -867,7 +892,7 @@ std::filesystem::path ThisRunsLog() {
 void RemoveOldLogs() {
   int keep = 20;
   if (const char* v = std::getenv("RL_KEEP_LOGS"); v != nullptr && *v != '\0') keep = std::atoi(v);
-  if (keep < 1 || !rex::cvar::GetFlagByName("log_file").empty()) return;
+  if (keep < 1 || (g_logs_dir.empty() && !rex::cvar::GetFlagByName("log_file").empty())) return;
   const std::vector<std::filesystem::path> logs = LogsNewestFirst();
   std::error_code ec;
   int removed = 0;
@@ -988,6 +1013,7 @@ bool Save(const std::filesystem::path& path, std::string* why) {
   const auto never_kept = [](const std::string& name, const rex::cvar::FlagEntry& info) {
     if (info.category == "Rally" || info.type == rex::cvar::FlagType::Command) return true;
     if (name.starts_with("video_mode_") && rex::cvar::GetFlagByName(name) == "0") return true;   // "Reset all to defaults"
+    if (name == "log_file" && !g_logs_dir.empty()) return true;   // this run's own (KeepLogsIn)
     return name == "plume_vblank_hz";   // the frame-rate mode sets it for itself (when Rally has one)
   };
   std::vector<std::string> flat;

@@ -124,7 +124,16 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
   });
   const std::string& achievements = host.overlay.achievements_entry;
   menu.add_page(achievements, shared::MakeAchievementsPage(achievements, host.achievements));
-  menu.add_page("Updates", shared::MakeUpdatesPage(menu, "Updates", UpdatesOf(host, owner)));
+  if (rl_updates::ByLauncher()) {
+    menu.add_category("Updates", [version = host.overlay.version] {
+      std::vector<Row> rows;
+      rows.push_back(Row::text("This version", [version] { return "v" + version; }));
+      rows.push_back(Row::heading(rl_updates::kByLauncher));
+      return rows;
+    });
+  } else {
+    menu.add_page("Updates", shared::MakeUpdatesPage(menu, "Updates", UpdatesOf(host, owner)));
+  }
   menu.add_category("Debug", [owner, logs_dir = host.logs_dir, log_name = host.log_name] {
     std::vector<Row> rows =
         SettingRows({"texture_filtering", "console_colours", "menu_text_size", "key_hints", "log_level", "wheel_log",

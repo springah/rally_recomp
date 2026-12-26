@@ -8,6 +8,7 @@
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/logging/api.h>
+#include <rex/platform/env.h>
 
 #include <chrono>
 #include <cstdio>
@@ -57,6 +58,11 @@ recomp::update::Config Config() {
   config.exe_name = "rally.exe";
   config.keep = {"rally.ini"};
   return config;
+}
+
+bool ByLauncher() {
+  static const bool by = rex::platform::env::get("RECOMPLAUNCHER").value_or("") == "1";
+  return by;
 }
 
 void FinishUpdate(bool command) {
@@ -109,7 +115,7 @@ void RunMessageBoxes() {
 }
 
 void Ask() {
-  if (g_check.valid()) return;
+  if (g_check.valid() || ByLauncher()) return;
   g_answer.reset();
   REXLOG_WARN("update: asking GitHub for the newest release");
   g_check = recomp::update::Check(Config());

@@ -67,11 +67,10 @@
 
 // One folder for everything the game writes, for launchers that keep a game's
 // data with it (RecompLauncher passes its {data} folder): rally.ini, cache/,
-// the saves (saves/) and the game (game/). Empty, the default, changes
-// nothing. As daytona_recomp's, except that the logs stay beside the
-// executable (this port has no log naming of its own yet).
+// logs/, the saves (saves/) and the game (game/). Empty, the default, changes
+// nothing. As daytona_recomp's.
 REXCVAR_DEFINE_STRING(data_root, "", "Rally",
-                      "Keep settings, saves and cache here, and play the game from its game/ folder");
+                      "Keep settings, saves, cache and logs here, and play the game from its game/ folder");
 
 // The setup step: `rally --prepare --game=<package> --data_root=<folder>`
 // unpacks the player's XBLA package into <folder>/game and exits, with no
@@ -99,6 +98,27 @@ enum class RootSource { kDefault, kExplicit, kIni };
 RootSource g_root_source = RootSource::kDefault;
 // rally.ini's [Storage] game_path when the folder it names is gone.
 std::filesystem::path g_missing_game_path;
+
+// --data_root, or the same folder as RecompLauncher names it for every game it
+// starts: with its "Skip Easy Setup" it passes no arguments at all, and the saves
+// would go where it neither backs them up nor removes them. Empty: neither.
+std::filesystem::path DataRoot() {
+  const std::filesystem::path given = rex::to_path(REXCVAR_GET(data_root));
+  if (!given.empty()) return given;
+  return rex::to_path(rex::platform::env::get("RECOMPLAUNCHER_DATA").value_or(""));
+}
+
+// The port's own folder for the game: game/ in the data folder, assets/ beside the
+// executable without one. A game put into assets/ by hand is played from there
+// also when only the launcher's variable names a data folder.
+std::filesystem::path OwnGameFolder(const std::filesystem::path& exe_dir, const std::filesystem::path& data_root) {
+  if (data_root.empty()) return exe_dir / "assets";
+  if (REXCVAR_GET(data_root).empty() && !rally::launcher::GameInPlace(data_root / "game") &&
+      rally::launcher::GameInPlace(exe_dir / "assets")) {
+    return exe_dir / "assets";
+  }
+  return data_root / "game";
+}
 
 // What goes after "game_path =": relative to the ini's folder when the game sits under it, else
 // the full path. UTF-8, as rl_settings reads it back. (daytona_recomp's IniGamePathText.)
@@ -230,13 +250,9 @@ class RallyApp : public rex::ReXApp {
     // did not finish.
     rl_updates::FinishUpdate(REXCVAR_GET(prepare));
     // --prepare runs here, before any window or runtime exists, and never
-    // returns. RecompLauncher passes --data_root; RECOMPLAUNCHER_DATA is the
-    // same folder. (daytona_recomp's, as are the words it prints.)
+    // returns. (daytona_recomp's, as are the words it prints.)
     if (REXCVAR_GET(prepare)) {
-      std::filesystem::path data_root = rex::to_path(REXCVAR_GET(data_root));
-      if (data_root.empty()) {
-        data_root = rex::to_path(rex::platform::env::get("RECOMPLAUNCHER_DATA").value_or(""));
-      }
+      const std::filesystem::path data_root = DataRoot();
 #ifdef RALLY_XEX_SHA1
       const std::string expected_xex = RALLY_XEX_SHA1;
 #else
@@ -255,16 +271,17 @@ class RallyApp : public rex::ReXApp {
  protected:
   void OnConfigurePaths(rex::PathConfig& paths) override {
     const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
-    // --data_root moves rally.ini, cache/, the saves (saves/) and the game
-    // (game/) from beside the executable into that folder. Explicit
-    // --game_data_root and --user_data_root still win. Without it, nothing
-    // here changes.
-    const std::filesystem::path data_root = rex::to_path(REXCVAR_GET(data_root));
+    // --data_root moves rally.ini, cache/, logs/, the saves (saves/) and the
+    // game (game/) from beside the executable into that folder. Explicit
+    // --game_data_root, --user_data_root and --log_file still win. Without it,
+    // nothing here changes.
+    const std::filesystem::path data_root = DataRoot();
     const std::filesystem::path base_dir = data_root.empty() ? exe_dir : data_root;
     if (!data_root.empty()) {
       std::error_code ec;
       std::filesystem::create_directories(data_root, ec);
       if (rex::cvar::GetFlagByName("user_data_root").empty()) paths.user_data_root = data_root / "saves";
+      rl_settings::KeepLogsIn(data_root / "logs");
     }
     const bool explicit_root = !paths.game_data_root.empty();
     // The whole picture shown, not the SDK's cropped safe area. A default
@@ -302,7 +319,7 @@ class RallyApp : public rex::ReXApp {
       g_missing_game_path = rl_settings::IniGamePath();
     }
     if (paths.game_data_root.empty()) {
-      paths.game_data_root = data_root.empty() ? exe_dir / "assets" : data_root / "game";
+      paths.game_data_root = OwnGameFolder(exe_dir, data_root);
     }
     // The translated shaders go in the cache folder, not beside the executable,
     // whose folder may not be writable.
@@ -324,20 +341,20 @@ class RallyApp : public rex::ReXApp {
                                                  std::function<void(rex::PathConfig)> resume) override {
     namespace launcher = rally::launcher;
     const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
-    const std::filesystem::path data_root = rex::to_path(REXCVAR_GET(data_root));
+    const std::filesystem::path data_root = DataRoot();
     const std::filesystem::path base_dir = data_root.empty() ? exe_dir : data_root;
     const std::string auto_source = REXCVAR_GET(rally_setup_source);
     rl_updates::LogNotes();
     StartQuitTest();
-    const bool update_asked = REXCVAR_GET(update);
+    const bool update_asked = REXCVAR_GET(update) && !rl_updates::ByLauncher();
+    if (rl_updates::ByLauncher()) REXLOG_WARN("update: {} The updates here are off", rl_updates::kByLauncher);
     const bool asked = REXCVAR_GET(rally_setup) || update_asked;
     const bool game_missing = !g_missing_game_path.empty();
     const bool have_game = !game_missing && launcher::GameInPlace(defaults.game_data_root);
     // Install puts the game in the port's own folder: the game data root, unless
     // that is a folder the player chose to play from (never written to).
     const std::filesystem::path install_dir =
-        g_root_source != RootSource::kIni ? defaults.game_data_root
-                                          : (data_root.empty() ? exe_dir / "assets" : data_root / "game");
+        g_root_source != RootSource::kIni ? defaults.game_data_root : OwnGameFolder(exe_dir, data_root);
     // What a set-up that was closed in the middle of opening an archive left
     // beside it. (Not beside a folder named with --game_data_root: that one is
     // the player's.)
@@ -390,6 +407,7 @@ class RallyApp : public rex::ReXApp {
     env.auto_no_copy = REXCVAR_GET(rally_setup_no_copy);
     env.update = rl_updates::Config();
     env.open_update = update_asked;
+    if (rl_updates::ByLauncher()) env.no_updates = rl_updates::kByLauncher;
     env.pick_font = &PickOverlayFont;
     env.reason = !auto_source.empty() || asked ? launcher::LauncherDialog::Reason::kAsked
                  : game_missing                ? launcher::LauncherDialog::Reason::kGameMissing

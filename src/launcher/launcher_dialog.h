@@ -67,6 +67,7 @@ class LauncherDialog final : public rex::ui::ImGuiDialog {
     std::filesystem::path auto_source;  // --rally_setup_source: install from this at once, then play
     bool auto_no_copy = false;          // --rally_setup_no_copy: the scripted route plays from where it is
     recomp::update::Config update;      // which repository and bundle the Updates page asks about
+    std::string no_updates;             // not empty: said instead of the "Check for updates" button
     bool open_update = false;           // --update: open on the Updates page and check at once
     ImFont* (*pick_font)(float display_height) = nullptr;  // the overlay font for a window this tall; may be null
     std::function<void(const std::filesystem::path& game_root)>

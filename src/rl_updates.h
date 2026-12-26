@@ -22,6 +22,12 @@ namespace rl_updates {
 // scripts/stage_release.ps1 names them.
 recomp::update::Config Config();
 
+// RECOMPLAUNCHER=1 (RecompLauncher sets it for every game it starts): the launcher
+// installs and updates the game, so this program does not. The menu's Updates page
+// and the set-up window say so instead, --update does nothing, Ask asks nobody.
+bool ByLauncher();
+inline constexpr const char* kByLauncher = "RecompLauncher keeps this game up to date.";
+
 // The first thing every start does, whatever it is for: the first one after an
 // update checks the program's files and removes the old ones, and one after an
 // update that was cut off puts the old version back. Before anything reads or

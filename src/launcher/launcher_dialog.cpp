@@ -419,17 +419,23 @@ void LauncherDialog::DrawSetup() {
     }
     ImGui::SameLine();
   }
-  if (ImGui::Button("Check for updates")) {
-    AfterRelease([this] {
-      GoTo(Page::kUpdate);
-      StartUpdateCheck();
-    });
+  if (env_.no_updates.empty()) {
+    if (ImGui::Button("Check for updates")) {
+      AfterRelease([this] {
+        GoTo(Page::kUpdate);
+        StartUpdateCheck();
+      });
+    }
+    ImGui::SameLine();
   }
-  ImGui::SameLine();
   if (ImGui::Button("Quit")) {
     if (env_.on_quit) {
       env_.on_quit();
     }
+  }
+  if (!env_.no_updates.empty()) {
+    ImGui::SameLine();
+    ImGui::TextDisabled("%s", env_.no_updates.c_str());
   }
 }
 

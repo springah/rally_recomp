@@ -418,8 +418,15 @@ rally.exe --data_root=<folder>
 
 The first unpacks into `<folder>/game` and checks it, printing
 `progress <0-1> <text>` lines and `error: <reason>` (exit code 1) when it
-cannot; the second plays from there, with `rally.ini`, `cache` and the saves
-(`saves`) in that folder too (the logs stay beside the executable).
+cannot; the second plays from there, with `rally.ini`, `cache`, `logs` and the
+saves (`saves`) in that folder too.
+
+This is how RecompLauncher sets the game up; [`recomplauncher.json`](recomplauncher.json),
+which every release zip carries, tells it so. It also sets two variables. The
+folder in `RECOMPLAUNCHER_DATA` counts as `--data_root` when that is not given
+(the launcher's "Skip Easy Setup" passes no arguments; a game already in `assets`
+is then still played from there). With `RECOMPLAUNCHER=1` this port's own
+updates are off, because the launcher updates the game.
 
 Test switches: `--rally_setup_source=<file or folder>` installs from it with
 no clicks and plays (`--rally_setup_no_copy` plays it from where it is);

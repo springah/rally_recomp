@@ -1423,7 +1423,7 @@ bool InitLocked() {
             "Install the latest driver for your graphics card from its maker (AMD, Intel or "
             "NVIDIA) and start the game again. A very old graphics card may not be able to run "
             "the game.\n\n"
-            "The log file in the logs folder beside rally.exe has the details.");
+            "The newest file in the logs folder has the details.");
     }
     g_shader_format = g_interface->getCapabilities().shaderFormat;
     const auto& desc = g_device->getDescription();

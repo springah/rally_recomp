@@ -33,8 +33,13 @@ void LogWarnings();
 // How many of those there were (the start-up line says so too).
 int WarningCount();
 
-// RallyApp::OnPreSetup, once the log is open: cuts the logs folder beside the
-// executable back to the newest 20 rally_NNN.log files, this run's included.
+// RallyApp::OnConfigurePaths, before the log is open: this run's rally_NNN.log goes
+// into `folder` (--data_root's logs), not beside the executable. Not with an
+// explicit --log_file: the player chose that place.
+void KeepLogsIn(const std::filesystem::path& folder);
+
+// RallyApp::OnPreSetup, once the log is open: cuts the logs folder back
+// to the newest 20 rally_NNN.log files, this run's included.
 // Not with an explicit --log_file: the player chose that place.
 // RL_KEEP_LOGS=<n> keeps another number, 0 keeps them all.
 void RemoveOldLogs();
