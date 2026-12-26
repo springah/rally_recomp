@@ -122,7 +122,9 @@ STEERING WHEEL (NEW; NOBODY HAS TRIED IT WITH A REAL WHEEL YET)
     - Pedals and buttons: if something does not work or is the wrong way
       round, choose its row and turn the wheel to the right, or press the pedal
       all the way down and let go. B or Esc cancels; after 8 seconds it gives
-      up. Wheel buttons there is the same for the buttons.
+      up. Wheel buttons there is the same for the buttons. A new button for a
+      row that has one can be added to it, up to four: two places of a shifter
+      can be the same gear.
     - Use a steering wheel: off leaves the wheel alone.
   In a race: right pedal or A accelerate, left pedal or X brake, B handbrake,
   paddles change gear, Y camera, D-pad up look back, Start pause. For a shifter

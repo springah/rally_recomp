@@ -51,7 +51,10 @@ plug within reach. Better a small wheel first than a direct drive one.
     wheel straight: does the car go at the start? (Press it less than half a minute
     before: what stands still for longer counts as at rest.)
 12. Which buttons and paddles do nothing or the wrong thing? The D-pad in the menus?
-13. An H-pattern shifter, or pedals and shifters on a cable of their own.
+13. An H-pattern shifter, or pedals and shifters on a cable of their own. With a shifter
+    and the manual gearbox: give one gear two places (Wheel buttons, choose the gear's row,
+    press the second place, "Add it"). Do both give that gear, and does the car stay in it
+    on the way from one to the other?
 14. Play with a gamepad while the wheel is plugged in and nobody touches it: it must change
     nothing in the game, and the wheel must stay without force. Then turn it in a race: a line
     at the top of the picture, and the wheel has the car. In the next race use the gamepad
