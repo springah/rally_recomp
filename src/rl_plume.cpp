@@ -5581,7 +5581,8 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
         DecodedTexture front_texture;
         if (TextureObject(ctx.r4.u32, base, front_texture)) {
             auto it = g_resolved.find(front_texture.base_address);
-            if (it != g_resolved.end() && it->second.format == kColorFormat) front = &it->second;
+            // (No texture: the graphics card had no room for it.)
+            if (it != g_resolved.end() && it->second.texture != nullptr && it->second.format == kColorFormat) front = &it->second;
         }
         // The picture, as large as fits the window with its shape kept; black
         // where it is not. Its shape is the game's size made wider by the
