@@ -102,7 +102,7 @@ STEERING WHEEL (NEW; TRIED WITH ONE REAL WHEEL SO FAR, A T300RS)
   before, and the wheel gets no force. In each race the wheel has the car, and
   the force, from its first movement in that race; from then on it steers
   alone, and the keyboard and a gamepad only keep their buttons. The first time
-  it takes a race, a line at the top of the picture says so. A pedal held down
+  it takes a race, a line at the foot of the picture says so. A pedal held down
   since before the start counts as well, when it is nearly all the way down and
   you pressed it less than half a minute before; if the car stays put, lift and
   press again.
@@ -155,7 +155,7 @@ STEERING WHEEL (NEW; TRIED WITH ONE REAL WHEEL SO FAR, A T300RS)
        played ("Did they turn that way?") with "Yes, all of it", and raise
        Strength in small steps. The yes counts for this wheel and this
        direction only. Until then Strength above 25 % or so changes nothing in
-       a race; a line at the top of the picture says so at its start.
+       a race; a line at the foot of the picture says so at its start.
   Anything the wrong way round: stop, and please report it. Only then try
   "Reverse the forces", at Strength 10 %, and begin again at 1.
   There is no force while the settings are open (F4), in a pause, outside a

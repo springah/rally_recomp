@@ -22,18 +22,20 @@ namespace {
 class Hint;
 Hint* g_hint = nullptr;   // the game's thread only, until Shutdown
 
-// Top centre, fades in and out, takes no input and leaves the pads to the game;
-// it closes itself, and is deleted by the drawer then.
+// Top centre, or bottom centre for one that comes in a race, where the game has its
+// course bar and countdown at the top. Fades in and out, takes no input and leaves the
+// pads to the game; it closes itself, and is deleted by the drawer then.
 class Hint final : public rex::ui::ImGuiDialog {
  public:
-  Hint(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float), std::string text)
-      : ImGuiDialog(drawer), pick_font_(pick_font), text_(std::move(text)) {
+  Hint(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float), std::string text, bool in_race)
+      : ImGuiDialog(drawer), pick_font_(pick_font), text_(std::move(text)), in_race_(in_race) {
     g_hint = this;
   }
   ~Hint() override { g_hint = nullptr; }
 
   void Restart(std::string text) {
     text_ = std::move(text);
+    in_race_ = true;
     start_ = -1.0;
   }
 
@@ -57,8 +59,8 @@ class Hint final : public rex::ui::ImGuiDialog {
     ImFont* font = pick_font_(io.DisplaySize.y);
     if (font != nullptr) ImGui::PushFont(font, font->LegacySize);
     ImGui::PushStyleVar(ImGuiStyleVar_Alpha, alpha);
-    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.022f), ImGuiCond_Always,
-                            ImVec2(0.5f, 0.0f));
+    ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * (in_race_ ? 0.978f : 0.022f)),
+                            ImGuiCond_Always, ImVec2(0.5f, in_race_ ? 1.0f : 0.0f));
     ImGui::SetNextWindowBgAlpha(0.65f * alpha);
     constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
                                         ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
@@ -72,6 +74,7 @@ class Hint final : public rex::ui::ImGuiDialog {
  private:
   ImFont* (*pick_font_)(float);
   std::string text_;
+  bool in_race_;
   double start_ = -1.0;
 };
 
@@ -97,7 +100,7 @@ void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float), int ini
     }
     if (next.empty()) return;
     if (g_hint != nullptr) g_hint->Restart(std::move(next));
-    else new Hint(drawer, pick_font, std::move(next));
+    else new Hint(drawer, pick_font, std::move(next), true);
     return;
   }
   done = true;
@@ -124,7 +127,7 @@ void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float), int ini
   }
   if (text.empty()) return;
   REXLOG_WARN("start hint: {}", text);
-  new Hint(drawer, pick_font, std::move(text));   // owns itself
+  new Hint(drawer, pick_font, std::move(text), false);   // owns itself
 }
 
 void Shutdown() { delete g_hint; }

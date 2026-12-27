@@ -366,7 +366,7 @@ void Say(rex::input::InputSystem* input) {
                                     "Then say so: F4, Controls, Steering wheel, Before the first race"
                                   : "The wheel's force is held to 25 % until you have tried which way it goes:\n"
                                     "F4, Controls, Steering wheel, Test the forces, both pushes";
-        if (in_use) text += "\nThe wheel steers now, not the gamepad. To switch it off: the same page, Use a steering wheel";
+        if (in_use) text += "\nThe wheel steers, not the gamepad. Off: F4, Controls, Steering wheel, Use a steering wheel";
         rl_start_hint::Say(std::move(text));
     } else if (in_use) {
         rl_start_hint::Say(g_wheel_name + " steers in a race, not the gamepad.\nTo switch it off: " +

@@ -22,8 +22,8 @@ namespace rl_start_hint {
 void ShowOnce(rex::ui::ImGuiDrawer* drawer, ImFont* (*pick_font)(float display_height), int ini_trouble,
               const std::string& old_saves);
 
-// Another line at the same place, for ten seconds from the next picture on; it takes
-// the place of one still up. Any thread.
+// Another line, for a race: at the bottom, where the game's HUD has nothing, for ten
+// seconds from the next picture on; it takes the place of one still up. Any thread.
 void Say(std::string text);
 
 // Before the drawer goes: a line still up is taken away.

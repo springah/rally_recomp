@@ -65,7 +65,7 @@ plug within reach. Better a small wheel first than a direct drive one.
     on the way from one to the other?
 14. Play with a gamepad while the wheel is plugged in and nobody touches it: it must change
     nothing in the game, and the wheel must stay without force. Then turn it in a race: a line
-    at the top of the picture, and the wheel has the car. In the next race use the gamepad
+    at the foot of the picture, and the wheel has the car. In the next race use the gamepad
     again and leave the wheel alone: does the gamepad keep the car?
 15. Unplug and plug in again, in a menu and in a race. Then hands off, with the game's
     window in front, until the wheel has stood still for two seconds: before that it is
