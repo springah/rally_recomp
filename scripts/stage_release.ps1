@@ -128,8 +128,9 @@ $RepoFiles   = [ordered]@{
 }
 # Names from the SDK's GPL disassembler that must not be in the exe (all four are in the SDK's own rexglue.exe).
 $GplNames    = @('bdnzflrl+', 'evmhogsmiaa', 'nmacchwso.', 'addme64o')
-# An assertion's text (thirdparty\xenosrecomp\shader_recompiler.cpp), UTF-16 in an exe that was built without NDEBUG.
+# An assertion's text, UTF-16 in an exe that was built without NDEBUG, and the source file it stands in.
 $AssertText  = '!instr.const0Relative && !instr.const1Relative'
+$AssertFile  = 'thirdparty\xenosrecomp\shader_recompiler.cpp'
 $Placeholder = $true                       # assets\PUT_GAME_FILES_HERE.txt (the folder stays empty)
 # [error] log lines every run of this game writes, which the boot check names but
 # does not refuse (regular expressions). The game asks for "\Device" once at its
@@ -432,6 +433,11 @@ try {
     $exeText = Latin1 $exeBytes
     if ($exeText.Contains('RL_TEST_NO_RESIZE')) { Fail "$GameExe holds the scripted checks' hooks: configure with -DRECOMP_TEST_HOOKS=OFF and rebuild it" }
     # The exe may be older than the options above: the text of an assertion is in it only when it was built without NDEBUG.
+    # (Looked up in the source as well: once it is worded differently there, not finding it in the exe would say nothing.)
+    $assertPath = Join-Path $Root $AssertFile
+    if (-not (Test-Path -LiteralPath $assertPath -PathType Leaf) -or -not [System.IO.File]::ReadAllText($assertPath).Contains("assert($AssertText)")) {
+        Fail "$AssertFile no longer holds assert($AssertText): choose another assertion of a file that is in $GameExe (`$AssertText and `$AssertFile in the per-game block)"
+    }
     if ($exeText.Contains(($AssertText.ToCharArray() -join "`0"))) { Fail "$GameExe was built with assertions on (no NDEBUG): delete $Build and build again with build.ps1" }
     $stamps = @([regex]::Matches($exeText, [regex]::Escape($TitleStamp) + '([0-9]+(?:\.[0-9]+)+)') | ForEach-Object { $_.Groups[1].Value } | Sort-Object -Unique)
     if ($stamps.Count -ne 1 -or $stamps[0] -ne $TreeVer) {
