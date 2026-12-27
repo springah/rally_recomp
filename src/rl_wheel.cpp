@@ -357,15 +357,18 @@ bool HeldBack(rex::input::InputSystem* input) {
 // At the start of a race with the wheel: which device steers, once for each that comes
 // into use; and in every race that its force is held back, and where that ends.
 void Say(rex::input::InputSystem* input) {
-    if (HeldBack(input)) {   // one of the two at a time: four lines would cover the course bar
+    const bool in_use = !std::exchange(g_said, true);
+    if (in_use) REXLOG_WARN("wheel: on the screen: {} is in use", g_wheel_name);
+    if (HeldBack(input)) {
         const bool pushes = PushesPlayed();
         REXLOG_WARN("wheel: on the screen: a race's force is held to 25 %, {}", pushes ? "the curve is asked for" : "both pushes are");
-        rl_start_hint::Say(pushes ? "The wheel's force is held to 25 %. Hold a steady curve: does the rim pull back to straight?\n"
+        std::string text = pushes ? "The wheel's force is held to 25 %. Hold a steady curve: does the rim pull back to straight?\n"
                                     "Then say so: F4, Controls, Steering wheel, Before the first race"
                                   : "The wheel's force is held to 25 % until you have tried which way it goes:\n"
-                                    "F4, Controls, Steering wheel, Test the forces, both pushes");
-    } else if (!std::exchange(g_said, true)) {
-        REXLOG_WARN("wheel: on the screen: {} is in use", g_wheel_name);
+                                    "F4, Controls, Steering wheel, Test the forces, both pushes";
+        if (in_use) text += "\nThe wheel steers now, not the gamepad. To switch it off: the same page, Use a steering wheel";
+        rl_start_hint::Say(std::move(text));
+    } else if (in_use) {
         rl_start_hint::Say(g_wheel_name + " steers in a race, not the gamepad.\nTo switch it off: " +
                            "F4, Controls, Steering wheel, Use a steering wheel");
     }

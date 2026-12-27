@@ -149,8 +149,8 @@ pmenu::rexglue::WheelHost WheelRows(std::function<rex::input::InputSystem*()> in
                                  "wheel's force at most, whatever Strength says.";
     return rows;
   };
-  wheel.rows["test_push_left"].help = "The wheel turns to the left. Play both pushes: then one question about them.";
-  wheel.rows["test_push_right"].help = "The wheel turns to the right. Play both pushes: then one question about them.";
+  wheel.rows["test_push_left"].help = "The wheel turns to the left. Until you have confirmed the directions, a question follows both pushes.";
+  wheel.rows["test_push_right"].help = "The wheel turns to the right. Until you have confirmed the directions, a question follows both pushes.";
   wheel.after_pushes = [menu](bool, bool) { return AfterPushes(menu); };
   return wheel;
 }
