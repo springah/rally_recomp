@@ -59,6 +59,9 @@ struct Picked {
 Picked& InForce();
 // Hands it to the renderer as well, which takes it up at the next frame.
 void PickInternalResolution(int scale);
+// [Graphics] aspect_ratio as a new file has it: 16:9, or auto on a Steam Deck, whose
+// screen is 16:10.
+const char* NewFileAspect();
 
 // RallyApp::OnPostSetup: makes the "vsync" setting if no renderer plugin did, and
 // records every setting's value at start so a Save keeps only what changed.

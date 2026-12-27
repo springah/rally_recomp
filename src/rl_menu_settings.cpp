@@ -120,7 +120,7 @@ std::vector<HostSetting> DisplaySettings(const SettingsHost& host) {
                           "Graphics", "aspect_ratio"),
                      {{"16:9", ""}, {"auto", "Same as the window"}, {"16:10", ""}, {"21:9", ""}, {"32:9", ""},
                       {"4:3", ""}},
-                     "16:9");
+                     rl_settings::NewFileAspect());
     s.keep_unlisted = true;   // 3440:1440, 2.37 ...
     s.apply = [](const std::string& v) { rl_aspect::Pick(v); };   // taken up at the game's next frame
     all.push_back({std::move(s), [] { return rl_aspect::Setting(); }, nullptr});

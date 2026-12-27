@@ -166,6 +166,12 @@ bool OnSteamDeck() {
   return deck != nullptr && deck[0] == '1';
 }
 
+}  // namespace
+
+const char* NewFileAspect() { return OnSteamDeck() ? "auto" : "16:9"; }
+
+namespace {
+
 // Above [Wheel] enabled.
 constexpr const char* kWheelNote =
     "# A steering wheel is found by itself and becomes player 1's; the keyboard\n"
@@ -248,7 +254,7 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# the sides, not a stretched picture; the HUD and the menus keep their\n"
        << "# proportions and stay in a 16:9 block in the middle. The F4 settings change\n"
        << "# it at once.\n"
-       << "aspect_ratio = 16:9\n"
+       << "aspect_ratio = " << NewFileAspect() << "\n"
        << "# Where the race HUD sits when aspect_ratio is wider than 16:9. centre = all\n"
        << "# of it in the 16:9 block in the middle. edges = the race times at the left\n"
        << "# edge of the screen; position, lap, ghost and record times and the rev\n"
