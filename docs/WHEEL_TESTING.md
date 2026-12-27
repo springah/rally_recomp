@@ -36,9 +36,10 @@ plug within reach. Better a small wheel first than a direct drive one.
    then a race is held to 25 % of the wheel's force, whatever Strength says, and a line
    on the screen says so.) Where does it feel right? Does the pull grow with speed and
    go light over a jump?
-   No force at all in a race, though the test pushes are felt? Please send the log: it
-   has a line "the game's force while it was let through" for every race, and one that
-   says so if the wheel had stopped playing it.
+   No force at all in a race, though the test pushes are felt? Turn the force up in the
+   wheel's own driver and try the curve again; and please send the log. For every race
+   it has a line "the game's force while it was let through", and its end says whether
+   the wheel had dropped the force, or that this wheel cannot tell.
 7. Gravel against tarmac: any difference?
 8. The game's own Feedback Strength (Help & Options, Controls, X, Y): does each of
    Strong, Weak and Off change the force?
