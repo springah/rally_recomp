@@ -117,6 +117,8 @@ set(RALLY_SOURCES
     src/rl_data_folder.cpp
     # The first thing a start does: no path of 260 bytes or more reaches the graphics driver.
     src/rl_exe_path.cpp
+    # A PC without Direct3D 12: a sentence and an exit code, not a crash.
+    src/rl_delay_load.cpp
     # The set-up window (daytona_recomp's): first-run install of the player's
     # own game files, inside rally.exe. Shown when the game data root holds no
     # default.xex.
@@ -320,6 +322,10 @@ target_include_directories(rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
 if(WIN32)
     # version: which release dxcompiler.dll is of (src/rl_shader_build.cpp).
     target_link_libraries(rally PRIVATE winhttp bcrypt shell32 version)
+    # Loaded at their first use, not with the program: a graphics driver has crashed the PC in a program with a very long
+    # path, and src/rl_exe_path.cpp has to be able to end such a start before anything of the graphics is loaded.
+    target_link_libraries(rally PRIVATE d3d12 dxgi delayimp)
+    target_link_options(rally PRIVATE "LINKER:/DELAYLOAD:d3d12.dll" "LINKER:/DELAYLOAD:dxgi.dll")
 endif()
 
 # A link map beside the executable (rally.map): with no debug information in a

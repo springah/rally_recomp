@@ -442,6 +442,12 @@ the whole PC down there. Never try it with a real folder of that length;
 `RL_TEST_EXE_PATH_BYTES=<n>` makes the check believe the path has n bytes, if
 that is more than it has: the variable cannot switch the check off.
 
+**A PC without Direct3D 12** (`src/rl_delay_load.cpp`, Windows): `d3d12.dll` and
+`dxgi.dll` are loaded at their first use, and when one is not there the game
+names it in a message and ends with exit code 22. `RL_TEST_NO_DLL=d3d12.dll`
+pretends it. `RL_TEST_MODULES_AT_GUARD=1` prints the DLLs that are loaded when
+the path is checked.
+
 Test switches: `--rally_setup_source=<file or folder>` installs from it with
 no clicks and plays (`--rally_setup_no_copy` plays it from where it is);
 `RL_SETUP_STAY=1` stays on the result page after a scripted set-up that
