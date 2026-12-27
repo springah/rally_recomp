@@ -538,7 +538,11 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
   }
 
   if (const std::string* text = ini_value("graphics.anisotropic_filtering")) {
-    const std::string word = Lower(Trim(*text));
+    // Daytona's other spellings: auto and default, none, 8x.
+    std::string word = Lower(Trim(*text));
+    if (word == "auto" || word == "default") word = "app";
+    if (word == "none") word = "off";
+    if (word.size() > 1 && word.back() == 'x') word.pop_back();
     const auto number = ParseInt(word);
     bool known = true;
     if (word == "app") rl_plume::SetAnisotropicFiltering(-1);
