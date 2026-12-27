@@ -346,11 +346,30 @@ Axes AxesOf(const WheelState& state) { return {{state.steering, state.accelerato
 Axes g_rest, g_start;
 bool g_said = false;                   // the line on the screen: once for each wheel that comes into use
 
-void Say() {
-    if (std::exchange(g_said, true)) return;
-    REXLOG_WARN("wheel: on the screen: {} is in use", g_wheel_name);
-    rl_start_hint::Say(g_wheel_name + " steers in a race, not the gamepad.\nTo switch it off: " +
-                       "F4, Controls, Steering wheel, Use a steering wheel");
+// The limit of FollowChecked takes something away from the force the player has set.
+// (The game asks for up to 90 % of a wheel's force: at Strength 20 % it does not.)
+bool HeldBack(rex::input::InputSystem* input) {
+    rex::input::WheelFFTestInfo forces;
+    return !Checked() && input != nullptr && input->GetWheelFFTestInfo(rex::input::kWheelUserIndex, &forces) &&
+           forces.available && forces.enabled && float(forces.strength_percent) * 0.9f > 25.0f;
+}
+
+// At the start of a race with the wheel: which device steers, once for each that comes
+// into use; and in every race that its force is held back, and where that ends.
+void Say(rex::input::InputSystem* input) {
+    std::string text;
+    if (!std::exchange(g_said, true)) {
+        REXLOG_WARN("wheel: on the screen: {} is in use", g_wheel_name);
+        text = g_wheel_name + " steers in a race, not the gamepad.\nTo switch it off: " +
+               "F4, Controls, Steering wheel, Use a steering wheel";
+    }
+    if (HeldBack(input)) {
+        REXLOG_WARN("wheel: on the screen: a race's force is held to 25 %");
+        if (!text.empty()) text += "\n";
+        text += "Its force is held to 25 % until you have tried which way it goes:\nF4, Controls, Steering wheel, Test the "
+                "forces, both pushes";
+    }
+    if (!text.empty()) rl_start_hint::Say(text);
 }
 
 // Learns where the wheel and its pedals rest, at every read. False until the wheel has
@@ -440,7 +459,7 @@ bool Awake(rex::input::InputSystem* input, const WheelState* state, bool driving
 // In this race: from the first movement the wheel has the car. A pedal also counts
 // when it is down and does not rest there: a foot that has been on it since before
 // the start. (The lever does not: it may only be in the way.)
-bool MovedInThisRace(const WheelState& state) {
+bool MovedInThisRace(rex::input::InputSystem* input, const WheelState& state) {
     static bool moved = false;
     const Axes now = AxesOf(state);
     if (g_new_race.exchange(false)) {
@@ -451,7 +470,7 @@ bool MovedInThisRace(const WheelState& state) {
     if (!moved && (changed(0) || changed(1) || changed(2) || PedalDown(now) || state.shift_up || state.shift_down)) {
         moved = true;
         REXLOG_WARN("wheel: moved in this race: it has the car, and the force, from now on");
-        Say();
+        Say(input);
     }
     return moved;
 }
@@ -541,7 +560,7 @@ void AfterGetState(PPCContext& ctx, uint8_t* base, uint32_t user, uint32_t state
     const bool menu = pmenu::rexglue::InputClaimed(), front = InFront();
     static bool has_the_car = false;   // (g_has_the_car: for the race's steps)
     if (!wheel) has_the_car = false;
-    else if (driving && !menu && front) has_the_car = MovedInThisRace(state);
+    else if (driving && !menu && front) has_the_car = MovedInThisRace(input, state);
     else if (g_new_race.load()) has_the_car = false;
     g_has_the_car.store(has_the_car);
     HoldForces(input, there && (menu || !front || !has_the_car));

@@ -44,7 +44,7 @@ picture features below rest on it.
 | Anisotropic texture filtering | Done |
 | In-game settings menu for keyboard, pad and mouse (F4 or Start+Back), and `rally.ini` | Built; run by script only |
 | Stick tuning: the dead zone (`stick_dead_zone`) and how fast the steering follows the stick (`stick_speed`) | Built; run by script only |
-| Steering wheels with force feedback: found by themselves, with pages in the settings to set axes and buttons by moving them. Once you turn a wheel in a race it steers instead of a gamepad; one nobody touches changes nothing | Built; run by script with stand-in wheels only. **Nobody has tried a real wheel**; reports are welcome ([what to try](docs/WHEEL_TESTING.md)) |
+| Steering wheels with force feedback: found by themselves, with pages in the settings to set axes and buttons by moving them. Once you turn a wheel in a race it steers instead of a gamepad; one nobody touches changes nothing | Built; run by script with stand-in wheels. One player has tried a real one (T300RS, with 0.1.0): all worked but the force in a race; reports are welcome ([what to try](docs/WHEEL_TESTING.md)) |
 | The game's achievements: a list (F7) and a notice when one is unlocked | Built; run by script only |
 | Check for a newer version, from the settings or `rally.exe --update` | Built; a script updated 0.1.0 to 0.1.1 from the real release, settings and saves kept. Nobody has done it by hand yet |
 | First start with no developer steps: a set-up window unpacks your own copy | Done |

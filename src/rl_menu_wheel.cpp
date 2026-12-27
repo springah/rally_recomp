@@ -14,6 +14,57 @@ namespace {
 
 using pmenu::Row;
 
+std::function<void()> SetInMenu(pmenu::Menu* menu, const char* id, std::string value) {
+  return [menu, id, value = std::move(value)] {
+    if (menu != nullptr && menu->model().set(id, value)) menu->log(std::string("set ") + id + " = " + value);
+  };
+}
+
+// The question that lifts the limit, or takes it back. It asks for the curve too:
+// right test pushes say nothing about which way the game's own force goes.
+std::unique_ptr<pmenu::Page> AskIfRight(pmenu::Menu* menu) {
+  if (rl_wheel::Checked()) {
+    return std::make_unique<pmenu::AskPage>(
+        "All of this was right", "You said yes for this wheel, as its forces go now. Take it back? A race is held to 25 % of its force then.",
+        std::vector<pmenu::AskButton>{{"Leave it"}, {"Take it back", SetInMenu(menu, "wheel_checked", "false")}});
+  }
+  const auto turn_around = [menu] {
+    if (menu == nullptr) return;
+    const bool on = menu->model().get("wheel_flip_push") == "true";
+    SetInMenu(menu, "wheel_flip_push", on ? "false" : "true")();
+    menu->status(on ? "The forces are not reversed any more. Play both pushes again." : "The forces are reversed now. Play both pushes again.",
+                 false);
+  };
+  const auto not_yet = [menu] {
+    if (menu != nullptr) menu->status("Then come back here. Until then a race uses 25 % of the wheel's force at most.", false);
+  };
+  return std::make_unique<pmenu::AskPage>(
+      "All of this was right?",
+      "Did Push left turn the rim left and Push right turn it right? And in a race, in a steady curve at 30 mph or more, did the "
+      "rim pull back to straight?\n\nOnly then may a race use more than 25 % of the wheel's force, up to Strength: this game's one "
+      "force also pulls to the middle, and the wrong way round it would pull to the side. It counts for this wheel and this "
+      "direction only.",
+      std::vector<pmenu::AskButton>{{"The pushes were right, no race yet", not_yet},
+                                    {"Yes, all of it", SetInMenu(menu, "wheel_checked", rl_wheel::ThisWheel())},
+                                    {"No, the pushes went the other way", turn_around},
+                                    {"Not sure: leave it as it is"}});
+}
+
+// Under "Test the forces", once a push was played there.
+std::vector<Row> AfterPushes(pmenu::Menu* menu) {
+  std::vector<Row> rows;
+  if (rl_wheel::Checked()) {
+    rows.push_back(Row::text("In a race", [] { return std::string("Up to Strength, for this wheel"); }));
+  } else if (!rl_wheel::PushesPlayed()) {   // not both, or not since the direction was changed
+    rows.push_back(Row::text("In a race", [] { return std::string("25 % at most: play both pushes"); }, pmenu::Tone::Marker));
+  } else {
+    rows.push_back(Row::open_page("Did they turn that way?", [menu] { return AskIfRight(menu); }));
+    rows.back().value = [] { return std::string("Answer"); };
+    rows.back().help = "A race is held to 25 % of the wheel's force until you have said that the directions are right.";
+  }
+  return rows;
+}
+
 // The force of a race is this game's whole steering force and its direction is
 // known from reading alone: tried in this order, and held to a quarter of the
 // wheel's force (rl_wheel::SetChecked) until the player says that it was right.
@@ -35,24 +86,7 @@ std::vector<Row> FirstRaceRows(pmenu::Menu* menu) {
        "That is the wrong direction: the rim wants to turn further by itself, more so the faster you go. Please report it.");
   step("5  Pause in a curve, then quit in one", "The rim goes free each time", "Quit with the window's close button.");
   const bool checked = rl_wheel::Checked();
-  rows.push_back(Row::open_page("6  All of this was right", [menu, checked]() -> std::unique_ptr<pmenu::Page> {
-    const auto set = [menu](std::string value) {
-      return [menu, value] {
-        if (menu != nullptr && menu->model().set("wheel_checked", value)) menu->log("set wheel_checked = " + value);
-      };
-    };
-    if (checked) {
-      return std::make_unique<pmenu::AskPage>(
-          "All of this was right", "You said yes for this wheel, as its forces go now. Take it back? A race is held to 25 % of its force then.",
-          std::vector<pmenu::AskButton>{{"Leave it"}, {"Take it back", set("false")}});
-    }
-    return std::make_unique<pmenu::AskPage>(
-        "All of this was right?",
-        "Did Push left turn the rim left and Push right turn it right, and did the rim pull back to straight in a steady "
-        "curve at 30 mph or more?\nA race may then use more than 25 % of the wheel's force, up to Strength. It counts for "
-        "this wheel and this direction only.",
-        std::vector<pmenu::AskButton>{{"No, not yet"}, {"Yes, all of it", set(rl_wheel::ThisWheel())}});
-  }));
+  rows.push_back(Row::open_page("6  All of this was right", [menu] { return AskIfRight(menu); }));
   Row& row = rows.back();
   row.enabled = [checked] { return checked || rl_wheel::PushesPlayed(); };
   row.value = [checked] {
@@ -81,8 +115,8 @@ pmenu::rexglue::WheelHost WheelRows(std::function<rex::input::InputSystem*()> in
   wheel.rows["wheel_dead_zone"].hidden = true;
   wheel.rows["wheel_strength"] = {
       "",
-      "Go up in small steps. A race is held to 25 % of the wheel's force until Before the first race is done; the test pushes "
-      "are not.",
+      "Go up in small steps. A race is held to 25 % of the wheel's force until you have answered the question that Test the "
+      "forces asks after both pushes; the pushes themselves are not held.",
       "20"};
   wheel.rows["wheel_flip_push"] = {
       "Reverse the forces",
@@ -108,9 +142,16 @@ pmenu::rexglue::WheelHost WheelRows(std::function<rex::input::InputSystem*()> in
     rows.push_back(Row::open_page("Before the first race", [menu] {
       return std::make_unique<pmenu::RowsPage>("Before the first race", [menu] { return FirstRaceRows(menu); });
     }));
-    rows.back().help = "What to try first with a force feedback wheel, in order. Nobody has tried this game with one yet.";
+    const bool wheel_there = !rl_wheel::ThisWheel().empty(), checked = rl_wheel::Checked();
+    if (wheel_there) {
+      rows.back().value = [checked] { return std::string(checked ? "Done for this wheel" : "To do: a race is held to 25 %"); };
+    }
+    rows.back().help = checked ? "What to try first with a force feedback wheel, in order. Done: a race uses up to Strength."
+                               : "What to try first with a force feedback wheel, in order. Until it is done a race uses 25 % of the "
+                                 "wheel's force at most, whatever Strength says.";
     return rows;
   };
+  wheel.after_pushes = [menu](bool, bool) { return AfterPushes(menu); };
   return wheel;
 }
 

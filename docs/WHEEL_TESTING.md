@@ -1,8 +1,10 @@
 # Trying a real steering wheel
 
-Nobody has yet. Everything about wheels in this port was run with stand-ins by
-script, so what a wheel does, which way it pushes and how it feels are open
-questions. This is the list for somebody who has one. Any part of it helps.
+One player has, with 0.1.0: on a Thrustmaster T300RS with an H shifter steering,
+pedals, buttons and six gears worked and the test pushes were felt, but no force in a
+race. Everything else about wheels in this port was run with stand-ins by script, so
+which way a race's force pushes and how it feels are open questions. This is the list
+for somebody who has a wheel. Any part of it helps.
 
 **Before starting:** wheel plugged in and mounted firmly, its own control panel
 closed, `Wheel log` on (F4, Debug), Strength at 20 % (F4, Controls, Steering
@@ -29,9 +31,14 @@ plug within reach. Better a small wheel first than a direct drive one.
 4. On a straight with light hands: does the wheel swing from side to side? From
    which Strength on?
 5. Hit a wall on the left, then on the right. Is there a kick, and which way?
-6. If all of that was right: "Before the first race", "All of this was right" (it can
-   be chosen after both pushes), then raise Strength in steps. Where does it feel
-   right? Does the pull grow with speed and go light over a jump?
+6. If all of that was right: play both pushes on "Test the forces" again and answer
+   "Did they turn that way?" with "Yes, all of it", then raise Strength in steps. (Until
+   then a race is held to 25 % of the wheel's force, whatever Strength says, and a line
+   on the screen says so.) Where does it feel right? Does the pull grow with speed and
+   go light over a jump?
+   No force at all in a race, though the test pushes are felt? Please send the log: it
+   has a line "the game's force while it was let through" for every race, and one that
+   says so if the wheel had stopped playing it.
 7. Gravel against tarmac: any difference?
 8. The game's own Feedback Strength (Help & Options, Controls, X, Y): does each of
    Strong, Weak and Off change the force?

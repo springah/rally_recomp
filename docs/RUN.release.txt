@@ -91,7 +91,7 @@ CONTROLS
   and neither touches a steering wheel. Best times and ghosts driven with
   another stick speed are saved like any other; nothing marks them.
 
-STEERING WHEEL (NEW; NOBODY HAS TRIED IT WITH A REAL WHEEL YET)
+STEERING WHEEL (NEW; TRIED WITH ONE REAL WHEEL SO FAR, A T300RS)
   A wheel that is recognised as one becomes player 1's the first time you turn
   it, press a pedal nearly all the way down or press a button of it; also when
   it is plugged in later. (In a race the game may pause then, as it does when
@@ -151,9 +151,11 @@ STEERING WHEEL (NEW; NOBODY HAS TRIED IT WITH A REAL WHEEL YET)
        wants to turn further into the curve by itself, more so the faster you
        go.
     3. Pause in a curve, and quit in one: the rim must go free.
-    4. Then answer yes to "All of this was right" under "Before the first
-       race" on the same page, and raise Strength in small steps. The yes
-       counts for this wheel and this direction only.
+    4. Then answer the question "Test the forces" asks once both pushes were
+       played ("Did they turn that way?") with "Yes, all of it", and raise
+       Strength in small steps. The yes counts for this wheel and this
+       direction only. Until then Strength above 25 % or so changes nothing in
+       a race; a line at the top of the picture says so at its start.
   Anything the wrong way round: stop, and please report it. Only then try
   "Reverse the forces", at Strength 10 %, and begin again at 1.
   There is no force while the settings are open (F4), in a pause, outside a

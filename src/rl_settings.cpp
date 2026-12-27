@@ -193,7 +193,7 @@ constexpr const char* kWheelNote =
     "# from the wheel's first movement in it, the game steers and reads the\n"
     "# pedals from the wheel alone. A wheel nobody touches changes nothing.\n"
     "# false = leave a wheel alone.\n"
-    "# (Not tried with a real wheel yet: reports are welcome.)\n";
+    "# (Tried with one real wheel so far: reports are welcome.)\n";
 
 // Files from before the port could use a wheel say `enabled = false` under this
 // comment, which the player never chose. It is switched on once, where both still
@@ -301,9 +301,9 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "force_feedback_strength = 20\n"
        << "# Whatever the strength, a race uses no more than a quarter of the wheel's\n"
        << "# force until its direction was tried. Nobody has felt this game's force on a\n"
-       << "# PC wheel yet: F4 > Controls > Steering wheel > Before the first race says\n"
-       << "# what to try, and writes the wheel's name here. It counts for that wheel and\n"
-       << "# that direction only.\n"
+       << "# PC wheel yet: F4 > Controls > Steering wheel > Test the forces asks about it\n"
+       << "# after both pushes, and a yes writes the wheel's name here. It counts for that\n"
+       << "# wheel and that direction only.\n"
        << "force_feedback_checked = false\n"
        << "# true turns every force around, the pull to the middle too. If the rim pulls\n"
        << "# away from the middle, stop and please report it; then try this, at a\n"
