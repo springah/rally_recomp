@@ -219,7 +219,8 @@ Switches for looking into the native renderer (environment variables):
 - `RL_PLUME_SCALE=2` draws at that internal resolution whatever `[Graphics]
   internal_resolution_scale` says (0 = the window's own size), and
   `RL_TEST_SCALE=<swap>:<scale>` picks that scale at that swap, as the settings
-  row would.
+  row would. `RL_TEST_MAX_TEXTURE=4096` acts as a graphics card that makes no
+  larger picture: the resolution steps down to one it can make.
 - `RL_ASPECT=21:9` draws the picture at that shape whatever `[Graphics]
   aspect_ratio` says (`W:H`, a number, or `auto` for the window's shape; 4:3 to
   32:9), and `RL_TEST_ASPECT=<swap>:<shape>[,<swap>:<shape>...]` picks those

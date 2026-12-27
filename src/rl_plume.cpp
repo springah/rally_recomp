@@ -1344,16 +1344,27 @@ uint32_t WideWidth(uint32_t scale, float aspect) {
 // RL_PLUME_SCALE, else the setting. "The window's" is the largest picture of
 // that shape that fits the window, pixel for pixel, as in daytona_recomp; what
 // is drawn is then copied into the window and not scaled.
+//
+// Neither is larger than the graphics card's largest picture (16384 on most): a
+// multiple steps down to one that is not, the window's size keeps its shape and
+// shrinks, as in daytona_recomp. RL_TEST_MAX_TEXTURE=<pixels>: a card with that limit.
 struct FrameSize {
     uint32_t w = 1280, h = 720;
     bool window = false;
 };
+uint32_t LargestPicture() {
+    static const char* const test = std::getenv("RL_TEST_MAX_TEXTURE");
+    if (test != nullptr) return uint32_t(std::max(std::atoi(test), 1280));
+    const uint64_t most = g_device != nullptr ? g_device->getCapabilities().maxTextureSize : 0;
+    return most != 0 ? uint32_t(std::min<uint64_t>(most, UINT32_MAX)) : UINT32_MAX;   // 0: it does not say
+}
 FrameSize WantedFrame(float aspect) {
     static const int forced = [] {
         const char* p = std::getenv("RL_PLUME_SCALE");
         return p != nullptr ? std::atoi(p) : -1;
     }();
     const int wanted = forced >= 0 ? forced : g_scale_request.load();
+    const uint32_t most = LargestPicture();
     uint32_t sw = 0, sh = 0;
     if (wanted <= 0 && SettledWindow(sw, sh)) {
         const double shape = double(aspect);
@@ -1361,9 +1372,20 @@ FrameSize WantedFrame(float aspect) {
         uint32_t w = uint32_t(std::lround(double(h) * shape));
         // A window of the picture's own shape gets its own width, not a rounding of it.
         if (w + 2 >= sw && w <= sw + 2 && h <= sh) w = sw;
-        return {std::clamp<uint32_t>(w, 16, 15360), h, true};
+        w = std::clamp<uint32_t>(w, 16, 15360);
+        const uint32_t longest = std::max(w, h);
+        if (longest <= most) return {w, h, true};
+        return {uint32_t(uint64_t(w) * most / longest), uint32_t(uint64_t(h) * most / longest), true};
     }
-    const uint32_t scale = uint32_t(std::clamp(wanted, 1, 6));
+    const uint32_t asked = uint32_t(std::clamp(wanted, 1, 6));
+    uint32_t scale = asked;
+    while (scale > 1 && std::max(WideWidth(scale, aspect), 720 * scale) > most) --scale;
+    static uint32_t said = 0;   // the scale it was last said about
+    if (scale != asked && said != asked) {
+        REXLOG_WARN("rl_plume: internal resolution {} was asked for; this graphics card makes pictures of {} pixels "
+                    "at most, so it is {}", asked, most, scale);
+    }
+    said = scale != asked ? asked : 0;
     return {WideWidth(scale, aspect), 720 * scale, false};
 }
 void TakeFrameSize(const FrameSize& size, float aspect) {
@@ -1429,6 +1451,8 @@ bool InitLocked() {
     const auto& desc = g_device->getDescription();
     REXLOG_WARN("rl_plume: {} device ready: \"{}\", shader format {}", g_backend, desc.name,
                 static_cast<uint32_t>(g_shader_format));
+    // Again, now that the card can be asked for its largest picture.
+    if (const FrameSize now = WantedFrame(g_aspect); now.w != g_wide_w || now.h != g_wide_h) TakeFrameSize(now, g_aspect);
     if (g_shader_format != plume::RenderShaderFormat::DXIL && g_shader_format != plume::RenderShaderFormat::SPIRV) {
         REXLOG_WARN("rl_plume: the shader file holds DXIL and SPIR-V only");
         return false;
