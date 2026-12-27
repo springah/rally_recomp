@@ -138,7 +138,8 @@ publishing. The version is `project(rally VERSION ...)` in `CMakeLists.txt`.
 The game is drawn by the native renderer, `src/rl_plume.cpp`, by default: the
 boot screens, the title, the menus and a race. `--gpu_plugin=xenos` on the
 command line draws through the SDK's emulated GPU instead, the reference the
-native renderer is checked against. See `docs/NOTES_native_renderer_plan.md`.
+native renderer is checked against; it takes `internal_resolution_scale` and
+`anisotropic_filtering` from `rally.ini` too. See `docs/NOTES_native_renderer_plan.md`.
 
 It needs the game's shaders translated, on the machine that has the game. The
 game does that itself: XenosRecomp's translator is built in

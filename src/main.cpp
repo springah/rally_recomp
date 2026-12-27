@@ -636,6 +636,7 @@ class RallyApp : public rex::ReXApp {
     rl_plume::SetEnabled(config.gpu_plugin == "plume");
     if (config.gpu_plugin == "xenos") {
       REXLOG_WARN("--gpu_plugin=xenos: drawn by the emulated renderer, not the native one");
+      rl_settings::TellEmulatedRenderer();
     }
     // Sound: the SDK's SDL back end, but silent instead of dead when no
     // playback device opens (rl_null_audio.h says why the game would end).

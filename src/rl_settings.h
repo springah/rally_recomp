@@ -62,6 +62,10 @@ void PickInternalResolution(int scale);
 // [Graphics] aspect_ratio as a new file has it: 16:9, or auto on a Steam Deck, whose
 // screen is 16:10.
 const char* NewFileAspect();
+// RallyApp::OnPreSetup under --gpu_plugin=xenos: the emulated renderer's own settings
+// for internal_resolution_scale and anisotropic_filtering. One named on the command
+// line stays.
+void TellEmulatedRenderer();
 
 // RallyApp::OnPostSetup: makes the "vsync" setting if no renderer plugin did, and
 // records every setting's value at start so a Save keeps only what changed.

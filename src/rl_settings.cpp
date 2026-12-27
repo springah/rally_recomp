@@ -35,6 +35,7 @@
 #include <rex/rex_app.h>   // rex::PathConfig
 
 #include <algorithm>
+#include <bit>
 #include <cctype>
 #include <charconv>
 #include <chrono>
@@ -154,6 +155,19 @@ Picked& InForce() {
 void PickInternalResolution(int scale) {
   InForce().scale = std::clamp(scale, 0, 6);
   rl_plume::SetInternalResolutionScale(InForce().scale);
+}
+
+void TellEmulatedRenderer() {
+  // It has no "window's size"; that stays at 1. Its filtering counts 1 = 1:1 to
+  // 5 = 16:1, 0 = none, -1 = what the game asks for (its own default is 4:1).
+  const auto level = ParseInt(InForce().anisotropic);
+  const int filtering = InForce().anisotropic == "app" ? -1 : level ? std::bit_width(unsigned(*level)) : 0;
+  for (const auto& [name, value] : {std::pair{"resolution_scale", std::max(InForce().scale, 1)},
+                                    std::pair{"anisotropic_override", filtering}}) {
+    if (rex::cvar::HasNonDefaultValue(name)) continue;
+    rex::cvar::SetFlagByNameOrDefer(name, std::to_string(value));
+    REXLOG_WARN("the emulated renderer: {} = {}, from rally.ini", name, value);
+  }
 }
 
 namespace {
