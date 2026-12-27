@@ -115,7 +115,7 @@ pmenu::rexglue::WheelHost WheelRows(std::function<rex::input::InputSystem*()> in
       "",
       "Go up in small steps. A race is held to 25 % of the wheel's force until you have answered the question that Test the "
       "forces asks after both pushes; the pushes themselves are not held.",
-      "35"};
+      "35", false, 5};
   wheel.rows["wheel_flip_push"] = {
       "Reverse the forces",
       "If the rim pulls away from the middle, stop and please report it. Then try this, at Strength 10 %. It turns every force "
