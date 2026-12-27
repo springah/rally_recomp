@@ -138,7 +138,7 @@ STEERING WHEEL (NEW; TRIED WITH ONE REAL WHEEL SO FAR, A T300RS)
   This game sends one force that holds everything: the pull to the middle, the
   tyres, a collision. It was made for the small wheel of the console and asks
   for nearly all a wheel has, and nobody has felt it on a PC wheel yet, nor
-  checked which way it pushes. So it starts at Strength 20 %, and a race uses
+  checked which way it pushes. So it starts at Strength 35 %, and a race uses
   no more than a quarter of the wheel's force until you say that all is well
   (the test pushes are not held back). Fix the wheel firmly, keep your hands
   clear of the spokes and its power switch or plug within reach. Then:

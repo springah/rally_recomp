@@ -73,7 +73,7 @@ std::vector<Row> FirstRaceRows(pmenu::Menu* menu) {
     rows.back().help = help;
     rows.back().takes_cursor = true;   // the cursor starts here, not on the last row
   };
-  step("1  Get ready", "Wheel fixed, Strength 20 %",
+  step("1  Get ready", "Wheel fixed, Strength 35 % or less",
        "Hands on the rim but clear of the spokes. Know where the wheel's power switch or plug is.");
   step("2  Test the forces: Push left", "The rim turns left", "The page before this one, Test the forces.");
   step("3  Test the forces: Push right", "The rim turns right",
@@ -115,7 +115,7 @@ pmenu::rexglue::WheelHost WheelRows(std::function<rex::input::InputSystem*()> in
       "",
       "Go up in small steps. A race is held to 25 % of the wheel's force until you have answered the question that Test the "
       "forces asks after both pushes; the pushes themselves are not held.",
-      "20"};
+      "35"};
   wheel.rows["wheel_flip_push"] = {
       "Reverse the forces",
       "If the rim pulls away from the middle, stop and please report it. Then try this, at Strength 10 %. It turns every force "

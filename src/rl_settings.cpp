@@ -298,7 +298,7 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# How strong, in percent of what the game asks for. It asks for nearly all a\n"
        << "# wheel has, so this starts low: go up in small steps. Above 100 nothing is\n"
        << "# added.\n"
-       << "force_feedback_strength = 20\n"
+       << "force_feedback_strength = 35\n"
        << "# Whatever the strength, a race uses no more than a quarter of the wheel's\n"
        << "# force until its direction was tried. Nobody has felt this game's force on a\n"
        << "# PC wheel yet: F4 > Controls > Steering wheel > Test the forces asks about it\n"
@@ -415,8 +415,8 @@ void SetNewFileDefaults() {
     if (rex::cvar::GetFlagByName(name) == "0") rex::cvar::SetFlagByName(name, value);
   }
   // This game asks for up to nine tenths of a wheel's force, all the time (100 in
-  // daytona_recomp, whose game asks for a third). The menu's slider goes in tens.
-  rex::cvar::SetDefault("wheel_force_feedback_strength", "20");
+  // daytona_recomp, whose game asks for a third).
+  rex::cvar::SetDefault("wheel_force_feedback_strength", "35");
   // Which way its pushes go: the sign alone says it (rl_wheel.cpp).
   rex::cvar::SetDefault("wheel_force_feedback_ignore_direction_flag", "true");
 }

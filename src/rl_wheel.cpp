@@ -347,7 +347,8 @@ Axes g_rest, g_start;
 bool g_said = false;                   // the line on the screen: once for each wheel that comes into use
 
 // The limit of FollowChecked takes something away from the force the player has set.
-// (The game asks for up to 90 % of a wheel's force: at Strength 20 % it does not.)
+// (The game asks for up to 90 % of a wheel's force: at Strength 28 % and more it does,
+// so with the default of 35 % too.)
 bool HeldBack(rex::input::InputSystem* input) {
     rex::input::WheelFFTestInfo forces;
     return !Checked() && input != nullptr && input->GetWheelFFTestInfo(rex::input::kWheelUserIndex, &forces) &&

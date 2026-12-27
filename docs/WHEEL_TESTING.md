@@ -7,8 +7,8 @@ which way a race's force pushes and how it feels are open questions. This is the
 for somebody who has a wheel. Any part of it helps.
 
 **Before starting:** wheel plugged in and mounted firmly, its own control panel
-closed, `Wheel log` on (F4, Debug), Strength at 20 % (F4, Controls, Steering
-wheel), hands on the rim but clear of the spokes, and the wheel's power switch or USB
+closed, `Wheel log` on (F4, Debug), Strength at 35 % or less (F4, Controls,
+Steering wheel), hands on the rim but clear of the spokes, and the wheel's power switch or USB
 plug within reach. Better a small wheel first than a direct drive one.
 
 **Forces first, they are the riskiest part**
