@@ -202,6 +202,8 @@ Switches for looking into the native renderer (environment variables):
   goes wrong.
 - `RL_PLUME_DUMP_TEXTURE=<width>x<height>` writes the first few textures of
   that size as the renderer reads them.
+- `RL_PLUME_HASH_FRAMES=<frame>:<count>` logs a checksum of each of those frames'
+  finished picture: for comparing two builds.
 - `RL_PLUME_TRACE_PS=<pixel shader hash>` logs what the first draws with that
   shader sample and their first constants. `RL_PLUME_TRACE_VS=<vertex shader
   hash>` logs, once every 300 frames, some of the vertex constants of each
@@ -222,6 +224,11 @@ Switches for looking into the native renderer (environment variables):
   `RL_TEST_SCALE=<swap>:<scale>` picks that scale at that swap, as the settings
   row would. `RL_TEST_MAX_TEXTURE=4096` acts as a graphics card that makes no
   larger picture: the resolution steps down to one it can make.
+- `RL_PLUME_AA_SCRIPT=<swap>:4[,<swap>:off...]` picks `[Graphics] antialiasing` at those
+  swaps, as the settings row would. `RL_TEST_AA_REFUSE=8` acts as if there were no
+  memory for 8 samples or more, `=-8` as if the card did not have them, and
+  `RL_TEST_AA_PIPELINE=8:3` as if no pipeline with 8 could be made after the third: the
+  log has to say so and the picture goes on with the next lower count.
 - `RL_ASPECT=21:9` draws the picture at that shape whatever `[Graphics]
   aspect_ratio` says (`W:H`, a number, or `auto` for the window's shape; 4:3 to
   32:9), and `RL_TEST_ASPECT=<swap>:<shape>[,<swap>:<shape>...]` picks those

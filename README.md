@@ -39,6 +39,7 @@ picture features below rest on it.
 | Native renderer (D3D12 / Vulkan), no GPU emulation | Done, and the default |
 | Any window size, fullscreen (F11) | Done |
 | Render above 720p (`internal_resolution_scale`, or follow the window) | Done |
+| Antialiasing of the 3D picture, 2x, 4x (as on the console) or 8x; off by default (`antialiasing`) | Built; run by script only |
 | Ultrawide: a wider picture, not a stretched one (`aspect_ratio`), with the HUD and menus kept in proportion, and the race HUD at the edges of the screen if you like (`hud_position`) | Done |
 | More than 60 pictures a second in the menus and more than 30 in a race, with the game still running at its proper speed (`refresh_rate = display`) | Done |
 | Anisotropic texture filtering | Done |

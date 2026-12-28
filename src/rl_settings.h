@@ -51,6 +51,7 @@ std::filesystem::path ThisRunsLog();
 // from the file at start; afterwards the settings menu's, on the game's thread.
 struct Picked {
   int scale = 1;                      // [Graphics] internal_resolution_scale, 1 to 6; 0 = the window's size
+  std::string antialiasing = "off";   // [Graphics] antialiasing: off, 2, 4 or 8
   std::string anisotropic = "app";    // [Graphics] anisotropic_filtering, read when the game starts
   bool gamma_ramp = true;             // [Graphics] gamma_ramp
   std::string text_size = "normal";   // [Display] settings_text_size: normal, large, larger

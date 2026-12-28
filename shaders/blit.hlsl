@@ -5,6 +5,8 @@
 // a resolve that scales what it copies (an exponent bias). A second pixel
 // shader turns resolved depth into the bytes the console would have left in a
 // 24_8 texture's memory, for a texture that views that memory as 8888.
+// A third reads one sample of a multisampled source (antialiasing): depth cannot be
+// averaged.
 // Everything else the renderer draws with is the game's own shaders, translated.
 //
 // Compiled by scripts/gen_blit_blobs.py into src/rl_blit_blobs.h.
@@ -27,6 +29,17 @@ SamplerState g_sampler : register(s0, space1);
 
 float4 main_ps(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
     return g_source.SampleLevel(g_sampler, g_params.uv_rect.xy + uv * g_params.uv_rect.zw, 0.0f) * g_params.scale;
+}
+
+// One sample of a multisampled source, for depth and for the bytes of a depth and
+// stencil word: the mean of two depths is a place where nothing is.
+Texture2DMS<float4> g_source_ms : register(t0, space0);
+
+float4 main_ps_one_sample(float4 pos : SV_Position, float2 uv : TEXCOORD0) : SV_Target {
+    uint w, h, samples;
+    g_source_ms.GetDimensions(w, h, samples);
+    int2 at = int2((g_params.uv_rect.xy + uv * g_params.uv_rect.zw) * float2(w, h));
+    return g_source_ms.Load(clamp(at, int2(0, 0), int2(w - 1, h - 1)), 0) * g_params.scale;
 }
 
 // The picture's last step into the window, through the console's display

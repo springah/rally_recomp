@@ -21,8 +21,7 @@
 //     the 8888 view of resolved depth that its final composite reads;
 //   - the GPU runs a frame while the game makes the next one, and vertex and
 //     index buffers the game is not rewriting are converted once and kept.
-// Not here yet: multisampling, mip levels,
-// queries, depth-only passes, a frame size other than the console's.
+// Not here yet: queries, depth-only passes, a frame size other than the console's.
 //
 // The way plume is driven (which objects come from the queue, the semaphores a
 // Vulkan acquire and present need, a swap chain that is born empty, the binding
@@ -305,6 +304,9 @@ uint32_t g_wide_w = 1280, g_wide_h = 720;
 bool g_window_sized = false;   // the internal resolution in force is the window's
 std::atomic<int> g_aniso_request{-1};  // anisotropic filtering: -1 the game's, 0 none, else 2 to 16
 std::atomic<bool> g_gamma_ramp_request{true};   // [Graphics] gamma_ramp (see PrepareGammaRamp)
+std::atomic<uint32_t> g_aa_request{1};   // [Graphics] antialiasing: samples a pixel, 1 = off (see "antialiasing")
+uint32_t AskedSamples();
+void TakeAntialiasing(uint32_t asked);
 
 bool g_frame_open = false;   // g_cmd is between begin() and end()
 bool g_in_tiling = false;    // between the game's BeginTiling and EndTiling
@@ -1403,6 +1405,7 @@ bool InitLocked() {
     g_init_attempted = true;
 
     TakeFrameSize(WantedFrame(rl_aspect::Wanted()), rl_aspect::Wanted());
+    TakeAntialiasing(AskedSamples());
 
     // RL_TEST_NO_DEVICE=1: as if neither D3D12 nor Vulkan were there, a test of
     // the message below on a PC that has both.
@@ -1996,7 +1999,11 @@ struct HostImage {
     HostImage* stencil_source = nullptr;
     std::unique_ptr<plume::RenderDescriptorSet> blit_set;   // itself, as the copy shader's source
     std::unique_ptr<plume::RenderTextureView> blit_view;    // a depth target's depth, as a texture
+    uint32_t samples = 1;                                   // a pixel (antialiasing)
+    std::unique_ptr<HostImage> flat;   // a multisampled colour target's mean, for a resolve that is drawn
 };
+// Whole images that are being let go while the frame being recorded may use them.
+std::vector<HostImage> g_retired_images[2];
 
 const plume::RenderFramebuffer* g_bound_fb = nullptr;
 bool g_fb_dirty = true;   // a barrier or a copy came since the framebuffer was set
@@ -2005,7 +2012,8 @@ void Transition(HostImage& image, plume::RenderTextureLayout layout) {
     if (image.layout == layout) return;
     const plume::RenderTextureBarrier barrier(image.texture.get(), layout);
     const bool copy =
-        layout == plume::RenderTextureLayout::COPY_SOURCE || layout == plume::RenderTextureLayout::COPY_DEST;
+        layout == plume::RenderTextureLayout::COPY_SOURCE || layout == plume::RenderTextureLayout::COPY_DEST ||
+        layout == plume::RenderTextureLayout::RESOLVE_SOURCE || layout == plume::RenderTextureLayout::RESOLVE_DEST;
     g_cmd->barriers(copy ? plume::RenderBarrierStage::COPY : plume::RenderBarrierStage::GRAPHICS, nullptr, 0,
                     &barrier, 1);
     image.layout = layout;
@@ -2425,6 +2433,7 @@ std::unordered_map<uint32_t, HostImage> g_resolved;               // by physical
 // (see DepthBytesView), by address and component order.
 struct DepthView {
     HostImage image;
+    HostImage ms;                  // the same with the samples of the depth target it is tested against (antialiasing)
     uint64_t built = UINT64_MAX;   // the generation of the depth image it was made from
     uint32_t order = 0;            // the viewing texture's component order
 };
@@ -2938,6 +2947,95 @@ struct DrawTargets {
     uint32_t surface_format = 0;
 };
 
+// ---------------------------------------------------------------- antialiasing
+//
+// The game draws its 3D scene into surfaces with 4x multisampling on the console
+// (RB_SURFACE_INFO bits 16-17), which a resolve then averages; the passes after it, the
+// HUD and the menus have one sample. Without [Graphics] antialiasing the host targets all
+// have one. With it those that the game multisamples, and only those, get 2, 4 or 8:
+//   - a resolve of colour takes the mean of the samples (Resolve; FlatColour when it is drawn);
+//   - a resolve of depth takes the first sample, as does the 8888 view of depth and stencil;
+//   - "alpha to mask" (fences, nets) picks samples by the alpha, as on the console, where one
+//     sample a pixel makes a cut at one half of it.
+// A count the card does not have, or has no memory for, becomes the next lower one.
+uint32_t g_aa_asked = 1;     // the request g_aa_samples answers
+uint32_t g_aa_samples = 1;   // what a multisampled target is made with
+bool g_aa_refused = false;   // GetTarget: the last target could not be made with samples
+std::string g_aa_give_up;    // why this count has to go at the next Swap; empty: it need not
+void ForgetMultisampledPipelines();
+
+uint32_t AskedSamples() {
+    const auto parse = [](const char* text) { return uint32_t(std::clamp(std::atoi(text), 1, 8)); };   // "off" is 1
+    uint32_t asked = g_aa_request.load();
+    // RL_PLUME_AA_SCRIPT="2400:4,2700:off,3000:8" (a test): picks the setting at those swaps,
+    // as the menu's row would; the present one stands until the first.
+    static const char* const script = std::getenv("RL_PLUME_AA_SCRIPT");
+    for (const char* p = script; p != nullptr && *p != 0; p = std::strchr(p, ',')) {
+        if (*p == ',') ++p;
+        char* end = nullptr;
+        const uint64_t at = std::strtoull(p, &end, 10);
+        if (end == p || *end != ':') break;
+        if (g_swaps >= at) asked = parse(end + 1);
+    }
+    return asked >= 8 ? 8u : asked >= 4 ? 4u : asked >= 2 ? 2u : 1u;
+}
+
+// Lets every multisampled picture go. `idle`: nothing recorded or running uses them; else
+// those that were used wait until the frame being recorded has run.
+void DropMultisampled(bool idle) {
+    if (!idle) {
+        for (auto& [key, fb] : g_framebuffers) g_retired_fbs[g_slot].push_back(std::move(fb));
+    }
+    g_framebuffers.clear();
+    const auto let_go = [idle](HostImage& image) {
+        if (!idle && image.layout != plume::RenderTextureLayout::UNKNOWN) g_retired_images[g_slot].push_back(std::move(image));
+        image = HostImage();
+    };
+    for (auto it = g_targets.begin(); it != g_targets.end();) {
+        if (it->second.samples > 1) {
+            for (auto& [address, resolved] : g_resolved) {
+                if (resolved.stencil_source == &it->second) resolved.stencil_source = nullptr;
+            }
+            let_go(it->second);
+            it = g_targets.erase(it);
+        } else {
+            ++it;
+        }
+    }
+    for (auto& [key, view] : g_depth_views) let_go(view.ms);
+    if (idle) ForgetMultisampledPipelines();
+    g_bound_fb = nullptr;
+    g_fb_dirty = true;
+}
+
+// One count lower: 8, 4, 2, off.
+void StepDownAntialiasing(const std::string& why, bool idle) {
+    REXLOG_WARN("rl_plume: antialiasing {}x at {}x{} is not possible ({}); {}", g_aa_samples, g_wide_w, g_wide_h, why,
+                g_aa_samples > 2 ? "trying the next lower one" : "the picture is drawn without it");
+    DropMultisampled(idle);
+    g_aa_samples = g_aa_samples > 2 ? g_aa_samples / 2 : 1u;
+}
+
+// The setting, taken up between two frames. What was given up is tried again when the
+// setting or the picture's size changes.
+void TakeAntialiasing(uint32_t asked) {
+    if (asked != g_aa_asked) {
+        REXLOG_WARN("rl_plume: antialiasing {}", asked == 1 ? std::string("off") : fmt::format("{}x", asked));
+    }
+    g_aa_asked = g_aa_samples = asked;
+    g_aa_give_up.clear();
+}
+
+// Why a multisampled target cannot be made, or null.
+const char* NoSamples(plume::RenderFormat format, uint32_t samples) {
+    // RL_TEST_AA_REFUSE=<n>: as if there were no memory for n samples or more; =-<n>: as if the
+    // card did not have them.
+    static const int refuse = std::getenv("RL_TEST_AA_REFUSE") ? std::atoi(std::getenv("RL_TEST_AA_REFUSE")) : 0;
+    if ((g_device->getSampleCountsSupported(format) & samples) == 0 || (refuse < 0 && samples >= uint32_t(-refuse)))
+        return "this graphics card does not have it";
+    return refuse > 0 && samples >= uint32_t(refuse) ? "no memory for it" : nullptr;
+}
+
 HostImage* GetTarget(uint32_t place, uint32_t width, uint32_t height, uint32_t format, uint32_t msaa, bool depth) {
     const uint32_t words[6] = {place, width, height, format, msaa, depth ? 1u : 0u};
     const uint64_t key = Fnv(words, sizeof(words));
@@ -2954,15 +3052,28 @@ HostImage* GetTarget(uint32_t place, uint32_t width, uint32_t height, uint32_t f
         return nullptr;
     }
     const uint32_t host_w = HostW(width), host_h = HostH(height);
-    image.texture = g_device->createTexture(depth ? plume::RenderTextureDesc::DepthTarget(host_w, host_h, host)
-                                                  : plume::RenderTextureDesc::ColorTarget(host_w, host_h, host));
+    const uint32_t samples = msaa != 0 ? g_aa_samples : 1u;
+    const char* refused = samples > 1 ? NoSamples(host, samples) : nullptr;
+    if (refused == nullptr) {
+        image.texture = g_device->createTexture(depth ? plume::RenderTextureDesc::DepthTarget(host_w, host_h, host, samples)
+                                                      : plume::RenderTextureDesc::ColorTarget(host_w, host_h, host, samples));
+        if (image.texture == nullptr && samples > 1) refused = "no memory for it";
+    }
+    if (refused != nullptr) {
+        g_targets.erase(key);
+        g_aa_refused = true;
+        StepDownAntialiasing(refused, false);
+        return nullptr;
+    }
     if (image.texture == nullptr) return nullptr;
+    image.samples = samples;
     image.width = width;
     image.height = height;
     image.format = host;
     image.is_depth = depth;
-    REXLOG_WARN("rl_plume: {} target {}: place {:03X}, {}x{}, format {}, multisampling {}", depth ? "depth" : "colour",
-                g_targets.size(), place, width, height, format, msaa);
+    REXLOG_WARN("rl_plume: {} target {}: place {:03X}, {}x{}, format {}, multisampling {}{}", depth ? "depth" : "colour",
+                g_targets.size(), place, width, height, format, msaa,
+                samples > 1 ? fmt::format(", drawn with {} samples a pixel", samples) : std::string());
     return &image;
 }
 
@@ -2987,12 +3098,17 @@ bool FindTargets(const uint8_t* device, const uint8_t* base, DrawTargets& out) {
     const uint32_t color_info = LoadBE32(device + dev::kColorInfo), depth_info = LoadBE32(device + dev::kDepthInfo);
     const uint32_t msaa = (surface_info >> 16) & 0x3;
     out.surface_format = (color_info >> 16) & 0xF;
-    out.color = GetTarget(color_info & 0xFFF, width, height, out.surface_format, msaa, false);
-    if (out.color == nullptr) return false;
-    out.depth = nullptr;
-    if (GuestPtr(LoadBE32(device + dev::kDepth))) {
-        out.depth = GetTarget(depth_info & 0xFFF, width, height, (depth_info >> 16) & 1, msaa, true);
-    }
+    // Again when antialiasing had to step down: the two have to have the same samples.
+    do {
+        g_aa_refused = false;
+        out.color = GetTarget(color_info & 0xFFF, width, height, out.surface_format, msaa, false);
+        if (g_aa_refused) continue;
+        if (out.color == nullptr) return false;
+        out.depth = nullptr;
+        if (GuestPtr(LoadBE32(device + dev::kDepth))) {
+            out.depth = GetTarget(depth_info & 0xFFF, width, height, (depth_info >> 16) & 1, msaa, true);
+        }
+    } while (g_aa_refused);
     return true;
 }
 
@@ -3050,12 +3166,13 @@ bool TextureObject(uint32_t texture_ea, const uint8_t* base, DecodedTexture& out
 
 // ---------------------------------------------------------------- the copy shader
 
-std::unique_ptr<plume::RenderShader> g_blit_vs, g_blit_ps, g_blit_ps_depth_bytes, g_blit_ps_ramp;
+std::unique_ptr<plume::RenderShader> g_blit_vs, g_blit_ps, g_blit_ps_depth_bytes, g_blit_ps_ramp, g_blit_ps_one_sample;
 std::unique_ptr<plume::RenderPipelineLayout> g_blit_layout;
 std::unique_ptr<plume::RenderSampler> g_blit_point, g_blit_linear;
 std::unique_ptr<plume::RenderDescriptorSet> g_blit_point_set, g_blit_linear_set;
-// By target format, pixel shader (0 the copy, 1 depth bytes, 2 the copy through the gamma ramp), stencil test.
-std::map<std::tuple<plume::RenderFormat, int, int32_t>, std::unique_ptr<plume::RenderPipeline>> g_blit_pipelines;
+// By target format, pixel shader (0 the copy, 1 depth bytes, 2 the copy through the gamma ramp, 3 one sample of
+// a multisampled source), stencil test, the target's samples.
+std::map<std::tuple<plume::RenderFormat, int, int32_t, uint32_t>, std::unique_ptr<plume::RenderPipeline>> g_blit_pipelines;
 // The display gamma ramp the game set, as a texture of 256 entries (see PrepareGammaRamp).
 std::unique_ptr<plume::RenderTexture> g_ramp_texture;
 std::unique_ptr<plume::RenderDescriptorSet> g_ramp_set;
@@ -3092,6 +3209,11 @@ bool EnsureBlit() {
                                                     "main_ps_ramp", g_shader_format)
                            : g_device->createShader(rl_blit_blobs::kPsRampDxil, sizeof(rl_blit_blobs::kPsRampDxil),
                                                     "main_ps_ramp", g_shader_format);
+    g_blit_ps_one_sample =
+        spirv ? g_device->createShader(rl_blit_blobs::kPsOneSampleSpirv, sizeof(rl_blit_blobs::kPsOneSampleSpirv),
+                                       "main_ps_one_sample", g_shader_format)
+              : g_device->createShader(rl_blit_blobs::kPsOneSampleDxil, sizeof(rl_blit_blobs::kPsOneSampleDxil),
+                                       "main_ps_one_sample", g_shader_format);
     plume::RenderPipelineLayoutBuilder lb;
     lb.begin(false, false);
     lb.addDescriptorSet(BlitTextureSet());   // space0: the source
@@ -3128,19 +3250,26 @@ bool EnsureBlit() {
 // a depth and stencil word (blit.hlsl). The framebuffer's texture is already
 // writable.
 // With `stencil_test` not negative the framebuffer has a depth and stencil
-// target too, and only pixels whose stencil is that value are drawn.
+// target too, and only pixels whose stencil is that value are drawn. `samples` is the
+// framebuffer's. A multisampled source gives its first sample.
 bool Blit(HostImage& source, const plume::RenderFramebuffer* fb, plume::RenderFormat fb_format,
           const plume::RenderViewport& viewport, const float uv_rect[4], float scale, bool linear,
           bool depth_bytes = false, float stencil = 0.0f, uint32_t order = 0, int32_t stencil_test = -1,
-          bool ramp = false) {
+          bool ramp = false, uint32_t samples = 1) {
     if (!EnsureBlit() || fb == nullptr) return false;
     if (ramp && (g_blit_ps_ramp == nullptr || g_ramp_set == nullptr)) ramp = false;
-    auto& pipeline = g_blit_pipelines[std::make_tuple(fb_format, depth_bytes ? 1 : (ramp ? 2 : 0), stencil_test)];
+    const int shader = depth_bytes ? 1 : ramp ? 2 : source.samples > 1 ? 3 : 0;
+    auto& pipeline = g_blit_pipelines[std::make_tuple(fb_format, shader, stencil_test, samples)];
     if (pipeline == nullptr) {
         plume::RenderGraphicsPipelineDesc desc;
         desc.pipelineLayout = g_blit_layout.get();
         desc.vertexShader = g_blit_vs.get();
-        desc.pixelShader = depth_bytes ? g_blit_ps_depth_bytes.get() : (ramp ? g_blit_ps_ramp.get() : g_blit_ps.get());
+        desc.pixelShader = shader == 1   ? g_blit_ps_depth_bytes.get()
+                           : shader == 2 ? g_blit_ps_ramp.get()
+                           : shader == 3 ? g_blit_ps_one_sample.get()
+                                         : g_blit_ps.get();
+        if (desc.pixelShader == nullptr) return false;
+        desc.multisampling = plume::RenderMultisampling(samples);
         desc.renderTargetFormat[0] = fb_format;
         desc.renderTargetBlend[0] = plume::RenderBlendDesc::Copy();
         desc.renderTargetCount = 1;
@@ -3254,6 +3383,25 @@ bool PrepareGammaRamp(const uint8_t* device) {
     return true;
 }
 
+// The multisampled picture BuildDepthView needs beside a depth target with samples. False
+// when there is none to be had: antialiasing then steps down at the next Swap.
+bool MakeMultisampledView(HostImage& ms, const HostImage& image, uint32_t samples) {
+    if (ms.texture != nullptr && ms.width == image.width && ms.height == image.height && ms.samples == samples) return true;
+    if (ms.texture != nullptr) g_retired_images[g_slot].push_back(std::move(ms));
+    ms = HostImage();
+    ms.texture = g_device->createTexture(
+        plume::RenderTextureDesc::ColorTarget(HostW(image.width), HostH(image.height), image.format, samples));
+    if (ms.texture == nullptr) {
+        g_aa_give_up = "no memory for a copy of the depth";
+        return false;
+    }
+    ms.width = image.width;
+    ms.height = image.height;
+    ms.format = image.format;
+    ms.samples = samples;
+    return true;
+}
+
 // The game resolves depth into a 24_8 texture and also reads that memory
 // through a second texture that calls it 8888 (measured: the pass that carries
 // the stencil value on in the picture's alpha). The host image of the resolve
@@ -3267,18 +3415,32 @@ void BuildDepthView(DepthView& view, HostImage& depth) {
     const float whole[4] = {0.0f, 0.0f, 1.0f, 1.0f};
     HostImage* ds = depth.stencil_source;
     bool ok = false;
-    if (ds != nullptr && ds->width == image.width && ds->height == image.height && !depth.stencil_values.empty()) {
+    if (ds != nullptr && ds->texture != nullptr && ds->width == image.width && ds->height == image.height && !depth.stencil_values.empty()) {
         // Once for every stencil value that may be there, where it is there:
         // the view with the depth and stencil target behind it, tested and not
         // written. (The target stays in its writable layout: plume's read-only
         // depth view leaves stencil writable, which the read-only layout does
         // not allow.)
         Transition(*ds, plume::RenderTextureLayout::DEPTH_WRITE);
-        const plume::RenderFramebuffer* fb = FramebufferFor(image.texture.get(), ds->texture.get());
+        // With antialiasing the target has samples, so the view is made with as many first,
+        // and gets the first of them.
+        HostImage& made = ds->samples > 1 ? view.ms : image;
+        if (ds->samples > 1 && !MakeMultisampledView(view.ms, image, ds->samples)) return;
+        const plume::RenderFramebuffer* fb = FramebufferFor(made.texture.get(), ds->texture.get());
         ok = fb != nullptr;
+        if (ok && ds->samples > 1) {
+            Transition(made, plume::RenderTextureLayout::COLOR_WRITE);
+            g_cmd->setFramebuffer(fb);
+            g_bound_fb = nullptr;
+            g_fb_dirty = true;
+            g_cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 0.0f));
+        }
         for (uint8_t value : depth.stencil_values) {
             ok = ok && Blit(depth, fb, image.format, viewport, whole, 1.0f, false, true, float(value) / 255.0f,
-                            view.order, int32_t(value));
+                            view.order, int32_t(value), false, ds->samples);
+        }
+        if (ds->samples > 1) {
+            ok = ok && Blit(made, FramebufferFor(image.texture.get(), nullptr), image.format, viewport, whole, 1.0f, false);
         }
     } else {
         const float stencil = depth.stencil_values.empty() ? 0.0f : float(depth.stencil_values.front()) / 255.0f;
@@ -3474,19 +3636,38 @@ const VertexLayout& GetLayout(const ShaderRecord& vs, const Decl& decl) {
 struct Pipeline {
     std::unique_ptr<plume::RenderPipeline> pipeline;
     bool tried = false;
+    uint32_t samples = 1;
 };
 std::unordered_map<uint64_t, Pipeline> g_pipelines;
 
 struct PipelineKey {
     uint64_t vs, ps, decl;
-    uint32_t vs_spec, ps_spec, strip, blend, depth, stencil, mask, color_format, has_depth, cull;
+    uint32_t vs_spec, ps_spec, strip, blend, depth, stencil, mask, color_format, has_depth, cull, samples, alpha_to_coverage;
 };
+
+// Antialiasing was changed: the pipelines for its targets go with them. (Nothing uses them.)
+void ForgetMultisampledPipelines() {
+    for (auto it = g_pipelines.begin(); it != g_pipelines.end();) {
+        it = it->second.samples > 1 ? g_pipelines.erase(it) : std::next(it);
+    }
+    g_rec = Recorded();
+}
+
+// RL_TEST_AA_PIPELINE=8:3: as if no pipeline with 8 samples could be made after the third.
+bool RefusePipelineTest(uint32_t samples) {
+    static uint32_t made = 0;
+    static const char* const test = std::getenv("RL_TEST_AA_PIPELINE");
+    unsigned count = 0, after = 0;
+    if (test == nullptr || std::sscanf(test, "%u:%u", &count, &after) != 2 || samples != count) return false;
+    return ++made > after;
+}
 
 plume::RenderPipeline* GetPipeline(const PipelineKey& key, const ShaderRecord& vs, const ShaderRecord& ps,
                                    const VertexLayout& layout) {
     Pipeline& out = g_pipelines[Fnv(&key, sizeof(key))];
     if (out.tried) return out.pipeline.get();
     out.tried = true;
+    out.samples = key.samples;
     plume::RenderShader* vs_shader = GetShader(vs, key.vs_spec);
     plume::RenderShader* ps_shader = GetShader(ps, key.ps_spec);
     if (vs_shader == nullptr || ps_shader == nullptr) return nullptr;
@@ -3524,7 +3705,18 @@ plume::RenderPipeline* GetPipeline(const PipelineKey& key, const ShaderRecord& v
         desc.specConstants = &spec;
         desc.specConstantsCount = 1;
     }
-    out.pipeline = g_device->createGraphicsPipeline(desc);
+    desc.multisampling = plume::RenderMultisampling(key.samples);
+    desc.alphaToCoverageEnabled = key.alpha_to_coverage != 0;
+    if (key.samples <= 1 || !RefusePipelineTest(key.samples)) out.pipeline = g_device->createGraphicsPipeline(desc);
+    if (out.pipeline == nullptr && key.samples > 1) {
+        // The samples' fault only if it can be made without them.
+        desc.multisampling = plume::RenderMultisampling();
+        desc.alphaToCoverageEnabled = false;
+        if (g_device->createGraphicsPipeline(desc) != nullptr) {
+            g_aa_give_up = "a pipeline for it could not be made";
+            return nullptr;
+        }
+    }
     if (out.pipeline == nullptr) {
         std::string inputs;
         for (size_t i = 0; i < layout.elements.size(); ++i) {
@@ -4306,7 +4498,9 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // set. With one sample a pixel here, that is a cut at one half; without it
     // the gaps of a fence would be written as solid as its wires.
     const bool alpha_to_mask = !alpha_test && (color_control & 0x10) != 0;
-    if (alpha_to_mask) alpha_test = true;
+    // (With antialiasing the alpha does pick the samples.)
+    const bool alpha_to_coverage = alpha_to_mask && targets.color->samples > 1;
+    if (alpha_to_mask && !alpha_to_coverage) alpha_test = true;
 
     PipelineKey key;
     std::memset(&key, 0, sizeof(key));
@@ -4325,6 +4519,8 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     key.mask = LoadBE32(device + dev::kColorMask) & 0xF;
     key.color_format = static_cast<uint32_t>(targets.color->format);
     key.has_depth = targets.depth != nullptr ? 1u : 0u;
+    key.samples = targets.color->samples;
+    key.alpha_to_coverage = alpha_to_coverage ? 1u : 0u;
     // Culling, except for the primitives rebuilt as triangles here (their
     // winding is this code's, not the game's) and with RL_PLUME_NO_CULL=1.
     static const bool no_cull = std::getenv("RL_PLUME_NO_CULL") != nullptr;
@@ -4896,6 +5092,8 @@ void ClearF(const PPCContext& ctx, const uint8_t* base) {
 // its destination as rl_frames/pass_<frame>_<n>_<address>_<w>x<h>.ppm, to see
 // where in a frame a picture goes wrong. The copies are recorded with the
 // frame and read once it has run.
+// RL_PLUME_HASH_FRAMES=<frame>:<count>: for each of those frames one log line with a
+// checksum of the finished picture, to compare two builds frame by frame.
 struct PassDump {
     std::unique_ptr<plume::RenderBuffer> buffer;
     uint32_t width = 0, height = 0, row_texels = 0, address = 0, index = 0;
@@ -4910,8 +5108,20 @@ uint64_t DumpPassesFrame() {
     return frame;
 }
 
-void RecordPassDump(HostImage& image, uint32_t address) {
-    if (DumpPassesFrame() == 0 || g_swaps != DumpPassesFrame() || g_pass_dumps.size() >= 96) return;
+bool HashFramesNow() {
+    static uint64_t first = 0;
+    static const uint64_t count = [] {
+        const char* p = std::getenv("RL_PLUME_HASH_FRAMES");
+        char* end = nullptr;
+        if (p != nullptr) first = std::strtoull(p, &end, 10);
+        return p != nullptr && *end == ':' ? std::strtoull(end + 1, nullptr, 10) : 0ull;
+    }();
+    return count != 0 && g_swaps >= first && g_swaps - first < count;
+}
+
+void RecordPassDump(HostImage& image, uint32_t address, bool finished = false) {
+    const bool dump = DumpPassesFrame() != 0 && g_swaps == DumpPassesFrame();
+    if ((finished ? !HashFramesNow() : !dump) || g_pass_dumps.size() >= 96) return;
     if (image.format != plume::RenderFormat::B8G8R8A8_UNORM && image.format != plume::RenderFormat::R8G8B8A8_UNORM &&
         image.format != plume::RenderFormat::R32_FLOAT && image.format != plume::RenderFormat::R16G16_FLOAT) {
         return;
@@ -4934,6 +5144,17 @@ void RecordPassDump(HostImage& image, uint32_t address) {
 }
 
 void WritePassDumps() {
+    if (!g_pass_dumps.empty() && HashFramesNow()) {
+        const PassDump& d = g_pass_dumps.back();
+        if (const auto* p = static_cast<const uint8_t*>(d.buffer->map())) {
+            uint64_t sum = Fnv(nullptr, 0);
+            for (uint32_t y = 0; y < d.height; ++y) sum = Fnv(p + size_t(y) * d.row_texels * 4, size_t(d.width) * 4, sum);
+            d.buffer->unmap();
+            REXLOG_WARN("rl_plume: checksum of frame {}: {:016x}", g_swaps, sum);
+        }
+        g_pass_dumps.clear();
+        return;
+    }
     for (PassDump& d : g_pass_dumps) {
         const auto* p = static_cast<const uint8_t*>(d.buffer->map());
         if (p == nullptr) continue;
@@ -4973,6 +5194,32 @@ void WritePassDumps() {
     }
     if (!g_pass_dumps.empty()) REXLOG_WARN("rl_plume: wrote {} pass pictures of frame {}", g_pass_dumps.size(), DumpPassesFrame());
     g_pass_dumps.clear();
+}
+
+// The mean of a multisampled colour target's samples inside `rect`, in a picture of its own;
+// null when there is no memory for one: antialiasing then steps down at the next Swap.
+HostImage* FlatColour(HostImage& source, const plume::RenderRect& rect) {
+    if (source.flat == nullptr) {
+        auto flat = std::make_unique<HostImage>();
+        flat->texture = g_device->createTexture(
+            plume::RenderTextureDesc::ColorTarget(HostW(source.width), HostH(source.height), source.format));
+        if (flat->texture == nullptr) {
+            g_aa_give_up = "no memory for a copy of the picture";
+            return nullptr;
+        }
+        flat->width = source.width;
+        flat->height = source.height;
+        flat->format = source.format;
+        source.flat = std::move(flat);
+    }
+    Transition(source, plume::RenderTextureLayout::RESOLVE_SOURCE);
+    Transition(*source.flat, plume::RenderTextureLayout::RESOLVE_DEST);
+    if (rect.right > rect.left && rect.bottom > rect.top) {
+        g_cmd->resolveTextureRegion(source.flat->texture.get(), uint32_t(rect.left), uint32_t(rect.top),
+                                    source.texture.get(), &rect);
+    }
+    g_fb_dirty = true;
+    return source.flat.get();
 }
 
 // D3DDevice_Resolve(device, flags, source rectangle, destination texture,
@@ -5080,11 +5327,17 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
             HostViewport(plume::RenderViewport(float(dx), float(dy), float(x1 - x0), float(y1 - y0)));
         const float uv_rect[4] = {float(x0) / float(source->width), float(y0) / float(source->height),
                                   float(x1 - x0) / float(source->width), float(y1 - y0) / float(source->height)};
-        Blit(*source, fb, image.format, viewport, uv_rect, from_depth ? 1.0f : std::ldexp(1.0f, bias), false);
+        HostImage* from = source;
+        if (source->samples > 1 && !from_depth) {
+            from = FlatColour(*source, HostRect(plume::RenderRect(x0, y0, x1, y1)));
+            if (from == nullptr) return;
+        }
+        Blit(*from, fb, image.format, viewport, uv_rect, from_depth ? 1.0f : std::ldexp(1.0f, bias), false);
         source->fresh = false;
     } else if (x1 > x0 && y1 > y0) {
-        Transition(*source, plume::RenderTextureLayout::COPY_SOURCE);
-        Transition(image, plume::RenderTextureLayout::COPY_DEST);
+        const bool mean = source->samples > 1;   // of the samples
+        Transition(*source, mean ? plume::RenderTextureLayout::RESOLVE_SOURCE : plume::RenderTextureLayout::COPY_SOURCE);
+        Transition(image, mean ? plume::RenderTextureLayout::RESOLVE_DEST : plume::RenderTextureLayout::COPY_DEST);
         // HostX and HostY round each edge on their own, so a box that lands at
         // a different place than it starts at could come out a pixel larger
         // than the room left in the destination: kept inside it (D3D12 refuses
@@ -5092,7 +5345,10 @@ void Resolve(const PPCContext& ctx, const uint8_t* base) {
         const int32_t hx0 = HostX(x0), hdx = HostX(dx), hy0 = HostY(y0), hdy = HostY(dy);
         const int32_t hx1 = std::min(HostX(x1), hx0 + int32_t(HostW(image.width)) - hdx);
         const int32_t hy1 = std::min(HostY(y1), hy0 + int32_t(HostH(image.height)) - hdy);
-        if (hx1 > hx0 && hy1 > hy0) {
+        if (hx1 > hx0 && hy1 > hy0 && mean) {
+            const plume::RenderRect rect(hx0, hy0, hx1, hy1);
+            g_cmd->resolveTextureRegion(image.texture.get(), uint32_t(hdx), uint32_t(hdy), source->texture.get(), &rect);
+        } else if (hx1 > hx0 && hy1 > hy0) {
             const plume::RenderBox box(hx0, hy0, hx1, hy1);
             g_cmd->copyTextureRegion(plume::RenderTextureCopyLocation::Subresource(image.texture.get()),
                                      plume::RenderTextureCopyLocation::Subresource(source->texture.get()),
@@ -5584,6 +5840,7 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
             // (No texture: the graphics card had no room for it.)
             if (it != g_resolved.end() && it->second.texture != nullptr && it->second.format == kColorFormat) front = &it->second;
         }
+        if (front != nullptr && HashFramesNow()) RecordPassDump(*front, front_texture.base_address, true);
         // The picture, as large as fits the window with its shape kept; black
         // where it is not. Its shape is the game's size made wider by the
         // picture's shape (g_aspect against the game's 16:9), not the host
@@ -5671,6 +5928,7 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
     g_retired_fbs[g_slot].clear();
     g_retired_sets[g_slot].clear();
     g_retired[g_slot].clear();
+    g_retired_images[g_slot].clear();
 
     // A new internal resolution, or a new shape of the picture (the game's
     // camera takes it at its next projection, rl_aspect.cpp), takes effect
@@ -5691,6 +5949,20 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
         g_fb_dirty = true;
         g_rec = Recorded();
         TakeFrameSize(wanted, wanted_aspect);
+        ForgetMultisampledPipelines();
+        TakeAntialiasing(AskedSamples());
+    }
+    // Antialiasing the same way, but only the pictures that have samples are let go.
+    if (const uint32_t asked = AskedSamples(); asked != g_aa_asked) {
+        WaitForFramesInFlight();
+        DropMultisampled(true);
+        TakeAntialiasing(asked);
+    } else if (!g_aa_give_up.empty()) {
+        const std::string why = std::exchange(g_aa_give_up, std::string());
+        if (g_aa_samples > 1) {
+            WaitForFramesInFlight();
+            StepDownAntialiasing(why, true);
+        }
     }
     // Slots given back while this set's last frame was recorded: free now, and
     // pointed at the white texel until something takes them.
@@ -5891,6 +6163,7 @@ void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size) {
 }
 
 void SetAnisotropicFiltering(int level) { g_aniso_request.store(level); }
+void SetAntialiasing(uint32_t samples) { g_aa_request.store(samples); }
 void SetGammaRamp(bool on) { g_gamma_ramp_request.store(on); }
 void SetInternalResolutionScale(int scale) { g_scale_request.store(scale); }
 void InternalSize(uint32_t& width, uint32_t& height) {
@@ -6084,6 +6357,7 @@ void Shutdown() {
         g_retired_fbs[i].clear();
         g_retired_sets[i].clear();
         g_retired[i].clear();
+        g_retired_images[i].clear();
         g_arena_slots[i].clear();
         g_fences[i].reset();
         g_cmds[i].reset();
@@ -6099,6 +6373,7 @@ void Shutdown() {
     g_blit_ps.reset();
     g_blit_ps_depth_bytes.reset();
     g_blit_ps_ramp.reset();
+    g_blit_ps_one_sample.reset();
     g_ramp_set.reset();
     g_ramp_texture.reset();
     g_depth_views.clear();

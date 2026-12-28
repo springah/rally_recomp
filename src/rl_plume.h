@@ -50,6 +50,11 @@ void WindowPixels(uint32_t& width, uint32_t& height);
 // Takes effect at the next frame.
 void SetInternalResolutionScale(int scale);
 
+// [Graphics] antialiasing: 1 (off, the default), 2, 4 or 8 samples a pixel where the game
+// itself asks the console for multisampling: the 3D picture, not the HUD. Takes effect at
+// the next frame. What the graphics card cannot make is stepped down.
+void SetAntialiasing(uint32_t samples);
+
 // Anisotropic filtering: -1 what the game asks for, 0 none, else 2 to 16 for
 // every filtered texture with mip levels. Read when the renderer starts.
 void SetAnisotropicFiltering(int level);

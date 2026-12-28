@@ -200,11 +200,11 @@ SETTINGS AND LOGS
   rally.ini is next to rally.exe; the game writes it on its first start. Edit
   it by hand, then restart - the file is read at startup. It covers window
   size, fullscreen, monitor, vsync and frame rate under [Display]; internal
-  resolution, the picture's shape (aspect_ratio: 16:9 as on the console,
-  auto for the window's shape, or 16:10, 21:9, 32:9, 4:3), where the race HUD
-  sits on a wide picture (hud_position), texture filtering and the console's
-  colours (gamma_ramp) under [Graphics]; the steering wheel under [Wheel]; the
-  stick under [Controller]; folders under [Storage]; and the log level under
+  resolution, antialiasing (off, 2, 4 or 8), the picture's shape (aspect_ratio:
+  16:9 as on the console, auto for the window's shape, or 16:10, 21:9, 32:9,
+  4:3), where the race HUD sits on a wide picture (hud_position), texture
+  filtering and the console's colours (gamma_ramp) under [Graphics]; the
+  steering wheel under [Wheel]; the stick under [Controller]; folders under [Storage]; and the log level under
   [Diagnostics]. Most settings have a line of explanation above them.
 
   V-Sync does not come to the same on every display (with Vulkan): off cannot

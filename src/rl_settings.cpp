@@ -3,7 +3,7 @@
 // today, so that the two ports share them and later features land on the same
 // keys:
 //   [Display]     resolution, fullscreen, monitor, vsync, startup_hint
-//   [Graphics]    internal_resolution_scale, aspect_ratio, hud_position,
+//   [Graphics]    internal_resolution_scale, antialiasing, aspect_ratio, hud_position,
 //                 anisotropic_filtering, gamma_ramp
 //   [Wheel]       enabled, rotation, force_feedback, force_feedback_*, steering_axis,
 //                 accelerator_axis, brake_axis, buttons, device, log
@@ -262,6 +262,10 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# settings change it at once. The picture's shape is aspect_ratio below at\n"
        << "# every setting.\n"
        << "internal_resolution_scale = 1\n"
+       << "# Smooths the edges of the 3D picture: off, or 2, 4, 8 samples a pixel (MSAA; the\n"
+       << "# console uses 4). Not the HUD, and nothing inside a texture: that is the setting\n"
+       << "# above. More than the graphics card can do becomes the next lower one.\n"
+       << "antialiasing = off\n"
        << "# The shape of the picture: 16:9 (as on the console), auto (the shape of the\n"
        << "# window: your monitor's when fullscreen), 16:10, 21:9, 32:9, 4:3, or any\n"
        << "# width:height from 4:3 to 32:9. A wider setting shows MORE of the track to\n"
@@ -548,6 +552,18 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
     if (Lower(Trim(*text)) == "window") PickInternalResolution(0);
     else if (number && *number >= 1) PickInternalResolution(*number);
     else NoteBadIniValue("graphics.internal_resolution_scale", *text, "a whole number from 1 to 6, or window");
+  }
+  // (The native renderer's only: the emulated one always does what the game asks for.)
+  if (const std::string* text = ini_value("graphics.antialiasing")) {
+    std::string word = Lower(Trim(*text));
+    if (word.size() == 2 && word[1] == 'x') word.pop_back();   // "4x"
+    if (word == "none" || word == "0" || word == "1") word = "off";
+    if (word == "off" || word == "2" || word == "4" || word == "8") {
+      InForce().antialiasing = word;
+      rl_plume::SetAntialiasing(word == "off" ? 1u : uint32_t(word[0] - '0'));
+    } else if (!word.empty()) {
+      NoteBadIniValue("graphics.antialiasing", *text, "off, 2, 4 or 8");
+    }
   }
   // Also reads RL_ASPECT, the test switch, when the file has no key.
   if (const std::string* text = ini_value("graphics.aspect_ratio"); !rl_aspect::SetFromIni(text)) {
