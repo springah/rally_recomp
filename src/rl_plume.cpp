@@ -47,6 +47,7 @@
 
 #include <rex/filesystem.h>
 #include <rex/logging.h>
+#include <rex/process_exit.h>
 #include <rex/ppc/context.h>
 #include <rex/system.h>   // the message box of EndWithMessage, where there is no Windows
 #include <rex/ui/imgui_drawer.h>
@@ -462,7 +463,7 @@ std::filesystem::path OldShaderFilePath() { return rex::filesystem::GetExecutabl
 // A start problem only the player can fix, where the game would otherwise go on
 // in a black window with the reason in the log alone: one message box that says
 // what is missing and what to do, then the program ends. The process ends the
-// way closing the window ends it (the SDK's std::_Exit), so nothing waits on the
+// way closing the window ends it (the SDK's FlushAndEndProcess), so nothing waits on the
 // renderer's lock this thread holds.
 [[noreturn]] void EndWithMessage(const std::string& text) {
     std::string flat = text;
@@ -472,8 +473,7 @@ std::filesystem::path OldShaderFilePath() { return rex::filesystem::GetExecutabl
     rex::FlushLogging();
     if (recomp::update::BoxesOff()) {   // a run nobody watches (update/self_update.h)
         std::fprintf(stderr, "message box (not shown): %s\n", flat.c_str());
-        std::fflush(stderr);
-        std::_Exit(1);
+        rex::FlushAndEndProcess(1);
     }
 #ifdef _WIN32
     const int n = MultiByteToWideChar(CP_UTF8, 0, text.data(), int(text.size()), nullptr, 0);
@@ -483,9 +483,7 @@ std::filesystem::path OldShaderFilePath() { return rex::filesystem::GetExecutabl
 #else
     rex::ShowSimpleMessageBox(rex::SimpleMessageBoxType::Error, text);
 #endif
-    std::fflush(stdout);
-    std::fflush(stderr);
-    std::_Exit(1);
+    rex::FlushAndEndProcess(1);
 }
 
 bool HasFormFor(const ShaderRecord& r, bool spirv) { return spirv ? !r.spirv.empty() : !r.dxil.empty(); }

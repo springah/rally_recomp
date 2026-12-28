@@ -7,6 +7,7 @@
 
 #include <rex/filesystem.h>
 #include <rex/logging.h>
+#include <rex/process_exit.h>
 #include <rex/logging/api.h>
 #include <rex/platform/env.h>
 
@@ -39,10 +40,7 @@ std::vector<std::string> g_notes;   // what FinishUpdate had to say before there
 
 [[noreturn]] void End(int code) {
   rl_wheel::StopForces();   // (none can be on today: this ends before a game runs)
-  rex::FlushLogging();
-  std::fflush(stdout);
-  std::fflush(stderr);
-  std::_Exit(code);
+  rex::FlushAndEndProcess(code);
 }
 
 }  // namespace

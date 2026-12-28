@@ -36,7 +36,7 @@ bool PushesPlayed();       // both test pushes, with this wheel and direction, i
 // telling where it is.
 void SetFocused(bool focused);
 
-// Before the port ends the process itself (std::_Exit): no force stays on the wheel.
+// Before the port ends the process itself (rex::FlushAndEndProcess): no force stays on the wheel.
 void StopForces();
 
 // A TEST SWITCH, before the SDK's input starts. RL_WHEEL_PROBE=1: player 1 has a

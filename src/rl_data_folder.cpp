@@ -7,6 +7,7 @@
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
+#include <rex/process_exit.h>
 #include <rex/logging/sink.h>
 #include <rex/platform/env.h>
 #include <rex/system.h>
@@ -182,10 +183,7 @@ class Formatter final : public spdlog::formatter {
     rex::ShowSimpleMessageBox(rex::SimpleMessageBoxType::Error, text);
 #endif
   }
-  rex::FlushLogging();
-  std::fflush(stdout);
-  std::fflush(stderr);
-  std::_Exit(kCannotWrite);
+  rex::FlushAndEndProcess(kCannotWrite);
 }
 
 // Does the console's save area under `folder` hold a saved game: <player>/<title>/00000001/<anything>?

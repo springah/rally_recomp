@@ -25,11 +25,13 @@ namespace {
 // defaults" leaves them alone. plume_vblank_hz: the native renderer's.
 // wheel_force_feedback_reverse: retired. wheel_dry_run: ticked by hand with no wheel it
 // makes player 1 a wheel nobody is holding. log_test_*: the SDK's switches for testing
-// its background log writer.
+// its background log writer. net_lan*: the SDK's play on the home network, which this
+// port does not use.
 bool OverlayHidesCvar(std::string_view name) {
   return name == "resolution" || name == "video_mode_width" || name == "video_mode_height" ||
          name == "plume_vblank_hz" || name == "wheel_force_feedback_reverse" || name == "wheel_dry_run" ||
-         name == "log_test_write_delay_ms" || name == "log_test_error_after_lines";
+         name == "log_test_write_delay_ms" || name == "log_test_error_after_lines" ||
+         name.starts_with("net_lan");
 }
 
 // Still there with "Show advanced settings" on. The window rows repeat the Display

@@ -31,6 +31,7 @@
 #include <rex/filesystem.h>
 #include <rex/input/input_system.h>
 #include <rex/logging.h>
+#include <rex/process_exit.h>
 #include <rex/logging/api.h>
 #include <rex/platform/env.h>
 #include <rex/rex_app.h>
@@ -254,10 +255,7 @@ class RallyApp : public rex::ReXApp {
 #endif
       const int code = rl_prepare::Run(rex::to_path(REXCVAR_GET(game)), data_root, expected_xex);
       if (code == 0) rl_settings::WriteNewFile(data_root / "rally.ini");
-      rex::FlushLogging();
-      std::fflush(stdout);
-      std::fflush(stderr);
-      std::_Exit(code);
+      rex::FlushAndEndProcess(code);
     }
     return std::unique_ptr<RallyApp>(new RallyApp(ctx, "rally", PPCImageConfig));
   }

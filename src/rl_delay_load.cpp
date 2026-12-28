@@ -21,6 +21,7 @@
 #include "update/self_update.h"   // BoxesOff: it only reads the environment
 
 #include <rex/logging.h>
+#include <rex/process_exit.h>
 
 #include <cstdio>
 #include <cstdlib>
@@ -51,7 +52,7 @@ constexpr const wchar_t* kGameWide = L"SEGA Rally Online Arcade";   // this port
         MessageBoxW(nullptr, std::wstring(text.begin(), text.end()).c_str(), kGameWide,   // (the text is ASCII)
                     MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
     }
-    std::_Exit(kNoDirect3D12);
+    rex::FlushAndEndProcess(kNoDirect3D12);
 }
 
 FARPROC WINAPI OnFailure(unsigned note, PDelayLoadInfo info) {
