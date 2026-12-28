@@ -118,7 +118,9 @@ STEERING WHEEL (NEW; TRIED WITH ONE REAL WHEEL SO FAR, A T300RS)
   Press F4 > Controls > Steering wheel:
     - Wheel rotation: the degrees set in the wheel's own software. Full
       steering is then about 85 degrees to each side, as with the console's
-      wheel, which we take to turn 270 degrees.
+      wheel, which we take to turn 270 degrees. Too quick? A lower number here
+      makes it calmer: 170 with a wheel set to 270 spreads it over the whole
+      turn. The game itself steers much less above 40 mph or so than below.
     - Pedals and buttons: if something does not work or is the wrong way
       round, choose its row and turn the wheel to the right, or press the pedal
       all the way down and let go. B or Esc cancels; after 8 seconds it gives

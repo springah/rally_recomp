@@ -108,6 +108,8 @@ pmenu::rexglue::WheelHost WheelRows(std::function<rex::input::InputSystem*()> in
   wheel.effects_used = {"constant force"};
   wheel.rows["wheel_enabled"] = {
       "", "In a race a wheel you turn steers, and the gamepad does not. Off = the wheel is left alone."};
+  wheel.rows["wheel_rotation"].help =
+      "Degrees the wheel turns from one end to the other, as set in its own software. A lower number makes the steering calmer.";
   wheel.rows["wheel_light_steering"].hidden = true;
   wheel.rows["wheel_centring"].hidden = true;   // and the spring test with it
   wheel.rows["wheel_dead_zone"].hidden = true;
