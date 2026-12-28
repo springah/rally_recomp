@@ -127,9 +127,12 @@ std::string IniGamePathText(const std::filesystem::path& base_dir, const std::fi
 // stretched through a linear filter, soft at every size and the same size on a
 // 720p window and a 4K one. Roboto Medium (rl_overlay_font.h, embedded) is
 // baked at a ladder of sizes and picked for the window's height each frame, so
-// it is drawn 1:1 at the size it was made at and grows with the window. The last
-// two are for the settings menu's larger text in a 4K window.
-constexpr float kOverlayFontSizes[] = {15.0f, 18.0f, 22.0f, 27.0f, 33.0f, 40.0f, 50.0f, 62.0f, 76.0f};
+// it is drawn 1:1 at the size it was made at and grows with the window. 16, 23, 30
+// and 45 are the settings menu's normal text at 800, 1080, 1440 and 2160 lines; the
+// last two are its larger text in a 4K window.
+constexpr float kOverlayFontSizes[] = {15.0f, 16.0f, 18.0f, 22.0f, 23.0f, 27.0f, 30.0f,
+                                       33.0f, 40.0f, 45.0f, 50.0f, 62.0f, 76.0f};
+constexpr bool MenuOnly(float size) { return size == 16.0f || size == 23.0f || size == 30.0f || size == 45.0f; }
 ImFont* g_overlay_fonts[std::size(kOverlayFontSizes)] = {};
 
 void AddOverlayFonts(ImFontAtlas* atlas) {
@@ -154,7 +157,8 @@ ImFont* PickOverlayFont(float display_height) {
   const float want = display_height / 42.0f;
   ImFont* best = nullptr;
   for (size_t i = 0; i < std::size(kOverlayFontSizes); ++i) {
-    if (g_overlay_fonts[i] != nullptr && (best == nullptr || kOverlayFontSizes[i] <= want)) best = g_overlay_fonts[i];
+    if (g_overlay_fonts[i] == nullptr || MenuOnly(kOverlayFontSizes[i])) continue;
+    if (best == nullptr || kOverlayFontSizes[i] <= want) best = g_overlay_fonts[i];
   }
   return best;
 }
