@@ -175,7 +175,9 @@ SETTINGS AND LOGS
   Press F4 for the settings; on a pad Start and Back together, or both sticks
   pressed in. The same closes them again. Esc and B go back one step, and close
   them from the list on the left. The D-pad or the arrow keys move, A or
-  Enter chooses, LB and RB go from one page to the next; the mouse works too.
+  Enter chooses, LB and RB go from one page to the next; the mouse works too
+  (its right button goes back). On a row with a set of choices A, Enter or a
+  click on the value opens the list of them; left and right step through it.
   The game goes on behind the settings, a race as well, but gets no input
   while they are open, and for up to a second after they close if a key, a
   button or a stick is still held. A change works at once, or at the next
