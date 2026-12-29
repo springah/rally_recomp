@@ -252,6 +252,11 @@ Switches for looking into the native renderer (environment variables):
   game's, 0 none, 2 to 16), `RL_PLUME_LOG_SAMPLERS=1` lists each sampler's
   settings as it is first made, and `RL_PLUME_TEST_BIAS=<levels>` adds to every
   sampler's level-of-detail bias.
+- `RL_PLUME_NO_BRIGHTNESS_COUNT=1` answers the game's brightness measurement with 1000
+  pixels for every range, as before the renderer counted them (`src/rl_brightness.cpp`):
+  every course then keeps its dark set of colour numbers. `RL_PLUME_LOG_BRIGHTNESS=1`
+  logs the counts, the mean the game makes of them, the set it picks and what the
+  counting costs.
 - `RL_PLUME_ASYNC_CONVERT=0` converts every draw's vertices at the draw instead
   of on helper threads, and `RL_PLUME_CHECK_ASYNC=1` converts both ways and
   logs how many batches differ (slow: it reads the converted vertices back).

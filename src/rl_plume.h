@@ -87,6 +87,15 @@ void Post(size_t index, const PPCContext& ctx, const uint8_t* base);
 // At the entry of the library routine that sends constant blocks to the GPU.
 void ConstantsSent(const PPCContext& ctx, const uint8_t* base);
 
+// The game's occlusion queries (rl_brightness.cpp). One was begun: its number, and the part
+// of the picture (x, y, width, height, each 0 to 1) that the view being drawn covers.
+void QueryBegun(uint32_t query, const float region[4]);
+// How many pixels passed in the brightness measurement a query was begun for. Any other
+// query, and one the renderer has no count for, is not counted: the answer it has stays.
+// The count comes two pictures after the draw.
+enum class QueryAnswer { kNotCounted, kNotYet, kCounted };
+QueryAnswer AnswerOf(uint32_t query, uint32_t& pixels);
+
 // The SDK's overlay (the F4 settings screen and other dialogs). The GPU plugin
 // declines presentation, so the SDK makes no drawer of its own: the app makes
 // an ImGuiDrawer, gives it the back end made here, and hands it over. The hook

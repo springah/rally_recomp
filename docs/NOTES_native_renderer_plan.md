@@ -445,6 +445,16 @@ of each can be subtracted. Done for Tropical, Canyon and Alpine. What it found:
   = `app` (the default), `off`, or 2 to 16 (read at start). With 4 the rock
   agrees.
 
+- *Bright courses were too bright, in both pictures alike* (the sand of Tropical
+  was white). The game measures how bright its picture is with occlusion queries
+  and picks one of the course's two sets of numbers for the last colour pass.
+  The GPU plugin answers every query with 1000 pixels, and so does the emulated
+  renderer, so the dark set always stayed. The native renderer counts the
+  pixels itself now, from a small copy of the measured picture
+  (`src/rl_brightness.cpp`, `RecordBrightness` in `src/rl_plume.cpp`). The
+  emulated picture is still too bright there. The other queries, the sun's
+  among them, still get 1000.
+
 What still differs after that: edges (the emulated picture is multisampled),
 the timer's digits, and what moves (grass, bushes, the crowd). Mean difference
 7 to 15 of 765 a pixel, nearly all of it at edges.

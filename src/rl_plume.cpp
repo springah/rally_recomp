@@ -4403,6 +4403,170 @@ void SweepKeptBuffers() {
     }
 }
 
+// ---------------------------------------------------------------- how bright the picture is
+//
+// The game measures its picture (rl_brightness.cpp): in each view of each picture it draws
+// one of eight ranges of brightness with the shader below, which keeps the pixels in the
+// range, and an occlusion query round the draw counts them. The GPU plugin sees no pixels
+// and answers every query with 1000. The true number is counted here, on the processor:
+// the picture the draw reads is copied small (never larger than the game's own size of it,
+// so that it costs the same at every internal resolution), and read when the frame has run.
+
+constexpr uint64_t kBrightnessShader = 0x8dc8d508971082abull;
+// The size of the small copy: the game's own of the picture it measures. Its rows are a
+// multiple of 256 bytes and the whole a multiple of 512, as D3D12 wants them in a buffer.
+constexpr uint32_t kBrightnessW = 320, kBrightnessH = 180;
+constexpr uint64_t kBrightnessBytes = uint64_t(kBrightnessW) * 4 * kBrightnessH;
+constexpr uint32_t kBrightnessViews = 4;   // draws of this kind in one picture: one a view
+constexpr uint32_t kQueries = 512;         // the game's own limit
+
+struct QueryCount {
+    QueryAnswer answer = QueryAnswer::kNotCounted;
+    uint32_t pixels = 0;
+};
+QueryCount g_query_counts[kQueries];
+uint32_t g_query_begun = kQueries;                      // the one begun last; kQueries = none
+float g_query_region[4] = {0.0f, 0.0f, 1.0f, 1.0f};     // and the part of the picture its view covers
+
+struct BrightnessCount {
+    uint32_t query = 0;
+    uint32_t width = 0, height = 0;   // of the part of the small copy that was drawn
+    float from = 0.0f, range = 0.0f;  // the brightnesses that count, from the draw's constants
+    float pixels = 0.0f;              // how many pixels the game's draw covers
+};
+struct BrightnessFrame {
+    std::unique_ptr<plume::RenderBuffer> buffer;   // room for kBrightnessViews copies, kept
+    BrightnessCount counts[kBrightnessViews];
+    uint32_t count = 0;
+};
+BrightnessFrame g_brightness_frames[2];   // by frame slot
+HostImage g_brightness_picture;           // the small copy, kept
+
+// RL_PLUME_NO_BRIGHTNESS_COUNT=1: every query is answered 1000, as before the count.
+bool CountsBrightness() {
+    static const bool off = std::getenv("RL_PLUME_NO_BRIGHTNESS_COUNT") != nullptr;
+    return !off && Enabled();
+}
+
+bool LogsBrightness() {
+    static const bool on = std::getenv("RL_PLUME_LOG_BRIGHTNESS") != nullptr;
+    return on;
+}
+
+void NoBrightnessCount(const std::string& why) {
+    static std::set<std::string> said;
+    if (said.size() < 16 && said.insert(why).second) {
+        REXLOG_WARN("rl_plume: the picture's brightness could not be counted ({}): 1000 pixels is answered instead", why);
+    }
+}
+
+// A draw with the brightness shader is about to be recorded; `t` is the picture it reads.
+// Before the draw's targets are set: this sets others.
+void RecordBrightness(const DecodedTexture& t, const plume::RenderViewport& viewport) {
+    if (!CountsBrightness()) return;
+    const uint32_t query = std::exchange(g_query_begun, kQueries);
+    if (query >= kQueries) return NoBrightnessCount("a draw without a query");
+    BrightnessFrame& frame = g_brightness_frames[g_slot];
+    if (frame.count >= kBrightnessViews) return NoBrightnessCount("more views than there is room for");
+    const auto it = g_resolved.find(t.base_address);
+    if (!t.valid || it == g_resolved.end() || it->second.texture == nullptr) {
+        return NoBrightnessCount(fmt::format("a {}x{} texture of format {} that no resolve made", t.width, t.height, t.format));
+    }
+    HostImage& picture = it->second;
+    // Whatever format the colours are held in, the copy is 8 bits each, as the console's is.
+    using F = plume::RenderFormat;
+    if (picture.format != F::B8G8R8A8_UNORM && picture.format != F::R16G16B16A16_UNORM && picture.format != F::R16G16B16A16_FLOAT) {
+        return NoBrightnessCount(fmt::format("a picture of format {}", uint32_t(picture.format)));
+    }
+    const float x = g_query_region[0], y = g_query_region[1], w = g_query_region[2], h = g_query_region[3];
+    if (!(x >= 0.0f && y >= 0.0f && w > 0.0f && h > 0.0f && x + w <= 1.001f && y + h <= 1.001f)) {
+        return NoBrightnessCount(fmt::format("a view at {:g},{:g} of {:g}x{:g}", x, y, w, h));
+    }
+    if (frame.buffer == nullptr) {
+        frame.buffer = g_device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(kBrightnessBytes * kBrightnessViews));
+    }
+    if (g_brightness_picture.texture == nullptr) {
+        g_brightness_picture.texture =
+            g_device->createTexture(plume::RenderTextureDesc::ColorTarget(kBrightnessW, kBrightnessH, kColorFormat));
+        g_brightness_picture.format = kColorFormat;
+    }
+    if (frame.buffer == nullptr || g_brightness_picture.texture == nullptr) return NoBrightnessCount("no memory for the copy");
+
+    // Only this view's part of the picture, at the game's own size of it.
+    BrightnessCount c;
+    c.query = query;
+    c.width = std::clamp(uint32_t(std::lround(float(picture.width) * w)), 1u, kBrightnessW);
+    c.height = std::clamp(uint32_t(std::lround(float(picture.height) * h)), 1u, kBrightnessH);
+    const float* constants = reinterpret_cast<const float*>(g_stage_constants[1].bytes);
+    c.from = constants[0];
+    c.range = constants[1];
+    c.pixels = viewport.width * w * viewport.height * h;
+    Transition(g_brightness_picture, plume::RenderTextureLayout::COLOR_WRITE);
+    const float part[4] = {x, y, w, h};
+    if (!Blit(picture, FramebufferFor(g_brightness_picture.texture.get(), nullptr), kColorFormat,
+              plume::RenderViewport(0.0f, 0.0f, float(c.width), float(c.height)), part, 1.0f, true)) {
+        return NoBrightnessCount("the copy could not be drawn");
+    }
+    Transition(g_brightness_picture, plume::RenderTextureLayout::COPY_SOURCE);
+    g_cmd->copyTextureRegion(
+        plume::RenderTextureCopyLocation::PlacedFootprint(frame.buffer.get(), kColorFormat, kBrightnessW, kBrightnessH, 1,
+                                                          kBrightnessW, kBrightnessBytes * frame.count),
+        plume::RenderTextureCopyLocation::Subresource(g_brightness_picture.texture.get()));
+    g_fb_dirty = true;
+    frame.counts[frame.count++] = c;
+    g_query_counts[query] = {QueryAnswer::kNotYet, 0};
+    static bool said = false;
+    if (!std::exchange(said, true)) {
+        REXLOG_WARN("rl_plume: the game's brightness measurement gets the true count of pixels");
+    }
+}
+
+// The frame recorded in this slot has run: count what it copied. A query that was begun
+// again in the meantime is not waiting for this count any more.
+void ReadBrightness(uint32_t slot) {
+    BrightnessFrame& frame = g_brightness_frames[slot];
+    if (frame.count == 0) return;
+    const auto start = std::chrono::steady_clock::now();
+    const auto* copies = static_cast<const uint8_t*>(frame.buffer->map());
+    if (copies == nullptr) NoBrightnessCount("the copy could not be read");
+    for (uint32_t i = 0; i < frame.count; ++i) {
+        const BrightnessCount& c = frame.counts[i];
+        QueryCount& query = g_query_counts[c.query];
+        if (copies == nullptr) {
+            query = QueryCount();
+            continue;
+        }
+        uint32_t inside = 0;
+        for (uint32_t y = 0; y < c.height; ++y) {
+            const uint8_t* row = copies + kBrightnessBytes * i + size_t(y) * kBrightnessW * 4;
+            for (uint32_t x = 0; x < c.width; ++x) {
+                // The shader's own weights and test; the bytes are blue, green, red, alpha.
+                const float above =
+                    (row[4 * x + 2] * 0.2989f + row[4 * x + 1] * 0.587f + row[4 * x] * 0.114f) / 255.0f - c.from;
+                inside += uint32_t(above >= 0.0f) & uint32_t(c.range - above >= 0.0f);
+            }
+        }
+        const float share = float(inside) / float(c.width * c.height);
+        if (query.answer == QueryAnswer::kNotYet) query = {QueryAnswer::kCounted, uint32_t(std::lround(share * c.pixels))};
+        if (LogsBrightness() && g_swaps % 300 < 24) {
+            REXLOG_WARN("rl_plume: picture {}: query {}: brightness {:g} to {:g}: {} of {:g} pixels, from {}x{}", g_swaps,
+                        c.query, c.from, c.from + c.range, query.pixels, c.pixels, c.width, c.height);
+        }
+    }
+    if (copies != nullptr) frame.buffer->unmap();
+    frame.count = 0;
+    if (LogsBrightness()) {
+        static double ms = 0.0;
+        static uint32_t frames = 0;
+        ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count();
+        if (++frames == 600) {
+            REXLOG_WARN("rl_plume: counting the brightness took {:.3f} ms a picture", ms / frames);
+            ms = 0.0;
+            frames = 0;
+        }
+    }
+}
+
 // What a draw call asks for, whichever of the three functions it came through.
 struct DrawCall {
     uint32_t primitive = 0;
@@ -4954,6 +5118,7 @@ Outcome Draw(const PPCContext& ctx, const uint8_t* base, const DrawCall& call) {
     // After the textures: a resolved texture made readable is a barrier, and
     // the targets are set again after one.
     part.emplace(kTimeRecord);
+    if (ps_hash == kBrightnessShader) RecordBrightness(DecodeTextureFetch(device + dev::kTextureFetch), viewport);
     BindTargets(targets);
     static const bool set_all = std::getenv("RL_PLUME_SET_ALL") != nullptr;   // every draw sets everything, as before
     if (set_all) g_rec = Recorded();
@@ -5920,6 +6085,7 @@ void SwapLocked(const PPCContext& ctx, const uint8_t* base) {
         g_queue->waitForCommandFence(g_fences[g_slot].get());
         g_fence_pending[g_slot] = false;
     }
+    ReadBrightness(g_slot);
     g_cmd = g_cmds[g_slot].get();
     g_physical_this_frame.clear();
     g_retired_buffers[g_slot].clear();
@@ -6334,6 +6500,21 @@ void Post(size_t index, const PPCContext& ctx, const uint8_t* /*base*/) {
     g_decls[ctx.r3.u32] = std::move(t_pending_decl);
 }
 
+void QueryBegun(uint32_t query, const float region[4]) {
+    if (query >= kQueries || !CountsBrightness()) return;
+    std::lock_guard<RendererMutex> lock(g_mutex);
+    g_query_begun = query;
+    std::copy(region, region + 4, g_query_region);
+    g_query_counts[query] = QueryCount();
+}
+
+QueryAnswer AnswerOf(uint32_t query, uint32_t& pixels) {
+    if (query >= kQueries || !CountsBrightness()) return QueryAnswer::kNotCounted;
+    std::lock_guard<RendererMutex> lock(g_mutex);
+    pixels = g_query_counts[query].pixels;
+    return g_query_counts[query].answer;
+}
+
 void Shutdown() {
     StopShaderBuilders();   // before the lock: a draw may be waiting for one of them while holding it
     StopConversions();
@@ -6374,6 +6555,8 @@ void Shutdown() {
     g_blit_ps_one_sample.reset();
     g_ramp_set.reset();
     g_ramp_texture.reset();
+    g_brightness_picture = HostImage();
+    for (BrightnessFrame& frame : g_brightness_frames) frame = BrightnessFrame();
     g_depth_views.clear();
     g_texture_cache.clear();
     g_texture3d_cache.clear();
