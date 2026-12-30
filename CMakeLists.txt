@@ -320,6 +320,9 @@ if(NOT RALLY_XEX_SHA1 MATCHES "^[0-9a-f]+$")
 endif()
 message(STATUS "rally: the program accepts default.xex ${RALLY_XEX_SHA1}")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex")
+    # Exchanged later, the next build configures again and so compares again. This goes by the file's date: a copy that
+    # keeps an older date is not noticed.
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex")
     file(SHA1 "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex" RALLY_ASSETS_SHA1)
     if(NOT RALLY_ASSETS_SHA1 STREQUAL RALLY_XEX_SHA1)
         message(FATAL_ERROR "rally: assets/default.xex is another version of the game, or damaged (SHA-1 "
