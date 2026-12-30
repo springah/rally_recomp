@@ -2960,6 +2960,9 @@ uint32_t g_aa_asked = 1;     // the request g_aa_samples answers
 uint32_t g_aa_samples = 1;   // what a multisampled target is made with
 bool g_aa_refused = false;   // GetTarget: the last target could not be made with samples
 std::string g_aa_give_up;    // why this count has to go at the next Swap; empty: it need not
+// The two counts in one number for the settings menu, on any thread: asked * 16 + in use.
+std::atomic<uint32_t> g_aa_outcome{0};
+void NoteSamplesInUse() { g_aa_outcome.store(g_aa_asked * 16 + g_aa_samples); }
 void ForgetMultisampledPipelines();
 
 uint32_t AskedSamples() {
@@ -3012,6 +3015,7 @@ void StepDownAntialiasing(const std::string& why, bool idle) {
                 g_aa_samples > 2 ? "trying the next lower one" : "the picture is drawn without it");
     DropMultisampled(idle);
     g_aa_samples = g_aa_samples > 2 ? g_aa_samples / 2 : 1u;
+    NoteSamplesInUse();
 }
 
 // The setting, taken up between two frames. What was given up is tried again when the
@@ -3022,6 +3026,7 @@ void TakeAntialiasing(uint32_t asked) {
     }
     g_aa_asked = g_aa_samples = asked;
     g_aa_give_up.clear();
+    NoteSamplesInUse();
 }
 
 // Why a multisampled target cannot be made, or null.
@@ -6340,6 +6345,10 @@ void ShaderCreated(uint64_t hash, const uint8_t* container, size_t size) {
 
 void SetAnisotropicFiltering(int level) { g_aniso_request.store(level); }
 void SetAntialiasing(uint32_t samples) { g_aa_request.store(samples); }
+uint32_t AntialiasingSteppedDownTo() {
+    const uint32_t outcome = g_aa_outcome.load(), asked = outcome / 16, in_use = outcome % 16;
+    return asked == g_aa_request.load() && in_use < asked ? in_use : 0;
+}
 void SetGammaRamp(bool on) { g_gamma_ramp_request.store(on); }
 void SetInternalResolutionScale(int scale) { g_scale_request.store(scale); }
 void InternalSize(uint32_t& width, uint32_t& height) {

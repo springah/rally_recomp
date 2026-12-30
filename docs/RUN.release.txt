@@ -213,6 +213,9 @@ SETTINGS AND LOGS
   always tear, and on may tear or wait. The game takes the nearest there is, and
   the Display page then has a line "V-Sync now" that says what.
 
+  If the graphics card cannot do as much antialiasing as is chosen, the next
+  lower one is used and the Display page says so.
+
   For ten seconds after the start the picture shows the keys worth knowing;
   startup_hint = false under [Display] turns that off.
 

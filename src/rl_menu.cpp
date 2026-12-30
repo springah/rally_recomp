@@ -102,6 +102,13 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
     std::vector<Row> rows = SettingRows({"fullscreen", "window_size", "monitor", "vsync", "frame_rate",
                                          "internal_resolution", "antialiasing", "aspect_ratio",
                                          "hud_position"});
+    // The graphics card could not do what the row "Antialiasing" asks for.
+    if (const uint32_t samples = rl_plume::AntialiasingSteppedDownTo(); samples != 0) {
+      rows.insert(rows.begin() + 7, Row::text("Antialiasing now", [samples] {
+        return samples == 1 ? std::string("Off: not possible here")
+                            : std::to_string(samples) + "x: no more is possible here";
+      }));
+    }
     // The tick is not always what the screen can do: off under gamescope, on where there
     // is no mailbox mode.
     const char* now = nullptr;
