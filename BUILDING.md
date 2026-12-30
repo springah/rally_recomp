@@ -476,7 +476,8 @@ and with an unpacked folder.
 only those it has not found whole before: `cache/rally_game_files.txt` has their
 sizes and dates (delete it to have them all read again). A start stops reading after
 three seconds and the next one goes on (a slow drive, or a virus scanner that looks
-at every file).
+at every file). A file that seems damaged is the exception: it is read to its end
+before the start is refused, however long that takes.
 `python scripts/gen_game_file_table.py <unpacked game> > src/rl_game_file_table.inc`
 makes the table.
 
