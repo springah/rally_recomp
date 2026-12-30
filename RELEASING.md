@@ -19,7 +19,7 @@ names them. A pre-release is not offered to players.
 
 | File | From |
 |------|------|
-| `rally.exe` | the `win-amd64-release` build (one exe: the SDK runtime, both renderers and the shader translator are linked in; `RALLY_STATIC_RUNTIME` ON, the default) |
+| `rally.exe` | the `win-amd64-release` build (one exe: the SDK runtime, the native renderer and the shader translator are linked in; not the SDK's emulated GPU, which is for developers' builds; `RALLY_STATIC_RUNTIME` ON, the default) |
 | `dxcompiler.dll`, and `dxil.dll` with a release before 1.8.2505 | Microsoft's DirectX Shader Compiler release, unchanged (`-DxcDir`) |
 | `RUN.txt` | [`docs/RUN.release.txt`](docs/RUN.release.txt), the player's instructions |
 | `THIRD-PARTY-NOTICES.txt` | the repo's [`THIRD-PARTY-NOTICES.txt`](THIRD-PARTY-NOTICES.txt) with the DXC release's licence files appended |

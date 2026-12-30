@@ -29,7 +29,7 @@ GAME_OWNER="SEGA"                             # who owns the game's code, data, 
 REPO_URL="https://github.com/springah/rally_recomp"
 PORT_TERMS="README.md and LICENSE"            # files in the repo that state the port's own terms
 TITLE_RULE_LEN=60                            # length of the "====" line under the title
-SDK_PARTS="runtime and emulated GPU plugin, linked into rally.exe"   # what the SDK entry says the zip ships
+SDK_PARTS="runtime, linked into rally.exe"  # what the SDK entry says the zip ships
 USE_TRACY=0                                   # 1 if TracyClient ships (RALLY_STATIC_RUNTIME turns it off)
 # Repo-relative licence files that must exist (a submodule or folder this port vendors itself).
 REQUIRED_FILES=(
@@ -89,7 +89,6 @@ COMPONENTS+=(
   "utfcpp|BSL-1.0|https://github.com/nemtrif/utfcpp|thirdparty/utfcpp/LICENSE"
   "o1heap|MIT|https://github.com/pavel-kirienko/o1heap|thirdparty/o1heap/LICENSE"
   "aes_128|MIT|https://github.com/kokke/tiny-AES-c|thirdparty/aes_128/LICENSE"
-  "snappy|BSD-3-Clause|https://github.com/google/snappy|thirdparty/snappy/COPYING"
   "xxHash|BSD-2-Clause|https://github.com/Cyan4973/xxHash|thirdparty/xxHash/cli/COPYING"
   "simde|MIT|https://github.com/simd-everywhere/simde|thirdparty/simde/COPYING"
   "SPIRV-Headers|MIT/Khronos|https://github.com/KhronosGroup/SPIRV-Headers|thirdparty/spirv-headers/LICENSE"
@@ -115,17 +114,18 @@ FROM_SOURCE=(
   "Parts of the shader description, by Rob Clark (freedreno)|MIT|https://github.com/freedreno/freedreno|include/rex/graphics/format/ucode.h|Copyright (c) 2012 Rob Clark|SOFTWARE."
   "rijndael-alg-fst (AES)|public domain|(vendored in the SDK)|thirdparty/crypto/rijndael-alg-fst.c|rijndael-alg-fst.c|EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE."
   "RenderDoc's interface, renderdoc_app.h (RenderDoc is not included)|MIT|https://github.com/baldurk/renderdoc|thirdparty/renderdoc/renderdoc_app.h|The MIT License (MIT)|THE SOFTWARE."
-  "DXBCChecksum, derived from the RSA Data Security, Inc. MD5 Message Digest Algorithm|see text|https://github.com/GPUOpen-Archive/common-src-ShaderUtils|thirdparty/dxbc/DXBCChecksum.cpp|Copyright 2008-2016 (c), Advanced Micro Devices|documentation and/or software."
 )
+
+# (Not listed: snappy and DXBCChecksum, which only the SDK's emulated GPU uses. A release does not have
+# it, scripts/stage_release.ps1 sees to that. Whoever passes on a build with RALLY_EMULATED_GPU owes both.)
 
 # Components whose files carry no licence text. Named rather than guessed at: quoting a
 # licence text this tree does not contain would be worse than admitting the gap.
 UNRESOLVED=(
-  "DirectXShaderCompiler interface headers, dxcapi.h and DxbcConverter.h (declarations only): \"distributed under the University of Illinois Open Source License. See LICENSE.TXT for details\"; that file is not beside them"
+  "DirectXShaderCompiler interface header, dxcapi.h (declarations only): \"distributed under the University of Illinois Open Source License. See LICENSE.TXT for details\"; that file is not beside them"
   "disruptorplus (a queue, headers only): no copyright line and no licence in its files"
   "pe_image.h (the layout of Windows program files): \"Copyright (c) Microsoft Corporation. All rights reserved.\" and no licence"
   "SHA-256 by Stephan Brumme: its file names the licence (zlib) and does not hold its text; what it says is below"
-  "DXBCChecksum: AMD's copyright line comes with no licence of AMD's in the file; the RSA text below is the only one there"
 )
 
 # The SDK's thirdparty/disasm is GNU binutils code under the GPL. The recompiler tool (src/codegen, src/rexglue) uses it; a

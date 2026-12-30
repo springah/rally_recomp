@@ -702,3 +702,4 @@ Each step is checked against the emulated renderer before the next starts.
 2. Extract the shared plume core first (Daytona refactor, with its regression
    risk), or build this game's renderer in this repository and extract later.
 3. Whether the emulated renderer stays in release builds as a fallback.
+   *Decided 2026-12-31: no; it is a developer's build option (`RALLY_EMULATED_GPU`, BUILDING.md).*

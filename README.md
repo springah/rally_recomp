@@ -36,7 +36,7 @@ picture features below rest on it.
 
 | Feature | Status |
 |---------|--------|
-| Native renderer (D3D12 / Vulkan), no GPU emulation | Done, and the default |
+| Native renderer (D3D12 / Vulkan), no GPU emulation | Done |
 | Any window size, fullscreen (F11) | Done |
 | Render above 720p (`internal_resolution_scale`, or follow the window) | Done |
 | Antialiasing of the 3D picture, 2x, 4x (as on the console) or 8x; off by default (`antialiasing`) | Built; run by script only |
@@ -51,9 +51,9 @@ picture features below rest on it.
 | First start with no developer steps: a set-up window unpacks your own copy | Done |
 | Steam Deck / Linux | Not yet: Windows first |
 
-The SDK's emulated GPU stays in the program, behind `--gpu_plugin=xenos`, as
-the reference the native renderer is checked against
-([how it was built](docs/NOTES_native_renderer_plan.md)).
+It is the only renderer in a release ([how it was built](docs/NOTES_native_renderer_plan.md)).
+The SDK's emulated GPU, the reference it is checked against, is a build option for
+developers ([BUILDING.md](BUILDING.md)).
 
 ## Build
 

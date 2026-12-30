@@ -20,8 +20,8 @@
       6. runs scripts\regen.sh to generate the recompiled C++ (one codegen
          pass; rally is a single-module title);
       7. configures with the win-amd64-<Config> preset and builds rally.exe
-         (one executable: the SDK runtime and both renderers are linked
-         into it, so there is no DLL beside it).
+         (one executable: the SDK runtime and the native renderer are
+         linked into it, so there is no DLL beside it).
 
     The two long compiles (SDK CLI, then the game) write their full output to
     out\build\*.log instead of the terminal, which would otherwise scroll
