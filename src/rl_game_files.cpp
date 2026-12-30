@@ -12,11 +12,13 @@
 // Nothing is refused beside another default.xex, nor for a file that the game may never ask for (kMaybe).
 //
 // The files are 1.3 GB, too much to read at every start. What was read and found whole is remembered with its size and
-// date, and read again only when one of the two has changed. --prepare and the set-up window read everything.
+// date, and read again only when one of the two has changed. A file that a start had no time to finish is remembered with
+// how far it came. --prepare and the set-up window read everything.
 #include "rl_game_files.h"
 
 #include <algorithm>
 #include <atomic>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -150,7 +152,8 @@ bool List(const fs::path& root, std::map<std::string, Found>& files) {
     return !ec;
 }
 
-// The files that were read and found whole, as they were then: "size|date" by name.
+// The files that were read and found whole, as they were then: "size|date" by name. "size|date|bytes|checksum" for one
+// that is read only so far.
 using Seen = std::map<std::string, std::string>;
 
 // (Another number when the table changes, or how a file is looked at.)
@@ -181,34 +184,60 @@ void WriteSeen(const fs::path& file, const fs::path& root, const Seen& seen) {
     for (const auto& [name, mark] : seen) out << mark << "|" << name << "\n";
 }
 
-// The checksum of the first `size` bytes; nothing when they cannot be read, or when `stop` came. `done` counts bytes.
-std::optional<uint64_t> Sum(const fs::path& path, uint64_t size, std::vector<char>& buffer, std::atomic<uint64_t>& done,
-                            const std::atomic<bool>& stop) {
-    // (Unbuffered, in large pieces: an ifstream takes twice as long.)
-    const std::unique_ptr<FILE, int (*)(FILE*)> in(rex::filesystem::OpenFile(path, "rb"), &std::fclose);
-    if (!in) return std::nullopt;
-    std::setvbuf(in.get(), nullptr, _IONBF, 0);
-    uint64_t h = size;
-    for (uint64_t at = 0; at < size;) {
-        const size_t want = size_t(std::min<uint64_t>(buffer.size(), size - at));
-        if (stop || std::fread(buffer.data(), 1, want, in.get()) != want) return std::nullopt;
-        h = Checksum(h, buffer.data(), want);
-        at += want;
-        done += want;
-    }
-    return h;
-}
-
 // One file of the table that has to be read.
 struct Job {
     size_t index;   // in kFiles
     const Found* found;
-    bool read = false;             // false: there was no time for it
+    uint64_t at = 0;               // read already, by an earlier start too; a multiple of kChunk
+    uint64_t h = 0;                // the checksum of that
+    bool read = false;             // false: there was no time for it, or not for all of it
     std::optional<uint64_t> sum;   // nothing: it could not be read
 };
 
-// On four threads: a virus scanner can take longer with each file than the reading does. No file is begun after
-// `until`. `progress` is called on this thread, and may throw to end it all.
+// "size|date|bytes|checksum": where an earlier start stopped. Anything odd: from the beginning.
+void GoOnFrom(Job& job, std::string_view mark) {
+    const std::string whole = Mark(*job.found) + "|";
+    if (!mark.starts_with(whole)) return;
+    mark.remove_prefix(whole.size());
+    const char* const end = mark.data() + mark.size();
+    uint64_t at = 0, h = 0;
+    const auto first = std::from_chars(mark.data(), end, at);
+    if (first.ec != std::errc() || first.ptr == end || *first.ptr != '|') return;
+    const auto second = std::from_chars(first.ptr + 1, end, h);
+    if (second.ec != std::errc() || second.ptr != end) return;
+    if (at == 0 || at % kChunk != 0 || at >= kFiles[job.index].size) return;
+    job.at = at;
+    job.h = h;
+}
+
+// The checksum of the file's first bytes, as many as the original has, into job.sum. Not when they cannot be read, when
+// `stop` came, or when it is later than `until`: then the job keeps how far it came. `done` counts bytes.
+void Sum(Job& job, std::vector<char>& buffer, std::atomic<uint64_t>& done, const std::atomic<bool>& stop,
+         std::optional<Clock::time_point> until) {
+    const uint64_t size = kFiles[job.index].size;
+    job.read = true;
+    // (Unbuffered, in large pieces: an ifstream takes twice as long.)
+    const std::unique_ptr<FILE, int (*)(FILE*)> in(rex::filesystem::OpenFile(job.found->path, "rb"), &std::fclose);
+    if (!in) return;
+    std::setvbuf(in.get(), nullptr, _IONBF, 0);
+    if (job.at == 0) job.h = size;
+    else if (!rex::filesystem::Seek(in.get(), int64_t(job.at), SEEK_SET)) return;
+    while (job.at < size) {
+        if (until && Clock::now() > *until) {
+            job.read = false;
+            return;
+        }
+        const size_t want = size_t(std::min<uint64_t>(buffer.size(), size - job.at));
+        if (stop || std::fread(buffer.data(), 1, want, in.get()) != want) return;
+        job.h = Checksum(job.h, buffer.data(), want);
+        job.at += want;
+        done += want;
+    }
+    job.sum = job.h;
+}
+
+// On four threads: a virus scanner can take longer with each file than the reading does. After `until` no file is begun,
+// and one that is being read stops where it is. `progress` is called on this thread, and may throw to end it all.
 void ReadAll(std::vector<Job>& jobs, std::optional<Clock::time_point> until, const std::function<void(double)>& progress) {
     if (jobs.empty()) return;
     uint64_t total = 1;
@@ -223,8 +252,14 @@ void ReadAll(std::vector<Job>& jobs, std::optional<Clock::time_point> until, con
             std::vector<char> buffer(kChunk);
             for (size_t j; (j = next++) < jobs.size() && !stop;) {
                 if (until && Clock::now() > *until) break;
-                jobs[j].read = true;
-                jobs[j].sum = Sum(jobs[j].found->path, kFiles[jobs[j].index].size, buffer, done, stop);
+                const bool went_on = jobs[j].at != 0;
+                Sum(jobs[j], buffer, done, stop, until);
+                // Bad, but the first part is only remembered: judged by the whole file, however long that takes.
+                if (went_on && jobs[j].sum && *jobs[j].sum != kFiles[jobs[j].index].all) {
+                    jobs[j].at = 0;
+                    jobs[j].sum.reset();
+                    Sum(jobs[j], buffer, done, stop, std::nullopt);
+                }
             }
             --working;
         });
@@ -287,7 +322,10 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
         const int64_t size = found[i]->size;
         if (size == int64_t(known.size)) {
             const auto before = seen != nullptr ? seen->find(known.name) : Seen::iterator();
-            if (seen == nullptr || before == seen->end() || before->second != Mark(*found[i])) jobs.push_back({i, found[i]});
+            if (seen == nullptr || before == seen->end() || before->second != Mark(*found[i])) {
+                jobs.push_back({i, found[i]});
+                if (seen != nullptr && before != seen->end()) GoOnFrom(jobs.back(), before->second);
+            }
         } else if (size == 0) {
             wrong[i] = "is empty";
         } else if (size > 0 && size < int64_t(known.size) && BeginsAlike(known, *found[i])) {
@@ -306,6 +344,12 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
         if (job.sum && !whole) wrong[job.index] = "is damaged";
         if (seen == nullptr) continue;
         if (whole) (*seen)[known.name] = Mark(*job.found);
+        else if (!job.read && job.at != 0)
+            (*seen)[known.name] = Mark(*job.found) + "|" + std::to_string(job.at) + "|" + std::to_string(job.h);
+        // Damaged: up to its last piece, with a checksum that cannot be right. So the next start reads all of it at once
+        // again and says the same, and does not let the game start because its time was over.
+        else if (job.sum && known.size > kChunk)
+            (*seen)[known.name] = Mark(*job.found) + "|" + std::to_string((known.size - 1) / kChunk * kChunk) + "|0";
         else seen->erase(known.name);
     }
     Damage damage;
