@@ -433,14 +433,24 @@ class Runner {
   }
 
   // No folder is taken here that the game will not start from. All of it is read (1.3 GB), as for a package: a start
-  // reads for three seconds at the most, and could find a damaged file only at the one after. In a folder the player
-  // may have changed a file himself, so he is told the way through too. The bar goes from `from` to `to` meanwhile.
+  // begins no new file after three seconds, and might find a damaged one only at a later start. In a folder the player
+  // may have changed a file himself, so he is told the way through too. A start goes on when it cannot look; here such a
+  // folder is refused, as it is when it is copied. (Not our own copy in `partial_`: the player's folder was read whole
+  // for it, and a new file may be held for a moment by a program that looks at every one.) The bar goes from `from` to
+  // `to` meanwhile.
   void RefuseIfDamaged(const fs::path& folder, float from, float to) {
     progress_.SetCurrent("Checking the game's files");
-    const auto broken = rl_game_files::Look(folder, [this, from, to](double fraction) {
-      CheckCancel();
-      progress_.SetFraction(from + (to - from) * float(fraction));
-    });
+    fs::path unread;
+    const auto broken = rl_game_files::Look(
+        folder,
+        [this, from, to](double fraction) {
+          CheckCancel();
+          progress_.SetFraction(from + (to - from) * float(fraction));
+        },
+        &unread);
+    if (!unread.empty() && folder != partial_) {
+      throw Unreadable(unread);
+    }
     if (broken) {
       Note(Level::kInfo, "If you changed this file yourself: the program takes it only when it is started with "
                          "RL_ANY_GAME_FILES=1 in the environment. That goes for every start of the game, not only for "
@@ -522,8 +532,8 @@ class Runner {
     Finish(files, item.identity.size);
   }
 
-  // The copy came to a file or a subfolder of the player's folder that the system does not give out whole. That says
-  // nothing about the game in it. `what` is empty for the folder itself.
+  // The copy or the look came to a file or a subfolder of the player's folder that the system does not give out whole.
+  // That says nothing about the game in it. `what` is empty for the folder itself.
   static rl_prepare::Failure Unreadable(const fs::path& what) {
     return rl_prepare::Failure((what.empty() ? std::string("The folder you added")
                                              : what.generic_string() + " in the folder you added") +

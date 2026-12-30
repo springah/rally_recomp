@@ -132,12 +132,14 @@ struct Found {
 };
 
 // The files under Resources by their names in lower case (the game does not mind the case).
-// False when the folder cannot be read to its end: then nothing is known.
-bool List(const fs::path& root, std::map<std::string, Found>& files) {
+// False when the folder cannot be read to its end: then nothing is known, and `unread` is the subfolder it stopped at.
+bool List(const fs::path& root, std::map<std::string, Found>& files, fs::path& unread) {
     std::error_code ec;
-    fs::recursive_directory_iterator it(root / "Resources", fs::directory_options::follow_directory_symlink, ec);
+    fs::path at = root / "Resources";   // the entry looked at last: a folder that cannot be opened is found out behind it
+    fs::recursive_directory_iterator it(at, fs::directory_options::follow_directory_symlink, ec);
     if (ec == std::errc::no_such_file_or_directory) return true;
     for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        at = it->path();
         std::error_code e2;
         if (it->is_directory(e2)) continue;
         Found found{it->path()};
@@ -148,8 +150,12 @@ bool List(const fs::path& root, std::map<std::string, Found>& files) {
         std::replace(name.begin(), name.end(), '\\', '/');
         files.emplace(std::move(name), std::move(found));
     }
-    if (ec) REXLOG_WARN("game files: not looked at, the folder cannot be listed ({})", ec.message());
-    return !ec;
+    if (!ec) return true;
+    REXLOG_WARN("game files: not looked at, the folder cannot be listed ({})", ec.message());
+    std::error_code e2;
+    if (fs::is_regular_file(at, e2)) at = at.parent_path();
+    unread = at.lexically_relative(root);
+    return false;
 }
 
 // The files that were read and found whole, as they were then: "size|date" by name. "size|date|bytes|checksum" for one
@@ -287,11 +293,12 @@ void ReadAll(std::vector<Job>& jobs, std::optional<Clock::time_point> until, con
     join();
 }
 
-// It is shorter than the original: does it begin as that one does?
-bool BeginsAlike(const Known& known, const Found& found) {
+// It has another size than the original: does it begin as that one does? Nothing when it cannot be read.
+std::optional<bool> BeginsAlike(const Known& known, const Found& found) {
+    if (found.size < 0) return std::nullopt;
     std::vector<char> head(size_t(std::min<uint64_t>(uint64_t(found.size), kHead)));
     std::ifstream in(found.path, std::ios::binary);
-    if (!in.read(head.data(), std::streamsize(head.size()))) return false;
+    if (!in.read(head.data(), std::streamsize(head.size()))) return std::nullopt;
     return head.size() < kHead || Checksum(kHead, head.data(), kHead) == known.head;
 }
 
@@ -299,16 +306,18 @@ bool KnownGame(const fs::path& root) {
     return rally::launcher::Sha1OfFile(root / "default.xex") == kGameSha1;
 }
 
-// `seen` may be null: everything is read.
+// `seen` may be null: everything is read. `unread`: as for Look, may be null.
 std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clock::time_point> until,
-                             const std::function<void(double)>& progress) {
+                             const std::function<void(double)>& progress, fs::path* unread) {
+    fs::path nobody_asked;
+    if (unread == nullptr) unread = &nobody_asked;
     std::error_code ec;
     if (!fs::is_regular_file(root / "default.xex", ec)) return std::nullopt;
     const auto begun = Clock::now();
     std::map<std::string, Found> files;
     // (A name that is not valid UTF-16, which Windows allows, makes path_to_utf8 throw.)
     try {
-        if (!List(root, files)) return std::nullopt;
+        if (!List(root, files, *unread)) return std::nullopt;
     } catch (const std::exception& error) {
         REXLOG_WARN("game files: not looked at to the end ({})", error.what());
         return std::nullopt;
@@ -317,6 +326,7 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
     std::vector<const Found*> found(kCount, nullptr);
     std::vector<const char*> wrong(kCount, nullptr);   // what is wrong with it for sure
     std::vector<bool> strange(kCount, false);
+    std::vector<bool> closed(kCount, false);           // strange because it cannot be read
     std::vector<Job> jobs;
     const bool any = AnyAllowed();
     for (size_t i = 0; i < kCount; ++i) {
@@ -347,10 +357,14 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
             }
         } else if (size == 0) {
             wrong[i] = "is empty";
-        } else if (size > 0 && size < int64_t(known.size) && BeginsAlike(known, *found[i])) {
-            wrong[i] = "is cut short";
         } else {
-            strange[i] = true;
+            const std::optional<bool> alike = BeginsAlike(known, *found[i]);
+            if (alike.value_or(false) && size < int64_t(known.size)) {
+                wrong[i] = "is cut short";
+            } else {
+                strange[i] = true;
+                closed[i] = !alike;
+            }
         }
     }
     std::stable_partition(jobs.begin(), jobs.end(), [](const Job& job) { return job.damaged; });
@@ -360,7 +374,7 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
         const Known& known = kFiles[job.index];
         read += job.read ? 1 : 0;
         const bool whole = job.sum && *job.sum == known.all;
-        if (job.read && !job.sum) strange[job.index] = true;
+        if (job.read && !job.sum) strange[job.index] = closed[job.index] = true;
         if (job.sum && !whole) wrong[job.index] = "is damaged";
         if (seen == nullptr) continue;
         if (whole) (*seen)[known.name] = Mark(*job.found);
@@ -379,6 +393,7 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
             REXLOG_WARN("game files: {} is not the original ({} bytes, not {}) or cannot be read; if the game stops or "
                         "crashes, unpack the game again", known.name, found[i]->size, known.size);
         }
+        if (closed[i] && unread->empty()) *unread = known.name;
         if (wrong[i] == nullptr) continue;
         if (Maybe(known.name)) {
             REXLOG_WARN("game files: {} {}; the game may not need it", known.name, wrong[i]);
@@ -413,8 +428,8 @@ bool AnyAllowed() {
     return any != nullptr && *any == '1';
 }
 
-std::optional<Damage> Look(const fs::path& root, const std::function<void(double)>& progress) {
-    return LookAt(root, nullptr, std::nullopt, progress);
+std::optional<Damage> Look(const fs::path& root, const std::function<void(double)>& progress, fs::path* unread) {
+    return LookAt(root, nullptr, std::nullopt, progress, unread);
 }
 
 void EndIfDamaged(const fs::path& root, const fs::path& seen_file) {
@@ -423,7 +438,7 @@ void EndIfDamaged(const fs::path& root, const fs::path& seen_file) {
     const auto until = Clock::now() + std::chrono::seconds(3);
     Seen seen = ReadSeen(seen_file, root);
     const Seen before = seen;
-    const std::optional<Damage> damage = LookAt(root, &seen, until, {});
+    const std::optional<Damage> damage = LookAt(root, &seen, until, {}, nullptr);
     if (seen != before) WriteSeen(seen_file, root, seen);
     if (!damage) return;
     std::string text = "SEGA Rally Online Arcade did not start: a file of the game " + damage->wrong + ".\n\n" +
