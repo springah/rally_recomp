@@ -2693,23 +2693,28 @@ uint32_t EnsureTextureCube(const DecodedTexture& t, const uint8_t* base) {
         plume::RenderTextureDimension::TEXTURE_2D, t.width, t.height, 1, entry.levels, 6, s.format,
         plume::RenderTextureFlag::CUBE));
     if (texture == nullptr) return entry.slot;
+    // The upload list may name it already: it is kept until that frame has run.
+    const auto give_up = [&] {
+        g_retired[g_slot].push_back(std::move(texture));
+        return entry.slot;
+    };
     std::vector<uint8_t> data;
     for (uint32_t level = 0; level < entry.levels; ++level) {
         for (uint32_t face = 0; face < 6; ++face) {
             LevelSource l;
-            if (!DescribeLevel(t, level, face, l)) return entry.slot;
+            if (!DescribeLevel(t, level, face, l)) return give_up();
             const uint8_t* src = PhysicalMemory(base, l.address, l.s.bytes);
-            if (src == nullptr) return entry.slot;
+            if (src == nullptr) return give_up();
             ReadTexture(t, l.s, src, data, l.x_off, l.y_off);
             if (!UploadTexture(texture.get(), s.format, l.width, l.height, 1, data.data(),
                                l.s.dst_blocks * l.s.host_block_bytes, l.s.rows, l.s.block, l.s.host_block_bytes, face,
                                level)) {
-                return entry.slot;
+                return give_up();
             }
         }
     }
     entry.view = texture->createTextureView(plume::RenderTextureViewDesc::TextureCube(s.format));
-    if (entry.view == nullptr) return entry.slot;
+    if (entry.view == nullptr) return give_up();
     entry.texture = std::move(texture);
     entry.unusable = false;
     entry.slot = g_next_cube_slot++;
