@@ -281,6 +281,9 @@ IF SOMETHING IS MISSING
     stays as it is. Settings and saves stay. If you changed the named file
     yourself, start the game with RL_ANY_GAME_FILES=1 in the environment, at
     every start.
+    A file that was read and found whole is not read again while its size and
+    date stay the same. To have every file read again at the next starts,
+    delete cache\rally_game_files.txt.
   - "cannot draw the game: the shader compiler is missing", or "does not
     work": dxcompiler.dll is not next to rally.exe, or it is damaged (some
     antivirus programs move files away, and some unzip tools leave files out).
