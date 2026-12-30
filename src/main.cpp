@@ -361,7 +361,9 @@ class RallyApp : public rex::ReXApp {
       REXLOG_WARN("Launcher: removed {} folder(s) an interrupted set-up left beside {}", gone,
                   rex::path_to_utf8(install_dir));
     }
+    const std::filesystem::path seen_files = defaults.cache_root / "rally_game_files.txt";
     if (have_game && !asked && auto_source.empty()) {
+      rl_game_files::EndIfDamaged(defaults.game_data_root, seen_files);
       return defaults;
     }
 
@@ -434,16 +436,18 @@ class RallyApp : public rex::ReXApp {
     // Play hands the paths to the SDK. Deferred, so the runtime is constructed
     // outside the ImGui frame that pressed the button; the game starts in this
     // same process.
-    env.on_play = [this, resume = std::move(resume), defaults, own_frames](const std::filesystem::path& game_root) {
+    env.on_play = [this, resume = std::move(resume), defaults, seen_files,
+                   own_frames](const std::filesystem::path& game_root) {
       REXLOG_WARN("Launcher: Play; starting the game from {}",
                   rex::path_to_utf8(game_root.empty() ? defaults.game_data_root : game_root));
       rex::PathConfig paths = defaults;
       if (!game_root.empty()) paths.game_data_root = game_root;
-      app_context().CallInUIThreadDeferred([this, resume, paths, own_frames] {
+      app_context().CallInUIThreadDeferred([this, resume, paths, seen_files, own_frames] {
         // One more frame, now with no dialog on it: the window is cleared while
         // the game loads, instead of showing the set-up window's last frame.
         if (own_frames) rl_plume::PresentOverlayOnly();
         StopSetupFrames();
+        rl_game_files::EndIfDamaged(paths.game_data_root, seen_files);
         resume(paths);
       });
     };

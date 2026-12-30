@@ -1,0 +1,378 @@
+// Are the game's data files whole? See rl_game_files.h.
+//
+// This program runs one default.xex only (kGameSha1), and the package that one comes
+// from has one set of data files: the table. A file somebody changed on purpose
+// mostly has another size than the original. That is what tells damage from a change:
+//   missing                                   damaged
+//   the right size, another content           damaged
+//   shorter, but it begins as the original    cut short: damaged
+//   any other size                            not known: one line in the log, and the game starts
+// It can be wrong about a changed file that came out at the original's size, or shorter with the same beginning.
+// So the message names the way through, RL_ANY_GAME_FILES=1.
+// Nothing is refused beside another default.xex, nor for a file that the game may never ask for (kMaybe).
+//
+// The files are 1.3 GB, too much to read at every start. What was read and found whole is remembered with its size and
+// date, and read again only when one of the two has changed. --prepare and the set-up window read everything.
+#include "rl_game_files.h"
+
+#include <algorithm>
+#include <atomic>
+#include <chrono>
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <exception>
+#include <fstream>
+#include <iterator>
+#include <map>
+#include <memory>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <system_error>
+#include <thread>
+#include <utility>
+#include <vector>
+
+#include <rex/filesystem.h>
+#include <rex/logging.h>
+#include <rex/process_exit.h>
+#include <rex/system.h>
+
+#include "launcher/game_source.h"
+
+namespace rex {
+void ShowOrLogMessageBox(SimpleMessageBoxType type, std::string_view message);   // main.cpp
+}
+
+namespace rl_game_files {
+namespace {
+
+namespace fs = std::filesystem;
+using Clock = std::chrono::steady_clock;
+
+struct Known {
+    const char* name;
+    uint32_t size;
+    uint64_t head;   // checksum of the first 64 bytes
+    uint64_t all;
+};
+
+constexpr Known kFiles[] = {
+#include "rl_game_file_table.inc"
+};
+
+// Under Resources: the files that the game did not open in runs through its start, the demos, the menus and three
+// races, and that have no opened counterpart for another car, stage or language either. Nothing says when it asks for
+// them; many are the makers' own tools. "*" stands for any letters.
+constexpr std::string_view kMaybe[] = {
+    "attract/attract_main_data.s", "Audio/Reverb.bin", "bootup/ratings_us_rally bootup_data.s", "bootup/video/*",
+    "DATA/Rally/ghost360_icon.PNG", "DATA/Rally/replayicon.PNG", "frontend/*editor_xml_file.s",
+    "frontend/credits.txt", "frontend/demo/*", "frontend/editors_xml_file.s", "frontend/envslides resources_data.s",
+    "frontend/frontendediting_*", "frontend/loading/loading_stadium4_data.s", "frontend/menu_inrace_graph_xml_file.s",
+    "frontend/menu_inrace_handling_xml_file.s", "frontend/menu_inrace_trackdeform_xml_file.s",
+    "frontend/revo pack1 resources2_data.s", "frontend/sr_arcade_upsell_xml_file.s",
+    "frontend/sr_audiooptions_xml_file.s", "frontend/sr_carcollection_xml_file.s",
+    "frontend/sr_chooseplayercontroller_xml_file.s", "frontend/sr_displaymenu_xml_file.s",
+    "frontend/sr_handlingmenu_xml_file.s", "frontend/sr_languagemenu_xml_file.s", "frontend/sr_qa_xml_file.s",
+    "frontend/sr_qr_tran_xml_file.s", "frontend/sr_quickrace_countryselect_xml_file.s",
+    "frontend/sr_quickrace_hub_xml_file.s", "frontend/sr_quickswitches_xml_file.s",
+    "frontend/sr_selectdevice_xml_file.vbf", "frontend/sr_timeattack_ghostdetails_xml_file.s",
+    "frontend/sr_viewreplaysmenu_xml_file.s", "frontend/upsell_*",
+    "frontend/Xenon/sr_xenon_control_mswheeadvl_xml_file.s", "frontend/Xenon/sr_xenon_controlleroptions_xml_file.s",
+    "global_data.s", "granny/arc*", "granny/box_data.s", "granny/buffalowalkanim*", "granny/driverall_data.s",
+    "granny/ele_ubershader*", "granny/goat_test2*", "granny/lodtest_data.s", "granny/ricktator_data.s",
+    "granny/spectator*", "granny/temperatespectator*", "granny/tropicalspectator*", "Main_Release/cars/*_model.s",
+    "Main_Release/cars/cubemap_data.s", "Main_Release/tracks/Stadium4/*", "Movies/loading640x320.usm",
+    "Movies/MOVIE_EVO_X.usm", "Movies/SegaRally_Citroen.usm", "noncarmodels/oildrummodel_data.s", "Particles/Fog/*",
+    "Particles/Helicopter/*", "Particles/Kickup/*", "Particles/Trackside/*", "sr_singleplayermenu_xml_file.s",
+    "sra_fe_messageosd_data.s", "SurfacePairEffects/surfacepair_data.s", "system/carlivery_data.s",
+    "system/cars_data.s", "system/shadows_cast_data.s", "system/tracks_data.s", "system/world_environment_data.s",
+};
+
+bool Maybe(std::string_view name) {
+    name.remove_prefix(std::string_view("Resources/").size());
+    return std::any_of(std::begin(kMaybe), std::end(kMaybe), [name](std::string_view known) {
+        const size_t star = known.find('*');
+        if (star == known.npos) return name == known;
+        const std::string_view front = known.substr(0, star), back = known.substr(star + 1);
+        return name.size() >= front.size() + back.size() && name.starts_with(front) && name.ends_with(back);
+    });
+}
+
+constexpr size_t kHead = 64;
+constexpr size_t kChunk = 1u << 20;   // (a multiple of 8: see Checksum)
+
+// The one of scripts/gen_game_file_table.py: fast, not for security. It begins with the file's size as `h`, and a
+// file may be given in pieces when all but the last are a multiple of 8 bytes.
+uint64_t Checksum(uint64_t h, const char* data, size_t size) {
+    for (size_t i = 0; i < size; i += 8) {
+        uint64_t word = 0;
+        std::memcpy(&word, data + i, size - i < 8 ? size - i : 8);
+        h = (h ^ word) * 0x9E3779B97F4A7C15ull;
+        h ^= h >> 32;
+    }
+    return h;
+}
+
+std::string Lower(std::string text) {
+    for (char& c : text) {
+        if (c >= 'A' && c <= 'Z') c = char(c - 'A' + 'a');
+    }
+    return text;
+}
+
+struct Found {
+    fs::path path;
+    int64_t size = -1;   // -1: cannot be told
+    int64_t date = 0;
+};
+
+// The files under Resources by their names in lower case (the game does not mind the case).
+// False when the folder cannot be read to its end: then nothing is known.
+bool List(const fs::path& root, std::map<std::string, Found>& files) {
+    std::error_code ec;
+    fs::recursive_directory_iterator it(root / "Resources", fs::directory_options::follow_directory_symlink, ec);
+    if (ec == std::errc::no_such_file_or_directory) return true;
+    for (; !ec && it != fs::recursive_directory_iterator(); it.increment(ec)) {
+        std::error_code e2;
+        if (it->is_directory(e2)) continue;
+        Found found{it->path()};
+        const uintmax_t size = it->file_size(e2);
+        if (!e2) found.size = int64_t(size);
+        found.date = int64_t(it->last_write_time(e2).time_since_epoch().count());
+        std::string name = Lower(rex::path_to_utf8(it->path().lexically_relative(root)));
+        std::replace(name.begin(), name.end(), '\\', '/');
+        files.emplace(std::move(name), std::move(found));
+    }
+    if (ec) REXLOG_WARN("game files: not looked at, the folder cannot be listed ({})", ec.message());
+    return !ec;
+}
+
+// The files that were read and found whole, as they were then: "size|date" by name.
+using Seen = std::map<std::string, std::string>;
+
+// (Another number when the table changes, or how a file is looked at.)
+constexpr char kSeenHeader[] = "rally game files 1";
+
+std::string Mark(const Found& found) { return std::to_string(found.size) + "|" + std::to_string(found.date); }
+
+// Two lines, the second one the folder, then one for each file. Of another folder, or not to be read: empty.
+Seen ReadSeen(const fs::path& file, const fs::path& root) {
+    Seen seen;
+    std::ifstream in(file, std::ios::binary);
+    std::string line;
+    if (!std::getline(in, line) || line != kSeenHeader) return seen;
+    if (!std::getline(in, line) || line != rex::path_to_utf8(root)) return seen;
+    while (std::getline(in, line)) {
+        const size_t name = line.rfind('|');
+        if (name != std::string::npos) seen[line.substr(name + 1)] = line.substr(0, name);
+    }
+    return seen;
+}
+
+// When it cannot be written the files are read again at the next start, no more.
+void WriteSeen(const fs::path& file, const fs::path& root, const Seen& seen) {
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    std::ofstream out(file, std::ios::binary | std::ios::trunc);
+    out << kSeenHeader << "\n" << rex::path_to_utf8(root) << "\n";
+    for (const auto& [name, mark] : seen) out << mark << "|" << name << "\n";
+}
+
+// The checksum of the first `size` bytes; nothing when they cannot be read, or when `stop` came. `done` counts bytes.
+std::optional<uint64_t> Sum(const fs::path& path, uint64_t size, std::vector<char>& buffer, std::atomic<uint64_t>& done,
+                            const std::atomic<bool>& stop) {
+    // (Unbuffered, in large pieces: an ifstream takes twice as long.)
+    const std::unique_ptr<FILE, int (*)(FILE*)> in(rex::filesystem::OpenFile(path, "rb"), &std::fclose);
+    if (!in) return std::nullopt;
+    std::setvbuf(in.get(), nullptr, _IONBF, 0);
+    uint64_t h = size;
+    for (uint64_t at = 0; at < size;) {
+        const size_t want = size_t(std::min<uint64_t>(buffer.size(), size - at));
+        if (stop || std::fread(buffer.data(), 1, want, in.get()) != want) return std::nullopt;
+        h = Checksum(h, buffer.data(), want);
+        at += want;
+        done += want;
+    }
+    return h;
+}
+
+// One file of the table that has to be read.
+struct Job {
+    size_t index;   // in kFiles
+    const Found* found;
+    bool read = false;             // false: there was no time for it
+    std::optional<uint64_t> sum;   // nothing: it could not be read
+};
+
+// On four threads: a virus scanner can take longer with each file than the reading does. No file is begun after
+// `until`. `progress` is called on this thread, and may throw to end it all.
+void ReadAll(std::vector<Job>& jobs, std::optional<Clock::time_point> until, const std::function<void(double)>& progress) {
+    if (jobs.empty()) return;
+    uint64_t total = 1;
+    for (const Job& job : jobs) total += kFiles[job.index].size;
+    std::atomic<uint64_t> done{0};
+    std::atomic<size_t> next{0};
+    std::atomic<int> working{4};
+    std::atomic<bool> stop{false};
+    std::vector<std::thread> threads;
+    for (int i = working; i > 0; --i) {
+        threads.emplace_back([&] {
+            std::vector<char> buffer(kChunk);
+            for (size_t j; (j = next++) < jobs.size() && !stop;) {
+                if (until && Clock::now() > *until) break;
+                jobs[j].read = true;
+                jobs[j].sum = Sum(jobs[j].found->path, kFiles[jobs[j].index].size, buffer, done, stop);
+            }
+            --working;
+        });
+    }
+    const auto join = [&threads] {
+        for (std::thread& thread : threads) thread.join();
+    };
+    try {
+        while (progress && working > 0) {
+            progress(double(done) / double(total));
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+    } catch (...) {
+        stop = true;
+        join();
+        throw;
+    }
+    join();
+}
+
+// It is shorter than the original: does it begin as that one does?
+bool BeginsAlike(const Known& known, const Found& found) {
+    std::vector<char> head(size_t(std::min<uint64_t>(uint64_t(found.size), kHead)));
+    std::ifstream in(found.path, std::ios::binary);
+    if (!in.read(head.data(), std::streamsize(head.size()))) return false;
+    return head.size() < kHead || Checksum(kHead, head.data(), kHead) == known.head;
+}
+
+bool KnownGame(const fs::path& root) {
+    return rally::launcher::Sha1OfFile(root / "default.xex") == kGameSha1;
+}
+
+// `seen` may be null: everything is read.
+std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clock::time_point> until,
+                             const std::function<void(double)>& progress) {
+    std::error_code ec;
+    if (!fs::is_regular_file(root / "default.xex", ec)) return std::nullopt;
+    const auto begun = Clock::now();
+    std::map<std::string, Found> files;
+    // (A name that is not valid UTF-16, which Windows allows, makes path_to_utf8 throw.)
+    try {
+        if (!List(root, files)) return std::nullopt;
+    } catch (const std::exception& error) {
+        REXLOG_WARN("game files: not looked at to the end ({})", error.what());
+        return std::nullopt;
+    }
+    constexpr size_t kCount = std::size(kFiles);
+    std::vector<const Found*> found(kCount, nullptr);
+    std::vector<const char*> wrong(kCount, nullptr);   // what is wrong with it for sure
+    std::vector<bool> strange(kCount, false);
+    std::vector<Job> jobs;
+    for (size_t i = 0; i < kCount; ++i) {
+        const Known& known = kFiles[i];
+        const auto it = files.find(Lower(known.name));
+        if (it == files.end()) {
+            wrong[i] = "is missing";
+            continue;
+        }
+        found[i] = &it->second;
+        const int64_t size = found[i]->size;
+        if (size == int64_t(known.size)) {
+            const auto before = seen != nullptr ? seen->find(known.name) : Seen::iterator();
+            if (seen == nullptr || before == seen->end() || before->second != Mark(*found[i])) jobs.push_back({i, found[i]});
+        } else if (size == 0) {
+            wrong[i] = "is empty";
+        } else if (size > 0 && size < int64_t(known.size) && BeginsAlike(known, *found[i])) {
+            wrong[i] = "is cut short";
+        } else {
+            strange[i] = true;
+        }
+    }
+    ReadAll(jobs, until, progress);
+    size_t read = 0;
+    for (const Job& job : jobs) {
+        const Known& known = kFiles[job.index];
+        read += job.read ? 1 : 0;
+        const bool whole = job.sum && *job.sum == known.all;
+        if (job.read && !job.sum) strange[job.index] = true;
+        if (job.sum && !whole) wrong[job.index] = "is damaged";
+        if (seen == nullptr) continue;
+        if (whole) (*seen)[known.name] = Mark(*job.found);
+        else seen->erase(known.name);
+    }
+    Damage damage;
+    for (size_t i = 0; i < kCount; ++i) {
+        const Known& known = kFiles[i];
+        if (strange[i]) {
+            REXLOG_WARN("game files: {} is not the original ({} bytes, not {}) or cannot be read; if the game stops or "
+                        "crashes, unpack the game again", known.name, found[i]->size, known.size);
+        }
+        if (wrong[i] == nullptr) continue;
+        if (Maybe(known.name)) {
+            REXLOG_WARN("game files: {} {}; the game may not need it", known.name, wrong[i]);
+            continue;
+        }
+        REXLOG_ERROR("game files: {} {}", known.name, wrong[i]);
+        if (damage.count++ == 0) {
+            damage.file = known.name;
+            damage.wrong = wrong[i];
+        }
+    }
+    const auto took = Clock::now() - begun;
+    REXLOG_WARN("game files: looked at in {} ms ({} of {} read{})",
+                std::chrono::duration_cast<std::chrono::milliseconds>(took).count(), read, kCount,
+                read == jobs.size() ? "" : ", " + std::to_string(jobs.size() - read) + " left for the next start");
+    if (damage.count == 0) return std::nullopt;
+    if (!KnownGame(root)) {
+        REXLOG_WARN("game files: this default.xex is not the one they are known for, so they are left as they are");
+        return std::nullopt;
+    }
+    if (AnyAllowed()) {
+        REXLOG_WARN("game files: let through all the same, by RL_ANY_GAME_FILES=1 ({} not as the original)", damage.count);
+        return std::nullopt;
+    }
+    return damage;
+}
+
+}  // namespace
+
+bool AnyAllowed() {
+    const char* const any = std::getenv("RL_ANY_GAME_FILES");
+    return any != nullptr && *any == '1';
+}
+
+std::optional<Damage> Look(const fs::path& root, const std::function<void(double)>& progress) {
+    return LookAt(root, nullptr, std::nullopt, progress);
+}
+
+void EndIfDamaged(const fs::path& root, const fs::path& seen_file) {
+    // The window stands still meanwhile. The first start reads for about a second; where it takes much longer (a hard
+    // disk) the next starts go on with it.
+    const auto until = Clock::now() + std::chrono::seconds(3);
+    Seen seen = ReadSeen(seen_file, root);
+    const Seen before = seen;
+    const std::optional<Damage> damage = LookAt(root, &seen, until, {});
+    if (seen != before) WriteSeen(seen_file, root, seen);
+    if (!damage) return;
+    std::string text = "SEGA Rally Online Arcade did not start: a file of the game " + damage->wrong + ".\n\n" +
+                       damage->file + "\nin " + rex::path_to_utf8(root) + "\n";
+    if (damage->count > 1) text += "(and " + std::to_string(damage->count - 1) + " more: the log names them)\n";
+    text += "\nUnpack the game again: rename the file default.xex in that folder and start the game. Its set-up window "
+            "then opens and takes your game package. The files that were there are kept (in a folder named game.before, if "
+            "they were replaced). Your settings and saves stay.\n\nIf you changed this file yourself, or want to start all the same: start the "
+            "game with RL_ANY_GAME_FILES=1 in the environment.";
+    REXLOG_WARN("game files: the game does not start. Unpack it again, or start it with RL_ANY_GAME_FILES=1 in the "
+                "environment, if you changed the file yourself");
+    rex::ShowOrLogMessageBox(rex::SimpleMessageBoxType::Error, text);
+    rex::FlushAndEndProcess(kDamaged);
+}
+
+}  // namespace rl_game_files

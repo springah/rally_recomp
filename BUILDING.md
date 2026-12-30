@@ -462,6 +462,18 @@ names it in a message and ends with exit code 22. `RL_TEST_NO_DLL=d3d12.dll`
 pretends it. `RL_TEST_MODULES_AT_GUARD=1` prints the DLLs that are loaded when
 the path is checked.
 
+**A damaged copy of the game** (`src/rl_game_files.cpp`): the game's data files
+under `Resources` are compared with a table of sizes and checksums before each
+start. One that is missing, empty, cut short or damaged is named in a message, and
+the start ends with exit code 23.
+`RL_ANY_GAME_FILES=1` starts it all the same. The files are 1.3 GB, so a start reads
+only those it has not found whole before: `cache/rally_game_files.txt` has their
+sizes and dates (delete it to have them all read again). A start stops reading after
+three seconds and the next one goes on (a slow drive, or a virus scanner that looks
+at every file).
+`python scripts/gen_game_file_table.py <unpacked game> > src/rl_game_file_table.inc`
+makes the table.
+
 Test switches: `--rally_setup_source=<file or folder>` installs from it with
 no clicks and plays (`--rally_setup_no_copy` plays it from where it is);
 `RL_SETUP_STAY=1` stays on the result page after a scripted set-up that

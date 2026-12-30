@@ -112,6 +112,8 @@ set(RALLY_SOURCES
     # The pad's left stick as steering: dead zone, speed ([Controller] in rally.ini).
     src/rl_stick.cpp
     src/rl_commit.cpp
+    # A file of the game that is missing or damaged: said before the start, not a crash.
+    src/rl_game_files.cpp
     # --prepare: unpacks the player's XBLA package (extract_game.py's reader, in
     # C++), as daytona_recomp's dt_prepare.
     src/rl_prepare.cpp
