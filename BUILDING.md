@@ -417,10 +417,11 @@ not by their names:
 
 Install unpacks the package (in C++, `src/rl_prepare.cpp`: the reader
 `extract_game.py` uses) into `assets` beside the executable, checks that
-`default.xex` is the one this port is made for (the SHA-1 in
-`src/rl_game_files.h`; CMake stops when `assets/default.xex` is another one),
-and starts the game. Game files it replaces are kept in a folder `game.before`
-beside `assets`. "Play from where it is" copies nothing and writes the folder into
+`default.xex` is the one this port is made for and that the data files are
+whole, and starts the game. The executable is known by the SHA-1 in
+`src/rl_game_files.h`, and CMake stops when `assets/default.xex` is another
+one. Game files it replaces are kept in a folder `game.before` beside `assets`.
+"Play from where it is" copies nothing and writes the folder into
 `rally.ini` `[Storage] game_path`. It also opens for `--rally_setup`, and
 when the folder `game_path` names is gone.
 
@@ -434,8 +435,11 @@ rally.exe --data_root=<folder>
 The first unpacks into `<folder>/game` and checks it, printing
 `progress <0-1> <text>` lines and `error: <reason>` (exit code 1) when it
 cannot; the second plays from there, with `rally.ini`, `cache`, `logs` and the
-saves (`saves`) in that folder too. A `game` folder that `--prepare` replaces is
-always kept, as `<folder>/game.before` (`game.before.2`, ... when that is taken).
+saves (`saves`) in that folder too. Run again, `--prepare` sees the game is
+already unpacked and stops, even without `--game`, unless one of the game's data
+files is damaged or its `default.xex` is not the game's: then it unpacks the
+package again. A `game` folder it replaces is always kept, as
+`<folder>/game.before` (`game.before.2`, ... when that is taken).
 
 This is how RecompLauncher sets the game up; [`recomplauncher.json`](recomplauncher.json),
 which every release zip carries, tells it so. It also sets two variables. The
@@ -465,7 +469,8 @@ the path is checked.
 **A damaged copy of the game** (`src/rl_game_files.cpp`): the game's data files
 under `Resources` are compared with a table of sizes and checksums before each
 start. One that is missing, empty, cut short or damaged is named in a message, and
-the start ends with exit code 23.
+the start ends with exit code 23; `--prepare` unpacks such a copy again, and
+refuses a package that is damaged inside, as the set-up window does.
 `RL_ANY_GAME_FILES=1` starts it all the same. The files are 1.3 GB, so a start reads
 only those it has not found whole before: `cache/rally_game_files.txt` has their
 sizes and dates (delete it to have them all read again). A start stops reading after

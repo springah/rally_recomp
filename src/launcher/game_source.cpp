@@ -19,6 +19,7 @@
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 
+#include "rl_game_files.h"
 #include "rl_prepare.h"
 #include "launcher/sha1.h"
 #include "launcher/tar_extract.h"
@@ -487,6 +488,16 @@ class Runner {
     if (!Known(sha)) {
       Refuse(sha, item.label);
       return;
+    }
+    // The unpacking does not notice a package that is damaged inside. (--prepare has the same check and words.)
+    progress_.SetCurrent("Checking the game's files");
+    const auto broken = rl_game_files::Look(partial_, [this](double fraction) {
+      CheckCancel();
+      progress_.SetFraction(0.97f + 0.01f * float(fraction));
+    });
+    if (broken) {
+      throw rl_prepare::Failure("Your package is damaged: " + broken->file + " in it " + broken->wrong +
+                                ". Copy it off your console again. Nothing was changed.");
     }
     rl_prepare::WriteMarker(partial_, item.identity);
     Finish(files, item.identity.size);

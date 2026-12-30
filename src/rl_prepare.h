@@ -78,13 +78,10 @@ void Rename(const std::filesystem::path& from, const std::filesystem::path& to);
 
 // rally --prepare. Prints `progress <0-1> <text>` lines on stdout as it goes
 // and the reason on stderr when it fails. `package` may be empty when the game
-// is already unpacked: a rerun after an update finds it and exits at once.
-// A folder that is replaced is always kept, as <data_root>/game.before.
+// is already unpacked: a rerun after an update finds it, reads it once and exits,
+// unless one of its data files is damaged (rl_game_files.h) or its default.xex is
+// not the game's. Then it is unpacked again. A folder that is replaced is always kept, as <data_root>/game.before.
 // Returns the process exit code (0 when game/ is ready to play).
-// `expected_xex_sha1` (lower-case hex, may be empty: no check) is the
-// default.xex the recompiled code was made from; an unpack whose executable is
-// another one is refused and removed.
-int Run(const std::filesystem::path& package, const std::filesystem::path& data_root,
-        const std::string& expected_xex_sha1);
+int Run(const std::filesystem::path& package, const std::filesystem::path& data_root);
 
 }  // namespace rl_prepare

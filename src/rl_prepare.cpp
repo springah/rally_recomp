@@ -1,5 +1,8 @@
 #include "rl_prepare.h"
 
+#include "rl_game_files.h"
+#include "launcher/game_source.h"
+
 #include <algorithm>
 #include <array>
 #include <cerrno>
@@ -14,8 +17,6 @@
 #include <string_view>
 #include <system_error>
 #include <vector>
-
-#include "launcher/sha1.h"
 
 #if defined(_WIN32)
 #ifndef WIN32_LEAN_AND_MEAN
@@ -89,28 +90,6 @@ std::string FormatSize(uint64_t bytes) {
         std::snprintf(text, sizeof(text), "%.1f MB", double(bytes) / double(1ull << 20));
     }
     return text;
-}
-
-// Lower-case hex SHA-1 of a file; empty when it cannot be read.
-std::string Sha1Hex(const fs::path& file) {
-    std::ifstream in(file, std::ios::binary);
-    if (!in) return {};
-    rally::launcher::Sha1 sha;
-    std::vector<char> buffer(1u << 20);
-    for (;;) {
-        in.read(buffer.data(), std::streamsize(buffer.size()));
-        const std::streamsize got = in.gcount();
-        if (got <= 0) break;
-        sha.Update(reinterpret_cast<const uint8_t*>(buffer.data()), size_t(got));
-    }
-    const auto digest = sha.Finish();
-    std::string hex;
-    for (uint8_t byte : digest) {
-        char two[3];
-        std::snprintf(two, sizeof(two), "%02x", byte);
-        hex += two;
-    }
-    return hex;
 }
 
 uint32_t ReadUint24Le(const uint8_t* data) {
@@ -504,7 +483,7 @@ void UseParentConsole() {
     throw Failure(why);
 }
 
-int Unpack(const fs::path& package, const fs::path& data_root, const std::string& expected_xex_sha1) {
+int Unpack(const fs::path& package, const fs::path& data_root) {
     const fs::path game = data_root / "game";
     const fs::path partial = data_root / "game.partial";
     const fs::path old = data_root / "game.old";
@@ -527,8 +506,20 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
     }
     fs::remove_all(partial);
 
+    std::optional<Identity> unpacked = ReadMarker(game);
+    if (fs::exists(game)) Progress(0.0, "Checking the game's files");
+    // A file in there has gone bad, or somebody changed it: unpacked again.
+    const std::optional<rl_game_files::Damage> damage = rl_game_files::Look(game);
+    std::string bad;
+    if (damage) {
+        unpacked.reset();
+        bad = "A file of the unpacked game " + damage->wrong + " (" + damage->file + "). ";
+    } else if (unpacked && !rl_game_files::AnyAllowed() &&
+               rally::launcher::Sha1OfFile(game / "default.xex") != rl_game_files::kGameSha1) {
+        unpacked.reset();
+        bad = "A file of the unpacked game is damaged or was changed (default.xex). ";
+    }
     Progress(0.0, "Checking your package");
-    const std::optional<Identity> unpacked = ReadMarker(game);
     std::error_code exists_ec;
     const bool have_package = !package.empty() && fs::exists(package, exists_ec);
     if (unpacked && !have_package) {
@@ -536,10 +527,13 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
         return 0;
     }
     if (package.empty()) {
+        if (!bad.empty()) {
+            throw Failure(bad + "Pick your SEGA Rally Online Arcade package (--game=<package>) to unpack it again.");
+        }
         throw Failure("The game is not unpacked yet. Pick your SEGA Rally Online Arcade package "
                       "(--game=<package>).");
     }
-    if (!have_package) WrongPackage("Your package was not found: " + Utf8(package));
+    if (!have_package) WrongPackage(bad + "Your package was not found: " + Utf8(package));
     Identity identity;
     try {
         identity = ReadIdentity(package);
@@ -563,19 +557,18 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
     size_t extracted = 0;
     try {
         extracted = UnpackPackage(package, partial, &Progress);
-        // The recompiled code is valid for exactly the default.xex it was made
-        // from: another version would start and crash somewhere later.
-        if (!expected_xex_sha1.empty()) {
-            Progress(0.97, "Checking the game's executable");
-            const std::string sha1 = Sha1Hex(partial / "default.xex");
-            if (sha1 != expected_xex_sha1) {
-                WrongPackage("This package holds another version of SEGA Rally Online Arcade than the one this "
-                              "program was made for (its default.xex has SHA-1 " +
-                              (sha1.empty() ? std::string("(unreadable)") : sha1) + "; this program runs " +
-                              expected_xex_sha1 + "). Nothing was set up.");
-            }
+        Progress(0.97, "Checking the game's files");
+        // The unpacking itself does not notice a package that is damaged inside. What is in game/ stays then.
+        if (rally::launcher::Sha1OfFile(partial / "default.xex") != rl_game_files::kGameSha1) {
+            WrongPackage("Your package is damaged, or another version of the game: default.xex in it is not the one "
+                         "this program is made for. If it is the right version, copy it off your console again. "
+                         "Nothing was changed.");
         }
-        Progress(0.98, "Finishing");
+        if (const auto broken = rl_game_files::Look(partial)) {
+            WrongPackage("Your package is damaged: " + broken->file + " in it " + broken->wrong + ". Copy it off your "
+                         "console again. Nothing was changed.");
+        }
+        Progress(0.99, "Finishing");
         WriteMarker(partial, identity);
     } catch (...) {
         std::error_code ignored;
@@ -587,7 +580,7 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
     if (fs::exists(game) && !fs::is_empty(game)) {
         const fs::path before = FreeName(data_root);
         Rename(game, before);
-        std::printf("%s\n", KeptText(before).c_str());
+        std::printf("%s%s\n", bad.c_str(), KeptText(before).c_str());
     } else if (fs::exists(game)) {
         fs::remove(game);
     }
@@ -599,15 +592,14 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
 
 }  // namespace
 
-int Run(const std::filesystem::path& package, const std::filesystem::path& data_root,
-        const std::string& expected_xex_sha1) {
+int Run(const std::filesystem::path& package, const std::filesystem::path& data_root) {
     UseParentConsole();
     try {
         if (data_root.empty()) {
             throw Failure("--prepare needs --data_root=<folder>: the game is unpacked into its "
                           "game/ folder, and --data_root=<folder> plays it from there.");
         }
-        return Unpack(package, data_root, expected_xex_sha1);
+        return Unpack(package, data_root);
     } catch (const Failure& failure) {
         std::fflush(stdout);
         std::fprintf(stderr, "error: %s\n", failure.what());

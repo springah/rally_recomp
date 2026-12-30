@@ -253,7 +253,7 @@ class RallyApp : public rex::ReXApp {
     // returns. (daytona_recomp's, as are the words it prints.)
     if (REXCVAR_GET(prepare)) {
       const std::filesystem::path data_root = rl_data_folder::InUse().root;
-      const int code = rl_prepare::Run(rex::to_path(REXCVAR_GET(game)), data_root, rl_game_files::kGameSha1);
+      const int code = rl_prepare::Run(rex::to_path(REXCVAR_GET(game)), data_root);
       if (code == 0) rl_settings::WriteNewFile(data_root / "rally.ini");
       rex::FlushAndEndProcess(code);
     }
