@@ -1,10 +1,8 @@
 # Trying a real steering wheel
 
-One player has, with 0.1.0: on a Thrustmaster T300RS with an H shifter steering,
-pedals, buttons and six gears worked and the test pushes were felt, but no force in a
-race. Everything else about wheels in this port was run with stand-ins by script, so
-which way a race's force pushes and how it feels are open questions. This is the list
-for somebody who has a wheel. Any part of it helps.
+Everything about wheels in this port was run with stand-ins by script, so which way a
+race's force pushes and how it feels are open questions. This is the list for somebody
+who has a wheel. Any part of it helps.
 
 **Before starting:** wheel plugged in and mounted firmly, its own control panel
 closed, `Wheel log` on (F4, Debug), Strength at 35 % or less (F4, Controls,
