@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Input: the win-amd64-release build tree (rally.exe: one executable, the SDK runtime and
-    both renderers are linked into it), and a folder holding Microsoft's DirectX Shader
+    the native renderer are linked into it), and a folder holding Microsoft's DirectX Shader
     Compiler (dxcompiler.dll; before release 1.8.2505 with dxil.dll) together with the
     licence files of the DXC release it came from (-DxcDir).
     Output, under -OutDir (default out\release\, git-ignored):
@@ -25,7 +25,8 @@
     It refuses unless -Version matches project() in CMakeLists.txt, the build tree's
     CMakeCache.txt and the version stamped into the exe; the build tree is a Release build
     (optimised, no assertions: asked of its options and of the exe) of this checkout against the pinned SDK and ports_menu submodules, without
-    RECOMP_TEST_HOOKS; nothing in the checkout is changed or added and every submodule is
+    RECOMP_TEST_HOOKS and without RALLY_EMULATED_GPU (asked of its options and of the
+    exe); nothing in the checkout is changed or added and every submodule is
     at the recorded commit, unchanged; the exe was built from that commit; the exe is not
     running;
     THIRD-PARTY-NOTICES.txt is what scripts\gen_third_party_notices.sh writes now; the DXC
@@ -131,6 +132,9 @@ $GplNames    = @('bdnzflrl+', 'evmhogsmiaa', 'nmacchwso.', 'addme64o')
 # An assertion's text, UTF-16 in an exe that was built without NDEBUG, and the source file it stands in.
 $AssertText  = '!instr.const0Relative && !instr.const1Relative'
 $AssertFile  = 'thirdparty\xenosrecomp\shader_recompiler.cpp'
+# A log line that only a build with the SDK's emulated GPU has (RALLY_EMULATED_GPU), and the source file it stands in.
+$EmulatedText = 'drawn by the emulated renderer, not the native one'
+$EmulatedFile = 'src\main.cpp'
 $Placeholder = $true                       # assets\PUT_GAME_FILES_HERE.txt (the folder stays empty)
 # [error] log lines every run of this game writes, which the boot check names but
 # does not refuse (regular expressions). The game asks for "\Device" once at its
@@ -426,12 +430,21 @@ try {
     # The scripted checks' hooks: asked here, and looked for in the exe below, which may be older than the cache.
     $hooks = Get-CacheValue $cache 'RECOMP_TEST_HOOKS'
     if ($hooks -and $hooks -notin 'OFF', 'FALSE', 'NO', 'N', '0') { Fail "$Build has RECOMP_TEST_HOOKS=${hooks}: that is a build for the scripted checks (configure with -DRECOMP_TEST_HOOKS=OFF and rebuild it)" }
+    # The SDK's emulated GPU, for developers: the same two questions.
+    $emulated = Get-CacheValue $cache 'RALLY_EMULATED_GPU'
+    if ($emulated -and $emulated -notin 'OFF', 'FALSE', 'NO', 'N', '0') { Fail "$Build has RALLY_EMULATED_GPU=${emulated}: that is a developer's build with the SDK's emulated GPU in it, a release has the native renderer only (configure with -DRALLY_EMULATED_GPU=OFF and rebuild it)" }
     Info "build tree: Release, RALLY_STATIC_RUNTIME on, configured at $cacheVer for this checkout, SDK and ports_menu = the submodules"
 
     # --- the exe: the version it was built with --------------------------------
     $exeBytes = [System.IO.File]::ReadAllBytes($exe)
     $exeText = Latin1 $exeBytes
     if ($exeText.Contains('RL_TEST_NO_RESIZE')) { Fail "$GameExe holds the scripted checks' hooks: configure with -DRECOMP_TEST_HOOKS=OFF and rebuild it" }
+    # (Looked up in the source as well, like the assertion below.)
+    $emulatedPath = Join-Path $Root $EmulatedFile
+    if (-not (Test-Path -LiteralPath $emulatedPath -PathType Leaf) -or -not [System.IO.File]::ReadAllText($emulatedPath).Contains($EmulatedText)) {
+        Fail "$EmulatedFile no longer holds '$EmulatedText': choose another text that only a build with RALLY_EMULATED_GPU has (`$EmulatedText and `$EmulatedFile in the per-game block)"
+    }
+    if ($exeText.Contains($EmulatedText)) { Fail "$GameExe has the SDK's emulated GPU in it: configure with -DRALLY_EMULATED_GPU=OFF and rebuild it" }
     # The exe may be older than the options above: the text of an assertion is in it only when it was built without NDEBUG.
     # (Looked up in the source as well: once it is worded differently there, not finding it in the exe would say nothing.)
     $assertPath = Join-Path $Root $AssertFile
