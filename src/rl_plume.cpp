@@ -1998,6 +1998,7 @@ struct HostImage {
     std::unique_ptr<plume::RenderDescriptorSet> blit_set;   // itself, as the copy shader's source
     std::unique_ptr<plume::RenderTextureView> blit_view;    // a depth target's depth, as a texture
     uint32_t samples = 1;                                   // a pixel (antialiasing)
+    bool game_samples = false;   // a target the game multisamples: samples is 1 here with antialiasing off
     std::unique_ptr<HostImage> flat;   // a multisampled colour target's mean, for a resolve that is drawn
 };
 // Whole images that are being let go while the frame being recorded may use them.
@@ -2981,7 +2982,7 @@ uint32_t AskedSamples() {
     return asked >= 8 ? 8u : asked >= 4 ? 4u : asked >= 2 ? 2u : 1u;
 }
 
-// Lets every multisampled picture go. `idle`: nothing recorded or running uses them; else
+// Lets every picture go that the game multisamples. `idle`: nothing recorded or running uses them; else
 // those that were used wait until the frame being recorded has run.
 void DropMultisampled(bool idle) {
     if (!idle) {
@@ -2993,7 +2994,7 @@ void DropMultisampled(bool idle) {
         image = HostImage();
     };
     for (auto it = g_targets.begin(); it != g_targets.end();) {
-        if (it->second.samples > 1) {
+        if (it->second.game_samples) {   // those made with antialiasing off too: they get samples now
             for (auto& [address, resolved] : g_resolved) {
                 if (resolved.stencil_source == &it->second) resolved.stencil_source = nullptr;
             }
@@ -3070,6 +3071,7 @@ HostImage* GetTarget(uint32_t place, uint32_t width, uint32_t height, uint32_t f
     }
     if (image.texture == nullptr) return nullptr;
     image.samples = samples;
+    image.game_samples = msaa != 0;
     image.width = width;
     image.height = height;
     image.format = host;
