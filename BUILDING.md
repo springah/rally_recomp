@@ -421,8 +421,8 @@ Install unpacks the package (in C++, `src/rl_prepare.cpp`: the reader
 whole, and starts the game. The executable is known by the SHA-1 in
 `src/rl_game_files.h`, and CMake stops when `assets/default.xex` is another
 one. Game files it replaces are kept in a folder `game.before` beside `assets`.
-"Play from where it is" copies nothing and writes the folder into
-`rally.ini` `[Storage] game_path`. It also opens for `--rally_setup`, and
+"Play from where it is" copies nothing, checks the folder in the same way and writes
+it into `rally.ini` `[Storage] game_path`. It also opens for `--rally_setup`, and
 when the folder `game_path` names is gone.
 
 Without the window:
@@ -470,8 +470,9 @@ the path is checked.
 under `Resources` are compared with a table of sizes and checksums before each
 start. One that is missing, empty, cut short or damaged is named in a message, and
 the start ends with exit code 23; `--prepare` unpacks such a copy again, and
-refuses a package that is damaged inside, as the set-up window does.
-`RL_ANY_GAME_FILES=1` starts it all the same. The files are 1.3 GB, so a start reads
+refuses a package that is damaged inside, as the set-up window does with a package
+and with an unpacked folder.
+`RL_ANY_GAME_FILES=1` starts it all the same, and is needed at every start. The files are 1.3 GB, so a start reads
 only those it has not found whole before: `cache/rally_game_files.txt` has their
 sizes and dates (delete it to have them all read again). A start stops reading after
 three seconds and the next one goes on (a slow drive, or a virus scanner that looks
