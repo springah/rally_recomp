@@ -153,13 +153,15 @@ bool List(const fs::path& root, std::map<std::string, Found>& files) {
 }
 
 // The files that were read and found whole, as they were then: "size|date" by name. "size|date|bytes|checksum" for one
-// that is read only so far.
+// that is read only so far, "size|date|damaged" for one that is damaged.
 using Seen = std::map<std::string, std::string>;
 
 // (Another number when the table changes, or how a file is looked at.)
 constexpr char kSeenHeader[] = "rally game files 1";
 
 std::string Mark(const Found& found) { return std::to_string(found.size) + "|" + std::to_string(found.date); }
+
+std::string DamagedMark(const Found& found) { return Mark(found) + "|damaged"; }
 
 // Two lines, the second one the folder, then one for each file. Of another folder, or not to be read: empty.
 Seen ReadSeen(const fs::path& file, const fs::path& root) {
@@ -190,6 +192,7 @@ struct Job {
     const Found* found;
     uint64_t at = 0;               // read already, by an earlier start too; a multiple of kChunk
     uint64_t h = 0;                // the checksum of that
+    bool damaged = false;          // an earlier start found it damaged: read first, and whole
     bool read = false;             // false: there was no time for it, or not for all of it
     std::optional<uint64_t> sum;   // nothing: it could not be read
 };
@@ -237,7 +240,8 @@ void Sum(Job& job, std::vector<char>& buffer, std::atomic<uint64_t>& done, const
 }
 
 // On four threads: a virus scanner can take longer with each file than the reading does. After `until` no file is begun,
-// and one that is being read stops where it is. `progress` is called on this thread, and may throw to end it all.
+// and one that is being read stops where it is, but for those that were damaged before: they come first in `jobs`, and
+// the start has to say so again. `progress` is called on this thread, and may throw to end it all.
 void ReadAll(std::vector<Job>& jobs, std::optional<Clock::time_point> until, const std::function<void(double)>& progress) {
     if (jobs.empty()) return;
     uint64_t total = 1;
@@ -251,9 +255,9 @@ void ReadAll(std::vector<Job>& jobs, std::optional<Clock::time_point> until, con
         threads.emplace_back([&] {
             std::vector<char> buffer(kChunk);
             for (size_t j; (j = next++) < jobs.size() && !stop;) {
-                if (until && Clock::now() > *until) break;
+                if (until && !jobs[j].damaged && Clock::now() > *until) break;
                 const bool went_on = jobs[j].at != 0;
-                Sum(jobs[j], buffer, done, stop, until);
+                Sum(jobs[j], buffer, done, stop, jobs[j].damaged ? std::nullopt : until);
                 // Bad, but the first part is only remembered: judged by the whole file, however long that takes.
                 if (went_on && jobs[j].sum && *jobs[j].sum != kFiles[jobs[j].index].all) {
                     jobs[j].at = 0;
@@ -331,7 +335,10 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
             const auto before = seen != nullptr ? seen->find(known.name) : Seen::iterator();
             if (seen == nullptr || before == seen->end() || before->second != Mark(*found[i])) {
                 jobs.push_back({i, found[i]});
-                if (seen != nullptr && before != seen->end()) GoOnFrom(jobs.back(), before->second);
+                if (seen != nullptr && before != seen->end()) {
+                    GoOnFrom(jobs.back(), before->second);
+                    jobs.back().damaged = before->second == DamagedMark(*found[i]);
+                }
             }
         } else if (size == 0) {
             wrong[i] = "is empty";
@@ -341,6 +348,7 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
             strange[i] = true;
         }
     }
+    std::stable_partition(jobs.begin(), jobs.end(), [](const Job& job) { return job.damaged; });
     ReadAll(jobs, until, progress);
     size_t read = 0;
     for (const Job& job : jobs) {
@@ -353,10 +361,10 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
         if (whole) (*seen)[known.name] = Mark(*job.found);
         else if (!job.read && job.at != 0)
             (*seen)[known.name] = Mark(*job.found) + "|" + std::to_string(job.at) + "|" + std::to_string(job.h);
-        // Damaged: up to its last piece, with a checksum that cannot be right. So the next start reads all of it at once
-        // again and says the same, and does not let the game start because its time was over.
-        else if (job.sum && known.size > kChunk)
-            (*seen)[known.name] = Mark(*job.found) + "|" + std::to_string((known.size - 1) / kChunk * kChunk) + "|0";
+        // So the next start says the same, and does not let the game start because its time was over. (Not for a file
+        // that stops no start: the three seconds hold for that one.)
+        else if ((job.sum || job.damaged) && !Maybe(known.name))
+            (*seen)[known.name] = DamagedMark(*job.found);
         else seen->erase(known.name);
     }
     Damage damage;
