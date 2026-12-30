@@ -417,9 +417,9 @@ not by their names:
 
 Install unpacks the package (in C++, `src/rl_prepare.cpp`: the reader
 `extract_game.py` uses) into `assets` beside the executable, checks that
-`default.xex` is the one this build was recompiled from (the SHA-1 that
-CMake takes from `assets/default.xex` at configure time), and starts the
-game. "Play from where it is" copies nothing and writes the folder into
+`default.xex` is the one this port is made for (the SHA-1 in
+`src/rl_game_files.h`; CMake stops when `assets/default.xex` is another one),
+and starts the game. "Play from where it is" copies nothing and writes the folder into
 `rally.ini` `[Storage] game_path`. It also opens for `--rally_setup`, and
 when the folder `game_path` names is gone.
 

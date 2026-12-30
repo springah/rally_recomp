@@ -11,6 +11,7 @@
 #include "rl_aspect.h"
 #include "rl_commit.h"
 #include "rl_data_folder.h"
+#include "rl_game_files.h"
 #include "rl_hud.h"
 #include "rl_menu.h"
 #include "rl_null_audio.h"
@@ -252,12 +253,7 @@ class RallyApp : public rex::ReXApp {
     // returns. (daytona_recomp's, as are the words it prints.)
     if (REXCVAR_GET(prepare)) {
       const std::filesystem::path data_root = rl_data_folder::InUse().root;
-#ifdef RALLY_XEX_SHA1
-      const std::string expected_xex = RALLY_XEX_SHA1;
-#else
-      const std::string expected_xex;   // a build made without assets/default.xex checks nothing
-#endif
-      const int code = rl_prepare::Run(rex::to_path(REXCVAR_GET(game)), data_root, expected_xex);
+      const int code = rl_prepare::Run(rex::to_path(REXCVAR_GET(game)), data_root, rl_game_files::kGameSha1);
       if (code == 0) rl_settings::WriteNewFile(data_root / "rally.ini");
       rex::FlushAndEndProcess(code);
     }
@@ -401,10 +397,7 @@ class RallyApp : public rex::ReXApp {
     env.version = RALLY_STR(RALLY_VERSION);
     env.native_window = window() ? window()->GetNativeWindowHandle() : nullptr;
     env.gamedata = launcher::ScanGamedata(base_dir);
-#ifdef RALLY_XEX_SHA1
-    // The executable this build's code was made from (CMakeLists.txt hashes assets/default.xex).
-    env.images.push_back({"SEGA Rally Online Arcade (Xbox Live Arcade)", RALLY_XEX_SHA1});
-#endif
+    env.images.push_back({"SEGA Rally Online Arcade (Xbox Live Arcade)", rl_game_files::kGameSha1});
     env.auto_source = rex::to_path(auto_source);
     env.auto_no_copy = REXCVAR_GET(rally_setup_no_copy);
     env.update = rl_updates::Config();

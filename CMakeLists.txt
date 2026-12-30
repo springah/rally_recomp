@@ -308,14 +308,21 @@ if(RECOMP_TEST_HOOKS)
     message(STATUS "rally: RECOMP_TEST_HOOKS is on: not for a release")
 endif()
 
-# The executable the recompiled code was made from, by its SHA-1: the set-up
-# window and --prepare install only that one (any other default.xex would run
-# the wrong code and crash somewhere later). A hash, never the file; a tree
-# configured without assets/default.xex gets no check.
+# The executable the recompiled code was made from, by its SHA-1: the program accepts only that one from the player (any
+# other default.xex would run the wrong code and crash somewhere later). The hash is in the source, so a tree without
+# assets/default.xex has the check too. Where the file is there, it must be that one.
+file(STRINGS "${CMAKE_CURRENT_SOURCE_DIR}/src/rl_game_files.h" RALLY_XEX_SHA1 REGEX "^inline constexpr char kGameSha1")
+string(REGEX REPLACE ".*\"([0-9a-f]+)\".*" "\\1" RALLY_XEX_SHA1 "${RALLY_XEX_SHA1}")
+if(NOT RALLY_XEX_SHA1 MATCHES "^[0-9a-f]+$")
+    message(FATAL_ERROR "rally: no kGameSha1 found in src/rl_game_files.h")
+endif()
+message(STATUS "rally: the program accepts default.xex ${RALLY_XEX_SHA1}")
 if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex")
-    file(SHA1 "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex" RALLY_XEX_SHA1)
-    target_compile_definitions(rally PRIVATE RALLY_XEX_SHA1="${RALLY_XEX_SHA1}")
-    message(STATUS "rally: the set-up window accepts default.xex ${RALLY_XEX_SHA1}")
+    file(SHA1 "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex" RALLY_ASSETS_SHA1)
+    if(NOT RALLY_ASSETS_SHA1 STREQUAL RALLY_XEX_SHA1)
+        message(FATAL_ERROR "rally: assets/default.xex is another version of the game, or damaged (SHA-1 "
+            "${RALLY_ASSETS_SHA1}). This port is made for ${RALLY_XEX_SHA1} only.")
+    endif()
 endif()
 
 target_include_directories(rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
