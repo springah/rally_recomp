@@ -522,11 +522,20 @@ class Runner {
     Finish(files, item.identity.size);
   }
 
-  // The copy came to a file of the player's folder that the system does not give out whole. That says nothing about the
-  // game in it.
-  static rl_prepare::Failure Unreadable(const std::string& what) {
-    return rl_prepare::Failure(what + " in the folder you added could not be read. You may not have permission to read "
-                               "it, another program may have it open, or the drive may be failing. Nothing was changed.");
+  // The copy came to a file or a subfolder of the player's folder that the system does not give out whole. That says
+  // nothing about the game in it. `what` is empty for the folder itself.
+  static rl_prepare::Failure Unreadable(const fs::path& what) {
+    return rl_prepare::Failure((what.empty() ? std::string("The folder you added")
+                                             : what.generic_string() + " in the folder you added") +
+                               " could not be read. You may not have permission to read it, another program may have it "
+                               "open, or the drive may be failing. Nothing was changed.");
+  }
+
+  // Folders the system itself keeps, closed, at the top of a drive: no part of a game that was unpacked there. (Windows
+  // writes the bin's name in more than one way.)
+  static bool IsSystemFolder(const fs::path& path) {
+    const std::string name = Utf8(path.filename());
+    return IEquals(name, "System Volume Information") || IEquals(name, "$RECYCLE.BIN") || IEquals(name, "lost+found");
   }
 
   void InstallFolder(const Item& item) {
@@ -547,24 +556,36 @@ class Runner {
     std::vector<Entry> files;
     uint64_t total = 0;
     std::error_code ec;
-    for (fs::recursive_directory_iterator it(item.path, fs::directory_options::skip_permission_denied, ec), end;
-         !ec && it != end; it.increment(ec)) {
+    fs::path at = item.path;  // the entry looked at last: a folder that cannot be opened is found out behind it
+    for (fs::recursive_directory_iterator it(item.path, ec), end; !ec && it != end; it.increment(ec)) {
       CheckCancel();
+      at = it->path();
+      if (it.depth() == 0 && IsSystemFolder(at)) {
+        it.disable_recursion_pending();
+        continue;
+      }
       std::error_code e2;
       if (!it->is_regular_file(e2)) {
+        if (e2 == std::errc::permission_denied) {
+          throw Unreadable(at.lexically_relative(item.path));
+        }
         continue;
       }
       Entry entry;
       entry.rel = it->path().lexically_relative(item.path);
       entry.size = uint64_t(it->file_size(e2));
       if (e2) {
-        throw Unreadable(entry.rel.generic_string());
+        throw Unreadable(entry.rel);
       }
       total += entry.size;
       files.push_back(std::move(entry));
     }
     if (ec) {
-      throw Unreadable("A subfolder");
+      std::error_code e2;
+      if (at != item.path && !fs::is_directory(at, e2)) {
+        at = at.parent_path();
+      }
+      throw Unreadable(at == item.path ? fs::path() : at.lexically_relative(item.path));
     }
     NeedSpace(total);
     NeedWritable();
@@ -581,7 +602,7 @@ class Runner {
       std::ifstream in(item.path / entry.rel, std::ios::binary);
       std::ofstream out(to, std::ios::binary | std::ios::trunc);
       if (!in) {
-        throw Unreadable(entry.rel.generic_string());
+        throw Unreadable(entry.rel);
       }
       if (!out) {
         throw rl_prepare::Failure("could not copy " + entry.rel.generic_string());
@@ -601,7 +622,7 @@ class Runner {
       }
       // A read that fails looks like the end of the file to the stream; the size tells.
       if (out && (in.bad() || copied < entry.size)) {
-        throw Unreadable(entry.rel.generic_string());
+        throw Unreadable(entry.rel);
       }
       if (!out.flush()) {
         throw rl_prepare::Failure("could not write " + Utf8(to) + " (is the disk full?)");
