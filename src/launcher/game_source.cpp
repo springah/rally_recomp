@@ -432,7 +432,26 @@ class Runner {
     }
   }
 
+  // No folder is taken here that the game will not start from. All of it is read (1.3 GB), as for a package: a start
+  // reads for three seconds at the most, and could find a damaged file only at the one after. In a folder the player
+  // may have changed a file himself, so he is told the way through too. The bar goes from `from` to `to` meanwhile.
+  void RefuseIfDamaged(const fs::path& folder, float from, float to) {
+    progress_.SetCurrent("Checking the game's files");
+    const auto broken = rl_game_files::Look(folder, [this, from, to](double fraction) {
+      CheckCancel();
+      progress_.SetFraction(from + (to - from) * float(fraction));
+    });
+    if (broken) {
+      Note(Level::kInfo, "If you changed this file yourself: the program takes it only when it is started with "
+                         "RL_ANY_GAME_FILES=1 in the environment. That goes for every start of the game, not only for "
+                         "adding the folder.");
+      throw rl_prepare::Failure("This game folder is damaged: " + broken->file + " in it " + broken->wrong +
+                                ". Unpack your game package again, or add the package itself. Nothing was changed.");
+    }
+  }
+
   void PlayInPlace(const Item& item) {
+    RefuseIfDamaged(item.path, 0.0f, 1.0f);
     result_.status = InstallResult::Status::kOk;
     result_.play_root = item.path;
     result_.remember = SamePlace(item.path, opt_.assets_dir) ? InstallResult::Remember::kClear
@@ -505,6 +524,7 @@ class Runner {
 
   void InstallFolder(const Item& item) {
     if (SamePlace(item.path, opt_.assets_dir)) {
+      RefuseIfDamaged(item.path, 0.0f, 1.0f);
       result_.status = InstallResult::Status::kOk;
       result_.play_root = opt_.assets_dir;
       result_.remember = InstallResult::Remember::kClear;
@@ -565,18 +585,7 @@ class Runner {
         throw rl_prepare::Failure("could not write " + Utf8(to) + " (is the disk full?)");
       }
     }
-    // As for a package. In a folder the player may have changed a file himself, so he is told the way through too.
-    progress_.SetCurrent("Checking the game's files");
-    const auto broken = rl_game_files::Look(partial_, [this](double fraction) {
-      CheckCancel();
-      progress_.SetFraction(0.97f + 0.01f * float(fraction));
-    });
-    if (broken) {
-      Note(Level::kInfo, "If you changed this file yourself: start the program with RL_ANY_GAME_FILES=1 in the "
-                         "environment, and add the folder again.");
-      throw rl_prepare::Failure("This game folder is damaged: " + broken->file + " in it " + broken->wrong +
-                                ". Unpack your game package again, or add the package itself. Nothing was changed.");
-    }
+    RefuseIfDamaged(partial_, 0.97f, 0.98f);
     Finish(files.size(), total);
   }
 
