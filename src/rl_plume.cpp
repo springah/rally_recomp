@@ -4453,10 +4453,14 @@ bool LogsBrightness() {
     return on;
 }
 
-void NoBrightnessCount(const std::string& why) {
-    static std::set<std::string> said;
-    if (said.size() < 16 && said.insert(why).second) {
-        REXLOG_WARN("rl_plume: the picture's brightness could not be counted ({}): 1000 pixels is answered instead", why);
+// Said once for each reason (a literal, known by its address): what keeps failing does so at
+// every picture, and its text is made for the first one only.
+template <typename... Args>
+void NoBrightnessCount(fmt::format_string<Args...> why, Args&&... args) {
+    static std::set<const char*> said;
+    if (said.insert(fmt::string_view(why).data()).second) {
+        REXLOG_WARN("rl_plume: the picture's brightness could not be counted ({}): 1000 pixels is answered instead",
+                    fmt::format(why, std::forward<Args>(args)...));
     }
 }
 
@@ -4470,17 +4474,17 @@ void RecordBrightness(const DecodedTexture& t, const plume::RenderViewport& view
     if (frame.count >= kBrightnessViews) return NoBrightnessCount("more views than there is room for");
     const auto it = g_resolved.find(t.base_address);
     if (!t.valid || it == g_resolved.end() || it->second.texture == nullptr) {
-        return NoBrightnessCount(fmt::format("a {}x{} texture of format {} that no resolve made", t.width, t.height, t.format));
+        return NoBrightnessCount("a {}x{} texture of format {} that no resolve made", t.width, t.height, t.format);
     }
     HostImage& picture = it->second;
     // Whatever format the colours are held in, the copy is 8 bits each, as the console's is.
     using F = plume::RenderFormat;
     if (picture.format != F::B8G8R8A8_UNORM && picture.format != F::R16G16B16A16_UNORM && picture.format != F::R16G16B16A16_FLOAT) {
-        return NoBrightnessCount(fmt::format("a picture of format {}", uint32_t(picture.format)));
+        return NoBrightnessCount("a picture of format {}", uint32_t(picture.format));
     }
     const float x = g_query_region[0], y = g_query_region[1], w = g_query_region[2], h = g_query_region[3];
     if (!(x >= 0.0f && y >= 0.0f && w > 0.0f && h > 0.0f && x + w <= 1.001f && y + h <= 1.001f)) {
-        return NoBrightnessCount(fmt::format("a view at {:g},{:g} of {:g}x{:g}", x, y, w, h));
+        return NoBrightnessCount("a view at {:g},{:g} of {:g}x{:g}", x, y, w, h);
     }
     if (frame.buffer == nullptr) {
         frame.buffer = g_device->createBuffer(plume::RenderBufferDesc::ReadbackBuffer(kBrightnessBytes * kBrightnessViews));
@@ -4502,8 +4506,16 @@ void RecordBrightness(const DecodedTexture& t, const plume::RenderViewport& view
     c.range = constants[1];
     c.pixels = viewport.width * w * viewport.height * h;
     Transition(g_brightness_picture, plume::RenderTextureLayout::COLOR_WRITE);
+    const plume::RenderFramebuffer* fb = FramebufferFor(g_brightness_picture.texture.get(), nullptr);
+    if (std::exchange(g_brightness_picture.fresh, false)) {
+        // D3D12 wants a new target cleared before the first draw into it.
+        g_cmd->setFramebuffer(fb);
+        g_cmd->clearColor(0, plume::RenderColor(0.0f, 0.0f, 0.0f, 1.0f));
+        g_bound_fb = nullptr;
+        g_fb_dirty = true;
+    }
     const float part[4] = {x, y, w, h};
-    if (!Blit(picture, FramebufferFor(g_brightness_picture.texture.get(), nullptr), kColorFormat,
+    if (!Blit(picture, fb, kColorFormat,
               plume::RenderViewport(0.0f, 0.0f, float(c.width), float(c.height)), part, 1.0f, true)) {
         return NoBrightnessCount("the copy could not be drawn");
     }
