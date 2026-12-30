@@ -565,6 +565,18 @@ class Runner {
         throw rl_prepare::Failure("could not write " + Utf8(to) + " (is the disk full?)");
       }
     }
+    // As for a package. In a folder the player may have changed a file himself, so he is told the way through too.
+    progress_.SetCurrent("Checking the game's files");
+    const auto broken = rl_game_files::Look(partial_, [this](double fraction) {
+      CheckCancel();
+      progress_.SetFraction(0.97f + 0.01f * float(fraction));
+    });
+    if (broken) {
+      Note(Level::kInfo, "If you changed this file yourself: start the program with RL_ANY_GAME_FILES=1 in the "
+                         "environment, and add the folder again.");
+      throw rl_prepare::Failure("This game folder is damaged: " + broken->file + " in it " + broken->wrong +
+                                ". Unpack your game package again, or add the package itself. Nothing was changed.");
+    }
     Finish(files.size(), total);
   }
 
