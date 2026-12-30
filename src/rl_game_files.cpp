@@ -1,4 +1,4 @@
-// Are the game's data files whole? See rl_game_files.h.
+// Are the game's files whole? See rl_game_files.h.
 //
 // This program runs one default.xex only (kGameSha1), and the package that one comes
 // from has one set of data files: the table. A file somebody changed on purpose
@@ -9,7 +9,9 @@
 //   any other size                            not known: one line in the log, and the game starts
 // It can be wrong about a changed file that came out at the original's size, or shorter with the same beginning.
 // So the message names the way through, RL_ANY_GAME_FILES=1.
-// Nothing is refused beside another default.xex, nor for a file that the game may never ask for (kMaybe).
+// Nothing is refused for a file that the game may never ask for (kMaybe).
+// Before a start default.xex itself has to be that one too (EndIfDamaged). Look does not ask for it: the set-up window
+// and --prepare compare it themselves, with words of their own.
 //
 // The files are 1.3 GB, too much to read at every start. What was read and found whole is remembered with its size and
 // date, and read again only when one of the two has changed. A file that a start had no time to finish is remembered with
@@ -302,8 +304,24 @@ std::optional<bool> BeginsAlike(const Known& known, const Found& found) {
     return head.size() < kHead || Checksum(kHead, head.data(), kHead) == known.head;
 }
 
-bool KnownGame(const fs::path& root) {
-    return rally::launcher::Sha1OfFile(root / "default.xex") == kGameSha1;
+// The game's program file itself, before a start. One that is not there or cannot be read is no damage: the start goes on
+// and says what it makes of it.
+std::optional<Damage> LookAtProgram(const fs::path& root) {
+    std::error_code ec;
+    if (!fs::is_regular_file(root / "default.xex", ec)) return std::nullopt;
+    const std::string sha1 = rally::launcher::Sha1OfFile(root / "default.xex");
+    if (sha1 == kGameSha1) return std::nullopt;
+    if (sha1.empty()) {
+        REXLOG_WARN("game files: default.xex not looked at, it cannot be read");
+        return std::nullopt;
+    }
+    REXLOG_ERROR("game files: default.xex is damaged or is not the game this program runs (its SHA-1 is {}, not {})", sha1,
+                 kGameSha1);
+    if (AnyAllowed()) {
+        REXLOG_WARN("game files: let through all the same, by RL_ANY_GAME_FILES=1 (default.xex)");
+        return std::nullopt;
+    }
+    return Damage{"default.xex", "is damaged or is not the game this program runs", 1};
 }
 
 // `seen` may be null: everything is read. `unread`: as for Look, may be null.
@@ -410,10 +428,6 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
                 std::chrono::duration_cast<std::chrono::milliseconds>(took).count(), read, kCount,
                 read == jobs.size() ? "" : ", " + std::to_string(jobs.size() - read) + " left for the next start");
     if (damage.count == 0) return std::nullopt;
-    if (!KnownGame(root)) {
-        REXLOG_WARN("game files: this default.xex is not the one they are known for, so they are left as they are");
-        return std::nullopt;
-    }
     if (AnyAllowed()) {
         REXLOG_WARN("game files: let through all the same, by RL_ANY_GAME_FILES=1 ({} not as the original)", damage.count);
         return std::nullopt;
@@ -436,18 +450,30 @@ void EndIfDamaged(const fs::path& root, const fs::path& seen_file) {
     // The window stands still meanwhile. The first start reads for about a second; where it takes much longer (a hard
     // disk) the next starts go on with it.
     const auto until = Clock::now() + std::chrono::seconds(3);
-    Seen seen = ReadSeen(seen_file, root);
-    const Seen before = seen;
-    const std::optional<Damage> damage = LookAt(root, &seen, until, {}, nullptr);
-    if (seen != before) WriteSeen(seen_file, root, seen);
+    // The program file first: the data files are known for that one only.
+    std::optional<Damage> damage = LookAtProgram(root);
+    const bool program = damage.has_value();
+    if (!damage) {
+        Seen seen = ReadSeen(seen_file, root);
+        const Seen before = seen;
+        damage = LookAt(root, &seen, until, {}, nullptr);
+        if (seen != before) WriteSeen(seen_file, root, seen);
+    }
     if (!damage) return;
-    std::string text = "SEGA Rally Online Arcade did not start: a file of the game " + damage->wrong + ".\n\n" +
+    std::string text = std::string("SEGA Rally Online Arcade did not start: ") +
+                       (program ? "the game's program file " : "a file of the game ") + damage->wrong + ".\n\n" +
                        damage->file + "\nin " + rex::path_to_utf8(root) + "\n";
     if (damage->count > 1) text += "(and " + std::to_string(damage->count - 1) + " more: the log names them)\n";
     text += "\nUnpack the game again: rename the file default.xex in that folder and start the game. Its set-up window "
             "then opens and takes your game package. The files that were there are kept (in a folder named game.before, if "
-            "they were replaced). Your settings and saves stay.\n\nIf you changed this file yourself, or want to start all the same: start the "
-            "game with RL_ANY_GAME_FILES=1 in the environment, at every start.";
+            "they were replaced). Your settings and saves stay.";
+    // Another default.xex may also come out of the player's own package: then unpacking it again is no help.
+    if (program) {
+        text += "\n\nIf the set-up window then says that your game files are another version, this program is not made for "
+                "them. To start all the same, give default.xex its name back first.";
+    }
+    text += "\n\nIf you changed this file yourself, or want to start all the same: start the game with "
+            "RL_ANY_GAME_FILES=1 in the environment, at every start.";
     REXLOG_WARN("game files: the game does not start. Unpack it again, or start it with RL_ANY_GAME_FILES=1 in the "
                 "environment, if you changed the file yourself");
     rex::ShowOrLogMessageBox(rex::SimpleMessageBoxType::Error, text);

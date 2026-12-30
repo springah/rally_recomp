@@ -81,10 +81,12 @@ bool SamePlace(const fs::path& a, const fs::path& b) {
 struct CancelledError {};
 
 std::string HashFile(const fs::path& path, const std::atomic<bool>* cancel) {
-  std::ifstream in(path, std::ios::binary);
-  if (!in) {
+  std::ifstream in(path, std::ios::binary | std::ios::ate);
+  const std::streamoff size = in ? std::streamoff(in.tellg()) : -1;
+  if (size < 0 || !in.seekg(0)) {
     return {};
   }
+  std::streamoff hashed = 0;
   Sha1 sha;
   std::vector<char> buf(kChunk);
   for (;;) {
@@ -97,6 +99,11 @@ std::string HashFile(const fs::path& path, const std::atomic<bool>* cancel) {
       break;
     }
     sha.Update(reinterpret_cast<const uint8_t*>(buf.data()), size_t(got));
+    hashed += got;
+  }
+  // A read that fails looks like the end of the file to the stream; the size tells.
+  if (in.bad() || hashed != size) {
+    return {};
   }
   const auto digest = sha.Finish();
   return Hex(digest.data(), digest.size());
@@ -322,7 +329,9 @@ class Runner {
     item.label = label;
     item.xex_sha1 = HashFile(dir / "default.xex", &progress_.cancel);
     item.temporary = temporary;
-    progress_.Say("found a game folder: " + label + (Known(item.xex_sha1) ? "" : " (another version)"));
+    progress_.Say("found a game folder: " + label + (Known(item.xex_sha1)     ? ""
+                                                     : item.xex_sha1.empty() ? " (its default.xex cannot be read)"
+                                                                             : " (another version)"));
     items_.push_back(std::move(item));
   }
 
@@ -408,6 +417,9 @@ class Runner {
       }
     }
     if (chosen == nullptr) {
+      if (items_.front().xex_sha1.empty()) {
+        throw Unreadable("default.xex");  // which version it is cannot be told
+      }
       Refuse(items_.front().xex_sha1, items_.front().label);
       return;
     }

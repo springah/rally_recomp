@@ -1,6 +1,6 @@
-// The game's own data files, looked at before the game starts. One that is missing or damaged ends or
-// crashes the game without a word on the screen. So the program says which file it is and what to do, and
-// ends. See rl_game_files.cpp.
+// The game's own files, looked at before the game starts. A data file that is missing or damaged ends or
+// crashes the game without a word on the screen, and a default.xex that is damaged can end the start in the
+// same way. So the program says which file it is and what to do, and ends. See rl_game_files.cpp.
 #pragma once
 
 #include <filesystem>
@@ -24,7 +24,7 @@ struct Damage {
     int count = 0;       // how many
 };
 
-// Reads every file in `root`, the folder that holds default.xex (1.3 GB), and logs what it finds. An
+// Reads every data file in `root`, the folder that holds default.xex (1.3 GB), and logs what it finds. An
 // answer only when the game cannot run on them. What is only unusual (a file of another size that is
 // not a cut short one) is a line in the log. Told as it goes: 0..1. Throws only what `progress` throws.
 // "Nothing wrong" and "could not look" have the same answer. Who has to tell them apart asks for `unread`: the
@@ -35,9 +35,10 @@ std::optional<Damage> Look(const std::filesystem::path& root, const std::functio
 // RL_ANY_GAME_FILES=1 in the environment: the player wants his game files as they are.
 bool AnyAllowed();
 
-// Before a start: with damage, the message, and the program ends with kDamaged. Names and sizes are
-// looked at every time; a file is read only when it is not the one that was found whole before, which
-// `seen` (a file of the port's own, in the cache folder) keeps by size and date.
+// Before a start: with damage, the message, and the program ends with kDamaged. default.xex itself has to be
+// the one above, and is read at every start. Of the data files, names and sizes are looked at every time; one
+// is read only when it is not the one that was found whole before, which `seen` (a file of the port's own, in
+// the cache folder) keeps by size and date.
 void EndIfDamaged(const std::filesystem::path& root, const std::filesystem::path& seen);
 
 }  // namespace rl_game_files

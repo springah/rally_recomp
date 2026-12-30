@@ -30,7 +30,8 @@ python3 scripts/extract_game.py <package>
 This unpacks the package into `extracted/` (the game data root for a
 build-folder run, passed as `--game_data_root=extracted`) and copies the
 executable to `assets/default.xex` (the codegen input). `game/`, `extracted/`
-and `assets/` are gitignored.
+and `assets/` are gitignored. The script does not compare `default.xex` with the
+one this port is made for: CMake does before a build, and the game at every start.
 
 The package this tree was prepared against: title `58410AC2`, media ID
 `210F5728`, version 0.0.0.2, 1,314,652,160 bytes, sha256
@@ -468,11 +469,12 @@ the path is checked.
 
 **A damaged copy of the game** (`src/rl_game_files.cpp`): the game's data files
 under `Resources` are compared with a table of sizes and checksums before each
-start. One that is missing, empty, cut short or damaged is named in a message, and
-the start ends with exit code 23; `--prepare` unpacks such a copy again, and
-refuses a package that is damaged inside, as the set-up window does with a package
+start, and `default.xex` with its SHA-1 in `src/rl_game_files.h`. A data file that is
+missing, empty, cut short or damaged is named in a message, and so is any other
+`default.xex`; the start ends with exit code 23. `--prepare` unpacks such a copy
+again, and refuses a package that is damaged inside, as the set-up window does with a package
 and with an unpacked folder.
-`RL_ANY_GAME_FILES=1` starts it all the same, and is needed at every start. The files are 1.3 GB, so a start reads
+`RL_ANY_GAME_FILES=1` starts it all the same, and is needed at every start. The data files are 1.3 GB, so a start reads
 only those it has not found whole before: `cache/rally_game_files.txt` has their
 sizes and dates (delete it to have them all read again). A start stops reading after
 three seconds and the next one goes on (a slow drive, or a virus scanner that looks
