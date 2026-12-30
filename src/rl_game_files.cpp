@@ -319,6 +319,13 @@ std::optional<Damage> LookAt(const fs::path& root, Seen* seen, std::optional<Clo
             continue;
         }
         found[i] = &it->second;
+        // The folder's listing can be behind (a file with a second name, a hard link): the file itself is asked before
+        // it is called anything but whole.
+        if (it->second.size != int64_t(known.size)) {
+            std::error_code e2;
+            const uintmax_t itself = fs::file_size(it->second.path, e2);
+            if (!e2) it->second.size = int64_t(itself);
+        }
         const int64_t size = found[i]->size;
         if (size == int64_t(known.size)) {
             const auto before = seen != nullptr ? seen->find(known.name) : Seen::iterator();
