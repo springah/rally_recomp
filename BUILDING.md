@@ -10,7 +10,7 @@ explains each of them at more length.
 | CMake | 3.25+ | |
 | Ninja | any | `winget install Ninja-build.Ninja` |
 | LLVM / clang | 20+ (validated on 22) | The build uses the **clang++** (GNU) driver targeting the MSVC ABI |
-| Git + Bash | any | `scripts/regen.sh` is a bash script |
+| Git + Bash | any | `scripts/regen.sh` is a bash script; on Windows CMake applies the SDK's patch to SDL with git |
 | Python 3 | any | `scripts/extract_game.py` |
 
 **Windows:** the clang++ build targets `x86_64-pc-windows-msvc`, so it needs the
@@ -75,7 +75,7 @@ The [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) is a submodule at
 `unified/main`). This game needs two changes of it: the `physical_alloc_slack`
 setting (`02c6106`), and repeating timers that hold their period on Windows,
 without which a race runs at about half speed (`a42ceee`). An SDK without the
-second builds and runs, too slowly. The commit this repository pins, `36e940c`, has
+second builds and runs, too slowly. The commit this repository pins, `ad79de7`, has
 both, and the wheel force calls this game uses, without which the port does not
 build. Set `REXSDK_DIR` at configure time to build against another checkout.
 
