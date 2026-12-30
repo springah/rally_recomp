@@ -4542,7 +4542,7 @@ void ReadBrightness(uint32_t slot) {
             for (uint32_t x = 0; x < c.width; ++x) {
                 // The shader's own weights and test; the bytes are blue, green, red, alpha.
                 const float above =
-                    (row[4 * x + 2] * 0.2989f + row[4 * x + 1] * 0.587f + row[4 * x] * 0.114f) / 255.0f - c.from;
+                    (row[4 * x + 2] * 0.299f + row[4 * x + 1] * 0.587f + row[4 * x] * 0.114f) / 255.0f - c.from;
                 inside += uint32_t(above >= 0.0f) & uint32_t(c.range - above >= 0.0f);
             }
         }
