@@ -575,6 +575,15 @@ class RallyApp : public rex::ReXApp {
     if (config.gpu_plugin.empty()) {
       config.gpu_plugin = "plume";
     }
+#ifndef RALLY_EMULATED_GPU
+    // An old shortcut may still ask for the emulated renderer. The SDK would refuse to
+    // start; the game can be played all the same, so it is, and the log says how.
+    if (config.gpu_plugin == "xenos") {
+      REXLOG_WARN("--gpu_plugin=xenos: the emulated renderer is not in this build. The game is drawn by its native "
+                  "renderer, as without --gpu_plugin=xenos, which can be left out");
+      config.gpu_plugin = "plume";
+    }
+#endif
     // plume: the native renderer. That plugin keeps the game running and draws
     // nothing; src/rl_plume.cpp draws.
     rl_plume::SetEnabled(config.gpu_plugin == "plume");

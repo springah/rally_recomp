@@ -401,8 +401,8 @@ through the emulated GPU instead. That one takes `internal_resolution_scale` and
 dialog, not the port's menu.
 
 CMake remembers the option, also when `build.ps1` builds: go back with
-`-DRALLY_EMULATED_GPU=OFF` and build again. `scripts/stage_release.ps1` refuses a
-build that has it on.
+`-DRALLY_EMULATED_GPU=OFF` and build again. In a build without it
+`--gpu_plugin=xenos` changes nothing: the native renderer draws, and the log says so.
 
 ## Run
 
