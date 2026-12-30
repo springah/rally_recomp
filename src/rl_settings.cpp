@@ -157,6 +157,7 @@ void PickInternalResolution(int scale) {
   rl_plume::SetInternalResolutionScale(InForce().scale);
 }
 
+#ifdef RALLY_EMULATED_GPU
 void TellEmulatedRenderer() {
   // It has no "window's size"; that stays at 1. Its filtering counts 1 = 1:1 to
   // 5 = 16:1, 0 = none, -1 = what the game asks for (its own default is 4:1).
@@ -169,6 +170,7 @@ void TellEmulatedRenderer() {
     REXLOG_WARN("the emulated renderer: {} = {}, from rally.ini", name, value);
   }
 }
+#endif
 
 namespace {
 
@@ -949,9 +951,8 @@ void RemoveOldLogs() {
 }
 
 void OnPostSetup() {
-  // Under --gpu_plugin=plume the emulated renderer's "vsync" cvar may not exist (Linux
-  // builds load it as a plugin only); make one, so that there is a setting of that name in every
-  // build.
+  // The "vsync" cvar comes with the emulated renderer, which an ordinary build does not have
+  // (RALLY_EMULATED_GPU); make one, so that there is a setting of that name in every build.
   if (rex::cvar::GetFlagInfo("vsync") == nullptr) {
     g_native_vsync = g_ini_vsync;
     rex::cvar::FlagEntry entry;

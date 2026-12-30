@@ -1,4 +1,4 @@
-// The native renderer (the default; --gpu_plugin=xenos for the emulated one).
+// The native renderer.
 //
 // Driven by the game's own D3D9 calls through the hooks in rl_d3d9_trace.cpp,
 // with the state read from the D3D device structure (see rl_shadow.cpp and

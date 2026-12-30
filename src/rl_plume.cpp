@@ -6214,7 +6214,7 @@ void Report() {
 
 void SetEnabled(bool on) {
     g_enabled.store(on, std::memory_order_release);
-    if (on) REXLOG_WARN("rl_plume: the native renderer draws this run (--gpu_plugin=xenos for the emulated one)");
+    if (on) REXLOG_WARN("rl_plume: the native renderer draws this run");
 }
 
 bool Enabled() { return g_enabled.load(std::memory_order_acquire); }

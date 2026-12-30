@@ -44,7 +44,7 @@ endif()
 # static libraries and linked WHOLE into rally.exe, with the static C runtime
 # (/MT) and Tracy off. All of this has to be decided before the SDK is added
 # (generated/rexglue.cmake). Turn the option off for rally.exe + rexruntime.dll
-# + rexgpu-xenos.dll with the DLL C runtime. Same switch and shape as
+# + rexgpu-plume.dll with the DLL C runtime. Same switch and shape as
 # daytona_recomp's DAYTONA_STATIC_RUNTIME. Linux keeps the shared libraries.
 if(WIN32)
     option(RALLY_STATIC_RUNTIME "Link the SDK runtime and GPU plugin statically into rally.exe (one exe, no DLLs)" ON)
@@ -88,7 +88,6 @@ set(RALLY_SOURCES
     src/rl_plume.cpp
     src/rl_plume_surface.cpp
     src/rl_settings.cpp
-    src/rl_settings_rows.cpp
     src/rl_shader_build.cpp
     src/rl_frame_rate.cpp
     src/rl_aspect.cpp
@@ -195,9 +194,23 @@ set_target_properties(rexgpu-plume PROPERTIES
 )
 target_link_libraries(rexgpu-plume PRIVATE rexruntime)
 
-# The native renderer (plume) is the default; the emulated one (--gpu_plugin=xenos)
-# stays in as the reference it is checked against.
-rexglue_setup_target(rally GPU_PLUGINS xenos plume)
+# The native renderer (plume) draws the game. The SDK's emulated GPU
+# (--gpu_plugin=xenos) is the reference it is checked against, and only in a build
+# made for that: -DRALLY_EMULATED_GPU=ON. Without it the emulated GPU is neither built
+# nor linked. scripts/stage_release.ps1 refuses a build that has it.
+option(RALLY_EMULATED_GPU "Build the SDK's emulated GPU in too, for --gpu_plugin=xenos (developers only, never for a release)" OFF)
+if(RALLY_EMULATED_GPU)
+    rexglue_setup_target(rally GPU_PLUGINS xenos plume)
+    # The SDK's own settings screen, which only the emulated renderer shows.
+    target_sources(rally PRIVATE src/rl_settings_rows.cpp)
+    # These two files only: a definition for the whole target would compile the game's code again.
+    set_property(SOURCE src/main.cpp src/rl_settings.cpp APPEND PROPERTY COMPILE_DEFINITIONS RALLY_EMULATED_GPU)
+    message(STATUS "rally: RALLY_EMULATED_GPU is on: not for a release")
+else()
+    rexglue_setup_target(rally GPU_PLUGINS plume)
+    # The SDK has it as a target all the same: a build of everything passes it by.
+    set_target_properties(rexgpu-xenos PROPERTIES EXCLUDE_FROM_ALL ON)
+endif()
 # The SDK's rex_app.cpp puts up a message box when a launch fails. Through
 # ShowOrLogMessageBox (src/main.cpp) an unattended run gets it in its log instead
 # (RECOMP_NO_BOXES).

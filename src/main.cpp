@@ -1,9 +1,9 @@
 // SEGA Rally Online Arcade (XBLA) - ReXGlue static recompilation
 // Title ID: 58410AC2
 //
-// The game is drawn by the port's native renderer (src/rl_plume.cpp) by
-// default. The SDK's emulated GPU (--gpu_plugin=xenos) stays as the reference
-// the native renderer is checked against, as in daytona_recomp.
+// The game is drawn by the port's native renderer (src/rl_plume.cpp). The SDK's
+// emulated GPU (--gpu_plugin=xenos), the reference the native renderer is checked
+// against, is only in a developer's build (RALLY_EMULATED_GPU, CMakeLists.txt).
 
 #include "rally_init.h"
 #include "launcher/launcher_dialog.h"
@@ -21,7 +21,9 @@
 #include "rl_prepare.h"
 #include "rl_settings.h"
 #include "rl_frame_rate.h"
+#ifdef RALLY_EMULATED_GPU
 #include "rl_settings_rows.h"
+#endif
 #include "rl_start_hint.h"
 #include "rl_stick.h"
 #include "rl_timing_probe.h"
@@ -432,7 +434,8 @@ class RallyApp : public rex::ReXApp {
   }
 
   // "Save to config" of the SDK's own settings screen (emulated renderer only):
-  // back into rally.ini, each setting in its own section.
+  // back into rally.ini, each setting in its own section. Here in every build: the
+  // SDK's own version of this would write its plain list over the player's file.
   bool OnSaveSettings() override { return rl_settings::Save(config_path_copy_); }
 
   // The window's close button or Alt+F4 with the settings menu open: its changes
@@ -458,9 +461,11 @@ class RallyApp : public rex::ReXApp {
       rl_pause::SetAudioSystem(static_cast<rex::audio::AudioSystem*>(rt->audio_system()));
     }
     if (!rl_plume::Enabled() || imgui_drawer() != nullptr || window() == nullptr) {
+#ifdef RALLY_EMULATED_GPU
       rl_settings::InstallOverlayRows();
-      StartKeyTest();
       StartClickTest();
+#endif
+      StartKeyTest();
       return;
     }
     EnsureOverlayStack();   // made already when the set-up window was shown
@@ -566,23 +571,24 @@ class RallyApp : public rex::ReXApp {
 
   void OnPreSetup(rex::RuntimeConfig& config) override {
     // Since the SDK's GPU-plugin split an empty gpu_plugin means "no GPU":
-    // the native renderer unless the command line named one, as in
-    // daytona_recomp. --gpu_plugin=xenos still gives the emulated renderer,
-    // the reference the native one is checked against.
+    // the native renderer unless the command line named one, as in daytona_recomp.
     if (config.gpu_plugin.empty()) {
       config.gpu_plugin = "plume";
     }
-    // The game leaves texture fetch constants of the "invalid" type bound
-    // (about 70 warnings a second on the attract screen); the emulated GPU
-    // refuses such a draw unless told otherwise. Same setting as daytona_recomp.
-    rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
     // plume: the native renderer. That plugin keeps the game running and draws
     // nothing; src/rl_plume.cpp draws.
     rl_plume::SetEnabled(config.gpu_plugin == "plume");
+#ifdef RALLY_EMULATED_GPU
     if (config.gpu_plugin == "xenos") {
+      // (scripts/stage_release.ps1 knows a build with the emulated renderer by this line.)
       REXLOG_WARN("--gpu_plugin=xenos: drawn by the emulated renderer, not the native one");
       rl_settings::TellEmulatedRenderer();
+      // The game leaves texture fetch constants of the "invalid" type bound
+      // (about 70 warnings a second on the attract screen); the emulated GPU
+      // refuses such a draw unless told otherwise. Same setting as daytona_recomp.
+      rex::cvar::SetFlagByName("gpu_allow_invalid_fetch_constants", "true");
     }
+#endif
     // Sound: the SDK's SDL back end, but silent instead of dead when no
     // playback device opens (rl_null_audio.h says why the game would end).
     // RL_NOAUDIO=1 never opens a device: for unattended runs.
@@ -731,6 +737,7 @@ class RallyApp : public rex::ReXApp {
     }).detach();
   }
 
+#ifdef RALLY_EMULATED_GPU
   // RL_CLICK_TEST=<seconds>:<x>,<y>, with the emulated renderer: one click at that
   // place of the SDK's settings screen, handed to its ImGui here in the program.
   // Nothing is sent to any window and the mouse does not move.
@@ -753,6 +760,7 @@ class RallyApp : public rex::ReXApp {
       }
     }).detach();
   }
+#endif
 
   // F11 is remembered for the next start, as in daytona_recomp: only that one line
   // of rally.ini is written, when the window really went into or out of fullscreen

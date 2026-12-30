@@ -136,11 +136,10 @@ publishing. The version is `project(rally VERSION ...)` in `CMakeLists.txt`.
 
 ## The native renderer
 
-The game is drawn by the native renderer, `src/rl_plume.cpp`, by default: the
-boot screens, the title, the menus and a race. `--gpu_plugin=xenos` on the
-command line draws through the SDK's emulated GPU instead, the reference the
-native renderer is checked against; it takes `internal_resolution_scale` and
-`anisotropic_filtering` from `rally.ini` too. See `docs/NOTES_native_renderer_plan.md`.
+The game is drawn by the native renderer, `src/rl_plume.cpp`: the boot screens,
+the title, the menus and a race. An ordinary build, and a release, has no other.
+See `docs/NOTES_native_renderer_plan.md`, and "The emulated renderer" below for the
+other one a developer can build in.
 
 It needs the game's shaders translated, on the machine that has the game. The
 game does that itself: XenosRecomp's translator is built in
@@ -391,15 +390,28 @@ Switches for looking into the native renderer (environment variables):
 through the gamma ramp, and depth as bytes); after editing it,
 `python scripts/gen_blit_blobs.py <dxc.exe>` rewrites `src/rl_blit_blobs.h`.
 
+## The emulated renderer (developers only)
+
+The SDK's emulated GPU is the reference the native renderer is checked against. It
+is only in a build made for that:
+`cmake --preset win-amd64-release -DRALLY_EMULATED_GPU=ON`, then build. Such a build
+still draws with the native renderer; `--gpu_plugin=xenos` on the command line draws
+through the emulated GPU instead. That one takes `internal_resolution_scale` and
+`anisotropic_filtering` from `rally.ini` too, and F4 opens the SDK's own settings
+dialog, not the port's menu.
+
+CMake remembers the option, also when `build.ps1` builds: go back with
+`-DRALLY_EMULATED_GPU=OFF` and build again. `scripts/stage_release.ps1` refuses a
+build that has it on.
+
 ## Run
 
 ```sh
 out/build/win-amd64-release/rally.exe --game_data_root=extracted
 ```
 
-This draws with the native renderer; add `--gpu_plugin=xenos` for the
-emulated one. A copy of the executable with the game data in an `assets`
-folder beside it runs with no arguments.
+A copy of the executable with the game data in an `assets` folder beside it runs
+with no arguments.
 
 ### First start without the game in place: the set-up window
 

@@ -65,7 +65,7 @@ void PickInternalResolution(int scale);
 const char* NewFileAspect();
 // RallyApp::OnPreSetup under --gpu_plugin=xenos: the emulated renderer's own settings
 // for internal_resolution_scale and anisotropic_filtering. One named on the command
-// line stays.
+// line stays. (Only in a build with that renderer, RALLY_EMULATED_GPU.)
 void TellEmulatedRenderer();
 
 // RallyApp::OnPostSetup: makes the "vsync" setting if no renderer plugin did, and
