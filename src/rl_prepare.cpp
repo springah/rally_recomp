@@ -264,6 +264,36 @@ void ExtractFile(const fs::path& package, const Entry& entry, const fs::path& de
 
 }  // namespace
 
+fs::path FreeName(const fs::path& folder) {
+    fs::path name = folder / "game.before";
+    for (int i = 2; fs::exists(fs::symlink_status(name)); ++i) name = folder / ("game.before." + std::to_string(i));
+    return name;
+}
+
+std::string KeptText(const fs::path& before) {
+    return "The game files that were there are kept in " + Utf8(before) +
+           ". You can delete that folder (about 1.3 GB) once the game runs.";
+}
+
+void Rename(const fs::path& from, const fs::path& to) {
+    std::error_code ec;
+    fs::rename(from, to, ec);
+    if (!ec) return;
+    std::string text = "could not move " + Utf8(from) + " to " + Utf8(to) + " (" + ec.message() + ").";
+#if defined(_WIN32)
+    // Only Windows holds a file or folder in its place because a program has it open, and it says so with these. But
+    // "access is denied" is also what it says of a folder that would go to another drive (assets can be a link to one).
+    const bool can_be_open = ec.value() == ERROR_ACCESS_DENIED || ec.value() == ERROR_SHARING_VIOLATION ||
+                             ec.value() == ERROR_LOCK_VIOLATION;
+    std::error_code ignored;
+    if (can_be_open && fs::canonical(from.parent_path(), ignored).root_name() ==
+                           fs::canonical(to.parent_path(), ignored).root_name()) {
+        text += " Close every program that has a file of the game open, then try again.";
+    }
+#endif
+    throw Failure(text);
+}
+
 uint64_t FreeBytes(std::filesystem::path path) {
     // RL_SETUP_FREE_BYTES=<n>: as if the disk had only that many bytes free, a
     // test of the "not enough free disk space" message without filling a disk.
@@ -488,7 +518,7 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
                                   : "Could not write to " + Utf8(data_root) +
                                         ". Is it read-only, full, or on a drive that is not connected?");
     }
-    // What a run that was cut short left behind. Only a run holding the lock
+    // What a run that was cut short left behind (game.old: one of v0.1.3 or older). Only a run holding the lock
     // gets here, so no other one is still writing it. A run stopped while it
     // swapped the finished game.partial in for game/ is finished here.
     fs::remove_all(old);
@@ -552,11 +582,16 @@ int Unpack(const fs::path& package, const fs::path& data_root, const std::string
         fs::remove_all(partial, ignored);   // a failed unpack leaves nothing behind
         throw;
     }
-    // Two renames, so game/ is always either the old unpack or the new one in
-    // full, never half deleted with its marker still there.
-    if (fs::exists(game)) fs::rename(game, old);
-    fs::rename(partial, game);
-    fs::remove_all(old);
+    // Two renames, so game/ is always either what was there or the new unpack in
+    // full. What was there may hold files the player changed: never deleted.
+    if (fs::exists(game) && !fs::is_empty(game)) {
+        const fs::path before = FreeName(data_root);
+        Rename(game, before);
+        std::printf("%s\n", KeptText(before).c_str());
+    } else if (fs::exists(game)) {
+        fs::remove(game);
+    }
+    Rename(partial, game);
     std::printf("Extracted %zu files to %s\n", extracted, Utf8(game).c_str());
     Progress(1.0, "Ready to play");
     return 0;

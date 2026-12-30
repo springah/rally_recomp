@@ -419,7 +419,8 @@ Install unpacks the package (in C++, `src/rl_prepare.cpp`: the reader
 `extract_game.py` uses) into `assets` beside the executable, checks that
 `default.xex` is the one this port is made for (the SHA-1 in
 `src/rl_game_files.h`; CMake stops when `assets/default.xex` is another one),
-and starts the game. "Play from where it is" copies nothing and writes the folder into
+and starts the game. Game files it replaces are kept in a folder `game.before`
+beside `assets`. "Play from where it is" copies nothing and writes the folder into
 `rally.ini` `[Storage] game_path`. It also opens for `--rally_setup`, and
 when the folder `game_path` names is gone.
 
@@ -433,7 +434,8 @@ rally.exe --data_root=<folder>
 The first unpacks into `<folder>/game` and checks it, printing
 `progress <0-1> <text>` lines and `error: <reason>` (exit code 1) when it
 cannot; the second plays from there, with `rally.ini`, `cache`, `logs` and the
-saves (`saves`) in that folder too.
+saves (`saves`) in that folder too. A `game` folder that `--prepare` replaces is
+always kept, as `<folder>/game.before` (`game.before.2`, ... when that is taken).
 
 This is how RecompLauncher sets the game up; [`recomplauncher.json`](recomplauncher.json),
 which every release zip carries, tells it so. It also sets two variables. The

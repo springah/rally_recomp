@@ -67,9 +67,19 @@ size_t UnpackPackage(const std::filesystem::path& package, const std::filesystem
 // `--prepare` with the same package finds it done.
 void WriteMarker(const std::filesystem::path& game, const Identity& identity);
 
+// Where game files that are replaced are kept, by --prepare and the set-up window: a name in `folder` that
+// nothing has yet (game.before, game.before.2, ...), and the words that tell the player.
+std::filesystem::path FreeName(const std::filesystem::path& folder);
+std::string KeptText(const std::filesystem::path& before);
+
+// Moves a file or folder on its own drive. Throws Failure when it cannot: the system's reason,
+// and what to do when an open file can be the cause.
+void Rename(const std::filesystem::path& from, const std::filesystem::path& to);
+
 // rally --prepare. Prints `progress <0-1> <text>` lines on stdout as it goes
 // and the reason on stderr when it fails. `package` may be empty when the game
 // is already unpacked: a rerun after an update finds it and exits at once.
+// A folder that is replaced is always kept, as <data_root>/game.before.
 // Returns the process exit code (0 when game/ is ready to play).
 // `expected_xex_sha1` (lower-case hex, may be empty: no check) is the
 // default.xex the recompiled code was made from; an unpack whose executable is
