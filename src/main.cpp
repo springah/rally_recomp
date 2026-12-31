@@ -39,7 +39,6 @@
 #include <rex/runtime.h>
 #include <rex/system.h>
 #include <rex/system/kernel_state.h>
-#include <rex/ui/imgui_dialog.h>
 #include <rex/ui/imgui_drawer.h>
 #include <rex/ui/immediate_drawer.h>
 #include <rex/ui/keybinds.h>
@@ -153,7 +152,7 @@ void AddOverlayFonts(ImFontAtlas* atlas) {
 // 25.7 px wanted at 1080 lines: the 22 px font; 34 at 1440: 33; 17 at 720: 15.
 // The largest size that does not exceed the wish, the smallest when even that
 // is too big; nullptr before the atlas is built (the SDK's own font then). For
-// the set-up window and the small notices; the settings menu picks its own.
+// the set-up window; the settings menu and its notices pick their own.
 ImFont* PickOverlayFont(float display_height) {
   const float want = display_height / 42.0f;
   ImFont* best = nullptr;
@@ -163,43 +162,6 @@ ImFont* PickOverlayFont(float display_height) {
   }
   return best;
 }
-
-// "Preparing shaders: 412 of 1056", small, at the bottom left of the picture,
-// while the renderer's builder threads are busy: on a first start the game's
-// screens wait for their shaders (5 s on a fast PC, perhaps 30 on a slow one)
-// and would otherwise look stuck. Takes no input and leaves the pads to the
-// game. Opened from the overlay hook (on the game's thread); it closes itself,
-// and deletes itself, when the builders are done.
-class ShaderNotice;
-ShaderNotice* g_shader_notice = nullptr;   // the game's thread only
-
-class ShaderNotice final : public rex::ui::ImGuiDialog {
- public:
-  explicit ShaderNotice(rex::ui::ImGuiDrawer* drawer) : ImGuiDialog(drawer) { g_shader_notice = this; }
-  ~ShaderNotice() override { g_shader_notice = nullptr; }
-
- protected:
-  void OnDraw(ImGuiIO& io) override {
-    uint32_t done = 0, total = 0;
-    if (!rl_plume::ShaderBuildProgress(done, total)) {
-      Close();
-      return;
-    }
-    ImFont* font = PickOverlayFont(io.DisplaySize.y);
-    if (font != nullptr) ImGui::PushFont(font, font->LegacySize);
-    const float margin = io.DisplaySize.y * 0.03f;
-    ImGui::SetNextWindowPos(ImVec2(margin, io.DisplaySize.y - margin), ImGuiCond_Always, ImVec2(0.0f, 1.0f));
-    ImGui::SetNextWindowBgAlpha(0.6f);
-    constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_AlwaysAutoResize |
-                                        ImGuiWindowFlags_NoInputs | ImGuiWindowFlags_NoNav |
-                                        ImGuiWindowFlags_NoFocusOnAppearing | ImGuiWindowFlags_NoSavedSettings;
-    if (ImGui::Begin("##rl_shader_notice", nullptr, kFlags)) {
-      ImGui::Text("Preparing shaders: %u of %u", done, total);
-    }
-    ImGui::End();
-    if (font != nullptr) ImGui::PopFont();
-  }
-};
 }  // namespace
 
 #define RALLY_STR2(x) #x
@@ -234,9 +196,6 @@ class RallyApp : public rex::ReXApp {
       rl_plume::SetOverlayPrepare(nullptr);
       rl_plume::SetImGuiDrawer(nullptr);
       rex::ui::UnregisterBind("bind_achievements");
-      // A shader notice still up owns itself; nothing draws it any more, so it
-      // goes here, before the drawer it is registered with.
-      delete g_shader_notice;
       rl_achievements::Detach();
       settings_menu_.reset();   // after the game's Achievements entry stopped asking it
     }
@@ -599,19 +558,7 @@ class RallyApp : public rex::ReXApp {
         settings_menu_->ShowUnlocked(std::move(unlocked));
       }
       rl_updates::RunTest([this] { RequestQuit("quit and update"); });
-      // The shader notice, once the builders have been busy for half a second:
-      // a shader or two made in the middle of a race is not worth a flash.
-      if (g_shader_notice == nullptr) {
-        uint32_t done = 0, total = 0;
-        if (!rl_plume::ShaderBuildProgress(done, total)) {
-          shaders_busy_since_ = {};
-        } else if (shaders_busy_since_ == std::chrono::steady_clock::time_point{}) {
-          shaders_busy_since_ = std::chrono::steady_clock::now();
-        } else if (std::chrono::steady_clock::now() - shaders_busy_since_ >= std::chrono::milliseconds(500)) {
-          new ShaderNotice(overlay_imgui_.get());   // owns itself
-          shaders_busy_since_ = {};
-        }
-      }
+      ShowShaderCount();
       if ((achievements_key_requests_.exchange(0) & 1) != 0) settings_menu_->ToggleAchievements();
       settings_menu_->Frame();   // reads its key and the pads, opens and closes
     });
@@ -830,6 +777,26 @@ class RallyApp : public rex::ReXApp {
     app_context().CallInUIThread([] { TellRendererTheScreen(); });
   }
 
+  // The game's thread, at every picture: "Preparing shaders: 412 of 1056" at the bottom
+  // left while the renderer's builder threads are busy. On a first start the game's
+  // screens wait for their shaders (5 s on a fast PC, perhaps 30 on a slow one)
+  // and would otherwise look stuck. Only once they have been busy for half a second:
+  // a shader or two made in the middle of a race is not worth a flash.
+  void ShowShaderCount() {
+    using clock = std::chrono::steady_clock;
+    uint32_t done = 0, total = 0;
+    if (!rl_plume::ShaderBuildProgress(done, total)) {
+      shaders_busy_since_ = {};
+      if (shader_notice_ != 0) settings_menu_->NoticeDrop(std::exchange(shader_notice_, 0));
+      return;
+    }
+    if (shaders_busy_since_ == clock::time_point{}) shaders_busy_since_ = clock::now();
+    if (clock::now() - shaders_busy_since_ < std::chrono::milliseconds(500)) return;
+    const std::string text = "Preparing shaders: " + std::to_string(done) + " of " + std::to_string(total);
+    if (shader_notice_ != 0) settings_menu_->NoticeText(shader_notice_, "", text);
+    else shader_notice_ = settings_menu_->NoticeKeep(pmenu::NoticeAt::BottomLeft, "", text);
+  }
+
   // UI thread.
   static void TellRendererTheScreen() {
     int count = 0;
@@ -978,7 +945,8 @@ class RallyApp : public rex::ReXApp {
   std::unique_ptr<rex::ui::ImGuiDrawer> overlay_imgui_;
   std::unique_ptr<rl_menu::GameMenu> settings_menu_;   // the native renderer's; made before the game runs
   std::atomic<int> achievements_key_requests_{0};
-  std::chrono::steady_clock::time_point shaders_busy_since_{};   // the game's thread only
+  std::chrono::steady_clock::time_point shaders_busy_since_{};   // ShowShaderCount, as is the next
+  int shader_notice_ = 0;                                        // 0: not up
 };
 
 REX_DEFINE_APP(rally, RallyApp::Create)
