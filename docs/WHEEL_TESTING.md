@@ -1,8 +1,7 @@
 # Trying a real steering wheel
 
-Everything about wheels in this port was run with stand-ins by script, so which way a
-race's force pushes and how it feels are open questions. This is the list for somebody
-who has a wheel. Any part of it helps.
+Which way a race's force pushes on a given wheel, and how it feels, are open questions.
+This is the list for somebody who has a wheel. Any part of it helps.
 
 **Before starting:** wheel plugged in and mounted firmly, its own control panel
 closed, `Wheel log` on (F4, Debug), Strength at 35 % or less (F4, Controls,
