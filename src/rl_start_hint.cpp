@@ -20,14 +20,19 @@ std::string g_next;   // Say's, until the next picture
 std::string StartText(int ini_trouble, const std::string& old_saves) {
   std::string text;
   if (rex::cvar::GetFlagByName("show_startup_hints") != "false") {
+    // Spaces that no line ends at: larger text is wrapped between two keys, not inside one.
+    const auto together = [](const std::string& words) {
+      std::string out;
+      for (const char c : words) c == ' ' ? out += "\u00A0" : out += c;
+      return out;
+    };
     // The menu's shortcut is the library's. The others by the key each one is on
     // now; one with no key is left out.
-    text = pmenu::shortcut_words() + " - Settings";
-    const auto add = [&text](const char* bind, const char* what) {
+    text = together(pmenu::shortcut_words() + " - Settings");
+    const auto add = [&](const char* bind, const char* what) {
       const std::string key = rex::cvar::GetFlagByName(bind);
       if (key.empty()) return;
-      // Spaces that no line ends at: larger text is wrapped between two keys, not inside one.
-      text += "  |  " + key + "\u00A0-\u00A0" + what;
+      text += "  |  " + together(key + " - " + what);
     };
     add("bind_fullscreen", "Fullscreen");
     add("bind_achievements", "Achievements");
