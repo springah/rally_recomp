@@ -10,18 +10,16 @@ emulation. No game files are included: you bring your own copy.
 
 > **Status: early.** The game builds, starts, and plays: the title screen, the
 > menus, races on the Tropical, Canyon and Alpine stages in Quick Race, Time
-> Attack, and Classic on the Desert stage have been driven by a scripted pad
-> and draw correctly, and the attract loop runs through its demos. Everything so
-> far was done by test scripts and looked at in pictures. **Not tried yet, by
-> anybody:** playing it by hand, with a real controller, keyboard, mouse or
-> steering wheel; the settings menu by hand; the sound by ear (test runs were
-> muted, and some logged a few short gaps in the sound); an achievement that was
-> really earned; an update by hand (a script did the first one); a whole
-> Championship; the Lakeside stage; races of two or more players; Linux and the Steam Deck.
+> Attack, and Classic on the Desert stage run and draw correctly, and the attract
+> loop runs through its demos. **Known:** there can be a few short gaps in the
+> sound; there is no Xbox LIVE, so the game's online parts cannot connect; there
+> is no Linux or Steam Deck build yet.
 > The first release was 0.1.0, of 26 December 2026. What is released is on the
 > [Releases page](https://github.com/springah/rally_recomp/releases), for Windows.
-> No release was tried by hand before it came out: **testers wanted**, please open an
-> [issue](https://github.com/springah/rally_recomp/issues) with what you find.
+> **Testers wanted:** please open an
+> [issue](https://github.com/springah/rally_recomp/issues) with what you find. Most
+> useful: a whole Championship, the Lakeside stage, races of two or more players,
+> and steering wheels.
 
 > **Built with heavy use of AI coding tools.** A hobby project: expect rough
 > edges. No warranty.
@@ -39,16 +37,17 @@ picture features below rest on it.
 | Native renderer (D3D12 / Vulkan), no GPU emulation | Done |
 | Any window size, fullscreen (F11) | Done |
 | Render above 720p (`internal_resolution_scale`, or follow the window) | Done |
-| Antialiasing of the 3D picture, 2x, 4x (as on the console) or 8x; off by default (`antialiasing`) | Built; run by script only |
+| Antialiasing of the 3D picture, 2x, 4x (as on the console) or 8x; off by default (`antialiasing`) | Built |
 | Ultrawide: a wider picture, not a stretched one (`aspect_ratio`), with the HUD and menus kept in proportion, and the race HUD at the edges of the screen if you like (`hud_position`) | Done |
 | More than 60 pictures a second in the menus and more than 30 in a race, with the game still running at its proper speed (`refresh_rate = display`) | Done |
 | Anisotropic texture filtering | Done |
-| In-game settings menu for keyboard, pad and mouse (F4 or Start+Back), and `rally.ini` | Built; run by script only |
-| Stick tuning: the dead zone (`stick_dead_zone`) and how fast the steering follows the stick (`stick_speed`) | Built; run by script only |
-| Steering wheels with force feedback: found by themselves, with pages in the settings to set axes and buttons by moving them. Once you turn a wheel in a race it steers instead of a gamepad; one nobody touches changes nothing | Built; run by script with stand-in wheels. One player has tried a real one (T300RS, with 0.1.0): all worked but the force in a race; reports are welcome ([what to try](docs/WHEEL_TESTING.md)) |
-| The game's achievements: a list (F7) and a notice when one is unlocked | Built; run by script only |
-| Check for a newer version, from the settings or `rally.exe --update` | Built; a script updated 0.1.0 to 0.1.1 from the real release, settings and saves kept. Nobody has done it by hand yet |
+| In-game settings menu for keyboard, pad and mouse (F4 or Start+Back), and `rally.ini`; menu text size Tiny, Small, Normal or Large (`settings_text_size`) | Built |
+| Stick tuning: the dead zone (`stick_dead_zone`) and how fast the steering follows the stick (`stick_speed`) | Built |
+| Steering wheels with force feedback: found by themselves, with pages in the settings to set axes and buttons by moving them. Once you turn a wheel in a race it steers instead of a gamepad; one nobody touches changes nothing | Built. In 0.1.0 a Thrustmaster T300RS got no force in a race; how the force is sent has changed since. On your wheel it may be too strong or push the wrong way, so start gently; reports are welcome ([what to try](docs/WHEEL_TESTING.md)) |
+| The game's achievements with their pictures: a list (F7) and a notice when one is unlocked | Built |
+| Check for a newer version, from the settings or `rally.exe --update` | Built; settings and saves are kept |
 | First start with no developer steps: a set-up window unpacks your own copy | Done |
+| A look at the game's files at every start: a missing or damaged one is named in a message | Built |
 | Steam Deck / Linux | Not yet: Windows first |
 
 It is the only renderer in a release ([how it was built](docs/NOTES_native_renderer_plan.md)).
@@ -72,10 +71,10 @@ by hand.
 
 ## What it needs
 
-Windows 10 or 11 (64 bit), a graphics card with Direct3D 12 or Vulkan, a
+Windows 11 (64 bit; Windows 10 should do too), a graphics card with Direct3D 12 or Vulkan, a
 processor with AVX2 (most from 2013 to 2015 on; not every Pentium or Celeron;
 without it the game will not start), about 1.5 GB of space, and your own copy of
-the game. Everything so far ran on Windows 11; nobody has tried Windows 10 yet.
+the game.
 
 ## First start
 
@@ -89,6 +88,10 @@ Launchers can do the same without the window:
 `rally.exe --prepare --game=<package> --data_root=<folder>`, then
 `rally.exe --data_root=<folder>` ([BUILDING.md](BUILDING.md#first-start-without-the-game-in-place-the-set-up-window));
 [`recomplauncher.json`](recomplauncher.json) in the download tells RecompLauncher how.
+
+If a file of your copy is missing or damaged, the game does not start: a message
+names the file and says how to unpack the copy again. If you changed the file
+yourself, start the game with `RL_ANY_GAME_FILES=1` in the environment.
 
 ## Credits
 

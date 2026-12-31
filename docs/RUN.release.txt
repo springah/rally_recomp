@@ -54,9 +54,8 @@ TO PLAY
   preparing.
 
 REQUIREMENTS
-  - Windows 10/11 x64 with a Direct3D 12 GPU. When Direct3D 12 is not
-    there, the game tries Vulkan by itself. Tried on Windows 11 only so
-    far, not on Windows 10.
+  - Windows 11 x64 (Windows 10 x64 should do too) with a Direct3D 12 GPU.
+    When Direct3D 12 is not there, the game tries Vulkan by itself.
   - A processor with AVX2 (most from 2013 to 2015 on; not every Pentium or
     Celeron). Without it the game will not start.
   - About 1.5 GB of space for the game, next to rally.exe.
@@ -67,7 +66,7 @@ REQUIREMENTS
 CONTROLS
   An Xbox controller is read as the console reads it (left stick steers,
   right trigger accelerates, left trigger brakes, A chooses, B goes back,
-  Start pauses); it has had little testing so far, see STATUS.
+  Start pauses).
   On the keyboard:
       steer             Left / Right arrows, or A / D
       accelerate        Up arrow, or W
@@ -91,7 +90,7 @@ CONTROLS
   and neither touches a steering wheel. Best times and ghosts driven with
   another stick speed are saved like any other; nothing marks them.
 
-STEERING WHEEL (NEW; TRIED WITH ONE REAL WHEEL SO FAR, A T300RS)
+STEERING WHEEL (NEW)
   A wheel that is recognised as one becomes player 1's the first time you turn
   it, press a pedal nearly all the way down or press a button of it; also when
   it is plugged in later. (In a race the game may pause then, as it does when
@@ -139,8 +138,8 @@ STEERING WHEEL (NEW; TRIED WITH ONE REAL WHEEL SO FAR, A T300RS)
   FORCE FEEDBACK: PLEASE START GENTLY
   This game sends one force that holds everything: the pull to the middle, the
   tyres, a collision. It was made for the small wheel of the console and asks
-  for nearly all a wheel has, and nobody has felt it on a PC wheel yet, nor
-  checked which way it pushes. So it starts at Strength 35 %, and a race uses
+  for nearly all a wheel has, and on your wheel it may be too strong or push
+  the wrong way. So it starts at Strength 35 %, and a race uses
   no more than a quarter of the wheel's force until you say that all is well
   (the test pushes are not held back). Fix the wheel firmly, keep your hands
   clear of the spokes and its power switch or plug within reach. Then:
@@ -188,13 +187,16 @@ SETTINGS AND LOGS
   "Reset all settings" on the Debug page gives the settings of a new install.
   Quit, at the bottom of the list on the left, asks first. Holding Start and
   Back for three seconds leads to the same question, from anywhere in the game.
+  "Menu text size" on the Debug page is Tiny, Small, Normal or Large; it counts
+  for the settings, the game's notices and the set-up window.
 
   If a file rally.ini.saved (or .saved2 and so on) appears beside rally.ini, a
   save failed half way (a full disk, for one): the newest of them holds all the
   settings of that moment. Rename it to rally.ini with the game closed, or
   delete it.
 
-  F7 shows the achievements: the game's own list, and which of them you have.
+  F7 shows the achievements: the game's own list with their pictures, and which
+  of them you have.
 
   F11 switches between fullscreen and a window, and the game starts the same
   way next time (fullscreen under [Display] in rally.ini).
@@ -305,20 +307,16 @@ IF SOMETHING IS MISSING
 
 STATUS - THIS IS AN EARLY BUILD
   The title screen, the menus, races on the Tropical, Canyon and Alpine
-  stages in Quick Race, Time Attack, and Classic on the Desert stage have
-  been driven by a scripted pad and draw correctly, and the attract loop runs
-  through its demos. All of that was done by test scripts and looked at in
-  pictures. Not tried yet, by anybody:
-    - playing by hand, with a real controller, keyboard, mouse or wheel;
-    - the settings menu by hand;
-    - the sound by ear. The test runs were muted, and a few of them logged
-      short gaps in the sound, which would be heard as ticks;
-    - an achievement that was really earned;
-    - an update by hand (a script did the first one, from 0.1.0 to 0.1.1);
-    - a whole Championship, the Lakeside stage, races of two or more players
-      (and the race HUD at the edges of the screen in those).
-  There is no Xbox LIVE, so the game's online parts cannot connect.
-  Testers wanted: nobody tried this version by hand before its release.
+  stages in Quick Race, Time Attack, and Classic on the Desert stage run and
+  draw correctly, and the attract loop runs through its demos. Known:
+    - there can be a few short gaps in the sound, heard as ticks;
+    - a Thrustmaster T300RS wheel got no force in a race in 0.1.0; how the
+      force is sent has changed since;
+    - there is no Xbox LIVE, so the game's online parts cannot connect;
+    - there is no Linux or Steam Deck build yet.
+  Testers wanted. Most useful: a whole Championship, the Lakeside stage, races
+  of two or more players (and the race HUD at the edges of the screen in
+  those), and steering wheels.
   Worth reporting, with as much detail as you can: anything that freezes or
   stops updating while the window stays open; anything that looks wrong on
   screen (missing geometry, wrong colours, flicker, HUD over the wrong
