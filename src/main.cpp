@@ -45,6 +45,7 @@
 #include <rex/ui/imgui_drawer.h>
 #include <rex/ui/immediate_drawer.h>
 #include <rex/ui/keybinds.h>
+#include <rex/ui/overlay/achievement_icon_cache.h>
 #include <rex/ui/ui_event.h>
 #include <rex/ui/virtual_key.h>
 #include <rex/ui/window.h>
@@ -649,6 +650,14 @@ class RallyApp : public rex::ReXApp {
       rex::system::KernelState* kernel = rt != nullptr ? rt->kernel_state() : nullptr;
       return kernel != nullptr ? &kernel->achievements() : nullptr;
     };
+    // Each achievement's picture, for its notice and its row in the list, out of the
+    // player's own game files. The menu asks for them only from PrepareOverlay, outside
+    // the overlay's pass: a texture must never be made while that records.
+    achievement_icons_ = std::make_unique<rex::ui::AchievementIconCache>(overlay_immediate_.get(), runtime());
+    host.overlay.achievement_icon = [this](const rex::system::AchievementInfo& achievement) {
+      rex::ui::ImmediateTexture* const icon = achievement_icons_->GetIcon(achievement);
+      return icon != nullptr ? reinterpret_cast<ImTextureID>(icon) : ImTextureID_Invalid;
+    };
     host.quit_and_update = [this] {
       if (!rl_updates::QuitAndUpdate()) return false;
       RequestQuit("the menu: quit and update");
@@ -930,9 +939,10 @@ class RallyApp : public rex::ReXApp {
   std::chrono::steady_clock::time_point screen_asked_{};   // TellScreen
   std::chrono::steady_clock::time_point end_asked_{};   // MayEnd: when it first had to say no
   bool end_retry_ = false;                              // MayEnd: it asks again by itself
-  // Destroyed in reverse order: the menu, then the drawer, then its back end.
+  // Destroyed in reverse order: the menu, its pictures, then the drawer, then its back end.
   std::unique_ptr<rex::ui::ImmediateDrawer> overlay_immediate_;
   std::unique_ptr<rex::ui::ImGuiDrawer> overlay_imgui_;
+  std::unique_ptr<rex::ui::AchievementIconCache> achievement_icons_;   // the pictures the menu shows
   std::unique_ptr<rl_menu::GameMenu> settings_menu_;   // the native renderer's; made before the game runs
   std::atomic<int> achievements_key_requests_{0};
   std::chrono::steady_clock::time_point shaders_busy_since_{};   // ShowShaderCount, as is the next
