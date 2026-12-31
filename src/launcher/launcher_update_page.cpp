@@ -273,7 +273,8 @@ void LauncherDialog::DrawUpdate() {
     // "Back" has the cursor before the check has answered, and when the answer offers an install (see above).
     const bool install_offered = update_answered_ && !update_installed_ && update_release_.status == Status::kNewer &&
                                  !update_release_.zip_url.empty() && !update_release_.sha_url.empty();
-    if ((!update_answered_ && !update_installed_) || install_offered) {
+    const bool install_failed = update_installed_ && !update_result_.ok;   // (the program's files are as they were)
+    if ((!update_answered_ && !update_installed_) || install_offered || install_failed) {
       FocusHere();
     }
     if (setup_button("Back") || BackPressed()) {
