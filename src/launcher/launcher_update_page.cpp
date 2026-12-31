@@ -6,6 +6,7 @@
 #include "launcher/launcher_dialog.h"
 
 #include <imgui.h>
+#include <ports_menu/setup_look.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 
@@ -80,11 +81,10 @@ constexpr const char* kUpdateByHand =
     "This program does not install it by itself on this system: download the new version from the release page.";
 #endif
 
-const ImVec4 kWarn(1.0f, 0.75f, 0.45f, 1.0f);
-const ImVec4 kGood(0.6f, 1.0f, 0.6f, 1.0f);
-const ImVec4 kBad(1.0f, 0.6f, 0.5f, 1.0f);
-
-void WrappedText(const std::string& text) { ImGui::TextWrapped("%s", text.c_str()); }
+using pmenu::setup_button;
+using pmenu::setup_foot;
+using pmenu::setup_text;
+using pmenu::Tone;
 
 // RL_UPDATE_AUTO="install,restart" (test runs, and only with a stand-in for GitHub: RECOMP_UPDATE_TEST_URL): this page's
 // buttons as if they were pressed. install: "Download and install"; restart: "Restart now"; cancel: "Cancel" while it
@@ -144,12 +144,11 @@ void LauncherDialog::DrawUpdate() {
   const bool checking = update_check_.valid();
   const bool installing = update_install_.valid();
 
-  ImGui::TextUnformatted("Updates");
-  ImGui::Separator();
-  ImGui::Spacing();
+  // (Each branch below begins the foot itself, before its first button.)
+  pmenu::setup_heading("Updates");
   if (checking) {
-    ImGui::TextUnformatted("Asking GitHub for the newest release...");
-    ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), ImVec2(-1, 0), "checking...");
+    setup_text("Asking GitHub for the newest release...");
+    pmenu::setup_progress(-1.0f, "checking...");
   } else if (installing) {
     std::string stage;
     {
@@ -158,37 +157,36 @@ void LauncherDialog::DrawUpdate() {
     }
     const double done = double(update_progress_->done.load()) / (1024.0 * 1024.0);
     const double total = double(update_progress_->total.load()) / (1024.0 * 1024.0);
-    ImGui::Text("%s %s...", stage.c_str(), update_release_.tag.c_str());
+    setup_text(stage + " " + update_release_.tag + "...");
     if (stage == "Downloading" && total > 0.0) {
       char label[64];
       std::snprintf(label, sizeof(label), "%.1f of %.1f MB", done, total);
-      ImGui::ProgressBar(float(done / total), ImVec2(-1, 0), label);
+      pmenu::setup_progress(float(done / total), label);
     } else {
-      ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), ImVec2(-1, 0), "working...");
+      pmenu::setup_progress(-1.0f, "working...");
     }
     const bool exchanging = stage == "Installing";
     if (exchanging && TestPresses("quit") && !will_close_ && env_.on_quit) {
       env_.on_quit();
     }
     if (exchanging) {  // too late to cancel; the way out waits for it (MayEnd in main.cpp)
-      WrappedText(will_close_ ? "The files are being put in place. This window closes by itself as soon as that is done."
-                              : "The files are being put in place.");
+      setup_text(will_close_ ? "The files are being put in place. This window closes by itself as soon as that is done."
+                             : "The files are being put in place.");
     } else {
+      setup_foot();
       FocusHere();
-      if (ImGui::Button("Cancel") || BackPressed() || (stage == "Downloading" && done > 0.0 && TestPresses("cancel"))) {
+      if (setup_button("Cancel") || BackPressed() || (stage == "Downloading" && done > 0.0 && TestPresses("cancel"))) {
         update_progress_->cancel.store(true);
       }
     }
   } else if (update_installed_) {
-    ImGui::PushStyleColor(ImGuiCol_Text, update_result_.ok ? kGood : kBad);
-    WrappedText(update_result_.message);
-    ImGui::PopStyleColor();
-    ImGui::Spacing();
+    setup_text(update_result_.message, update_result_.ok ? Tone::Good : Tone::Bad);
+    setup_foot();
     if (update_result_.ok) {
       FocusHere();
       static bool auto_restart = TestPresses("restart");
       const bool restart_now = std::exchange(auto_restart, false);
-      if (ImGui::Button("Restart now") || restart_now) {
+      if (setup_button("Restart now") || restart_now) {
         AfterRelease([this] {
 #ifdef _WIN32
           ForgetTestScripts();
@@ -216,28 +214,26 @@ void LauncherDialog::DrawUpdate() {
       if (!update_result_.ok) {
         FocusHere();
       }
-      if (ImGui::Button("Quit") && env_.on_quit) {
+      if (setup_button("Quit") && env_.on_quit) {
         env_.on_quit();
       }
     }
   } else if (update_answered_) {
-    const ImVec4 colour = update_release_.status == Status::kNewer      ? kGood
-                          : update_release_.status == Status::kUpToDate ? ImGui::GetStyleColorVec4(ImGuiCol_Text)
-                                                                        : kWarn;
-    ImGui::PushStyleColor(ImGuiCol_Text, colour);
-    WrappedText(update_release_.message);
-    ImGui::PopStyleColor();
+    setup_text(update_release_.message, update_release_.status == Status::kNewer      ? Tone::Good
+                                        : update_release_.status == Status::kUpToDate ? Tone::Normal
+                                                                                      : Tone::Marker);
     ImGui::Spacing();
     if (update_release_.status == Status::kNewer) {
       const bool installable = !update_release_.zip_url.empty() && !update_release_.sha_url.empty();
       if (installable) {
-        WrappedText("Download and install replaces " + env_.update.exe_name +
-                    " and the files that came with it. Your game files, saved games and rally.ini are not touched.");
+        setup_text("Download and install replaces " + env_.update.exe_name +
+                   " and the files that came with it. Your game files, saved games and rally.ini are not touched.");
+        setup_foot();
         // The cursor does NOT start here (it starts on "Back", below): this window can come to the front while the
         // player is typing somewhere else, and a stray Enter must not start an install.
         static bool auto_install = TestPresses("install");
         const bool install_now = std::exchange(auto_install, false);
-        if (ImGui::Button("Download and install") || install_now) {
+        if (setup_button("Download and install") || install_now) {
           AfterRelease([this] {
             update_progress_ = std::make_shared<recomp::update::Progress>();
             update_install_ =
@@ -246,13 +242,14 @@ void LauncherDialog::DrawUpdate() {
         }
         ImGui::SameLine();
       } else {
-        WrappedText(kUpdateByHand);
+        setup_text(kUpdateByHand);
         if (!kOnWindows) {
-          ImGui::TextDisabled("%s", update_release_.page_url.c_str());
+          setup_text(update_release_.page_url, Tone::Dim);
         }
+        setup_foot();
         FocusHere();
       }
-      if (ImGui::Button("Open the release page")) {
+      if (setup_button("Open the release page")) {
         const bool opened = recomp::update::OpenInBrowser(env_.update, update_release_.page_url);
         REXLOG_WARN("Launcher: update check: the release page {} {}", update_release_.page_url,
                     opened ? "was handed to the browser" : "could not be opened");
@@ -263,27 +260,29 @@ void LauncherDialog::DrawUpdate() {
       }
       ImGui::SameLine();
     } else {
+      setup_foot();
       FocusHere();
-      if (ImGui::Button("Check again")) {
+      if (setup_button("Check again")) {
         AfterRelease([this] { StartUpdateCheck(); });
       }
       ImGui::SameLine();
     }
   }
   if (!checking && !installing && !files_changed_) {
+    setup_foot();   // (has begun already after an answer)
     // "Back" has the cursor before the check has answered, and when the answer offers an install (see above).
     const bool install_offered = update_answered_ && !update_installed_ && update_release_.status == Status::kNewer &&
                                  !update_release_.zip_url.empty() && !update_release_.sha_url.empty();
     if ((!update_answered_ && !update_installed_) || install_offered) {
       FocusHere();
     }
-    if (ImGui::Button("Back") || BackPressed()) {
+    if (setup_button("Back") || BackPressed()) {
       AfterRelease([this] { GoTo(Page::kSetup); });
     }
     // Nothing to install (or the player chose not to): straight into the game that is in place.
     if (play_existing_) {
       ImGui::SameLine();
-      if (ImGui::Button("Play")) {
+      if (setup_button("Play")) {
         AfterRelease([this] { FinishPlay(); });
       }
     }

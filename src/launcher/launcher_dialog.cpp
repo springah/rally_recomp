@@ -5,6 +5,7 @@
 #include "launcher/launcher_dialog.h"
 
 #include <imgui.h>
+#include <ports_menu/setup_look.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 
@@ -18,6 +19,11 @@
 #include <system_error>
 
 namespace rally::launcher {
+
+using pmenu::setup_button;
+using pmenu::setup_foot;
+using pmenu::setup_text;
+using pmenu::Tone;
 
 namespace {
 
@@ -40,12 +46,6 @@ std::string Trim(std::string s) {
   }
   return s;
 }
-
-void WrappedText(const std::string& text) { ImGui::TextWrapped("%s", text.c_str()); }
-
-const ImVec4 kWarn(1.0f, 0.75f, 0.45f, 1.0f);
-const ImVec4 kGood(0.6f, 1.0f, 0.6f, 1.0f);
-const ImVec4 kBad(1.0f, 0.6f, 0.5f, 1.0f);
 
 // The key's state as the drawer fed it, whatever ImGui's key ownership says:
 // ImGui's own navigation takes Esc and the gamepad's B for "cancel" and
@@ -138,45 +138,27 @@ void LauncherDialog::OnDraw(ImGuiIO& io) {
     }
   }
 
-  ImFont* font = env_.pick_font ? env_.pick_font(io.DisplaySize) : nullptr;
-  const float font_px = font ? font->LegacySize : 20.0f;
-  if (font) {
-    ImGui::PushFont(font, font->LegacySize);
-  }
-  const ImVec2 size(std::min(io.DisplaySize.x - 40.0f, 48.0f * font_px),
-                    std::min(io.DisplaySize.y - 40.0f, 29.0f * font_px));
-  ImGui::SetNextWindowPos(ImVec2(io.DisplaySize.x * 0.5f, io.DisplaySize.y * 0.5f), ImGuiCond_Always,
-                          ImVec2(0.5f, 0.5f));
-  ImGui::SetNextWindowSize(size, ImGuiCond_Always);
-  ImGui::SetNextWindowBgAlpha(1.0f);
-  if (focus_pending_) {
-    ImGui::SetNextWindowFocus();
-  }
+  // The window, its look and its font are the menu library's; the pages are plain ImGui and its helpers.
+  pmenu::SetupLook look;
+  look.display = io.DisplaySize;
+  look.font = env_.pick_font ? env_.pick_font(io.DisplaySize) : nullptr;
+  look.page = int(page_);
+  look.take_focus = focus_pending_;
   const std::string title = "SEGA Rally Online Arcade (recompiled) v" + env_.version + "##rally_launcher";
-  constexpr ImGuiWindowFlags kFlags = ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize |
-                                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoMove;
-  if (ImGui::Begin(title.c_str(), nullptr, kFlags)) {
-    if (!font) {
-      ImGui::SetWindowFontScale(io.DisplaySize.y >= 1000.0f ? 2.0f : 1.5f);
-    }
-    switch (page_) {
-      case Page::kSetup:
-        DrawSetup();
-        break;
-      case Page::kWorking:
-        DrawWorking();
-        break;
-      case Page::kDone:
-        DrawDone();
-        break;
-      case Page::kUpdate:
-        DrawUpdate();
-        break;
-    }
-  }
-  ImGui::End();
-  if (font) {
-    ImGui::PopFont();
+  pmenu::SetupWindow window(title.c_str(), look);
+  switch (page_) {
+    case Page::kSetup:
+      DrawSetup();
+      break;
+    case Page::kWorking:
+      DrawWorking();
+      break;
+    case Page::kDone:
+      DrawDone();
+      break;
+    case Page::kUpdate:
+      DrawUpdate();
+      break;
   }
 }
 
@@ -185,16 +167,7 @@ void LauncherDialog::GoTo(Page page) {
   focus_pending_ = true;
 }
 
-void LauncherDialog::FocusHere() {
-  if (focus_pending_) {
-    focus_pending_ = false;
-    ImGui::SetKeyboardFocusHere();
-    // ImGui only activates the focused item on Enter / Space / A once its
-    // navigation cursor is visible, which by default needs an arrow key first:
-    // show it at once so the first press works.
-    ImGui::SetNavCursorVisible(true);
-  }
-}
+void LauncherDialog::FocusHere() { pmenu::setup_focus(focus_pending_); }
 
 bool LauncherDialog::BackPressed() const { return !after_release_ && back_pressed_; }
 
@@ -250,47 +223,44 @@ void LauncherDialog::AddTyped() {
 void LauncherDialog::DrawSetup() {
   switch (env_.reason) {
     case Reason::kNewFiles:
-      WrappedText(
+      setup_text(
           "New files were found in the gamedata folder since the last "
           "set-up. Install them now?");
       break;
     case Reason::kAsked:
-      WrappedText(
+      setup_text(
           "Set-up. Add your game files, then press Install (puts the game where this program looks for it) or Play "
           "from where it is.");
       break;
     case Reason::kGameMissing:
-      ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
-      WrappedText("The game you chose to play from is not there any more:\n" + Utf8(env_.missing_game_path) +
-                  "\nPut it back where it was and start again, or add your game files below.");
-      ImGui::PopStyleColor();
+      setup_text("The game you chose to play from is not there any more:\n" + Utf8(env_.missing_game_path) +
+                     "\nPut it back where it was and start again, or add your game files below.",
+                 Tone::Marker);
       break;
     case Reason::kNoGame:
-      WrappedText("This program runs from your own copy of SEGA Rally Online Arcade (Xbox 360, Xbox Live Arcade). Put it in the "
-                  "gamedata folder (" +
-                  Utf8(env_.base_dir / "gamedata") +
-                  "), or add it here: the game package copied off your console (a file with a long hexadecimal "
-                  "name)" +
-                  std::string(kOnWindows ? ", a folder it was unpacked to, or a zip / 7z / rar file holding either."
-                                         : " or a folder it was unpacked to.") +
-                  " Files are recognised by what they hold, not by name.");
+      setup_text("This program runs from your own copy of SEGA Rally Online Arcade (Xbox 360, Xbox Live Arcade). Put it in the "
+                 "gamedata folder (" +
+                 Utf8(env_.base_dir / "gamedata") +
+                 "), or add it here: the game package copied off your console (a file with a long hexadecimal "
+                 "name)" +
+                 std::string(kOnWindows ? ", a folder it was unpacked to, or a zip / 7z / rar file holding either."
+                                        : " or a folder it was unpacked to.") +
+                 " Files are recognised by what they hold, not by name.");
       break;
   }
   if (!env_.old_saves.empty()) {
     ImGui::Spacing();
-    ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
-    WrappedText(env_.old_saves);
-    ImGui::PopStyleColor();
+    setup_text(env_.old_saves, Tone::Marker);
   }
   ImGui::Spacing();
   if (env_.reason == Reason::kNewFiles && !env_.gamedata.fresh.empty()) {
-    ImGui::TextDisabled("New or changed:");
+    setup_text("New or changed:", Tone::Dim);
     const size_t shown = std::min<size_t>(env_.gamedata.fresh.size(), 5);
     for (size_t i = 0; i < shown; ++i) {
       ImGui::BulletText("%s", env_.gamedata.fresh[i].c_str());
     }
     if (env_.gamedata.fresh.size() > shown) {
-      ImGui::TextDisabled("   and %zu more", env_.gamedata.fresh.size() - shown);
+      setup_text("   and " + std::to_string(env_.gamedata.fresh.size() - shown) + " more", Tone::Dim);
     }
     ImGui::Spacing();
   }
@@ -309,47 +279,49 @@ void LauncherDialog::DrawSetup() {
     preview_ = paths.empty() ? InPlaceGame{} : FindInPlaceGame(paths, env_.images);
   }
   if (kOnWindows) {
-    if (ImGui::Button("Add a file...")) {
+    if (setup_button("Add a file...")) {
       picker_.Open(env_.native_window, false, "Pick your SEGA Rally Online Arcade package (or an archive holding it)");
     }
     ImGui::SameLine();
-    if (ImGui::Button("Add a folder...")) {
+    if (setup_button("Add a folder...")) {
       picker_.Open(env_.native_window, true, "Pick the folder that holds your game files");
     }
     ImGui::SameLine();
-    ImGui::TextDisabled("or drop a file on this window");
-    ImGui::TextUnformatted("Or type a path:");
+    setup_text("or drop a file on this window", Tone::Dim);
+    setup_text("Or type a path:");
   } else {
-    ImGui::TextUnformatted("Type or paste the path of your game package, or of the folder it was unpacked to:");
+    setup_text("Type or paste the path of your game package, or of the folder it was unpacked to:");
   }
-  ImGui::SetNextItemWidth(-90.0f * (ImGui::GetFontSize() / 10.0f) / 2.0f);
+  ImGui::SetNextItemWidth(-pmenu::setup_button_width("Add") - ImGui::GetStyle().ItemSpacing.x);
   const bool entered =
-      ImGui::InputText("##path", path_buffer_, sizeof(path_buffer_), ImGuiInputTextFlags_EnterReturnsTrue);
+      pmenu::setup_input("##path", path_buffer_, sizeof(path_buffer_), ImGuiInputTextFlags_EnterReturnsTrue);
   ImGui::SameLine();
-  if (ImGui::Button("Add") || entered) {
+  if (setup_button("Add") || entered) {
     AddTyped();
   }
   ImGui::EndDisabled();
   ImGui::Spacing();
 
-  ImGui::TextUnformatted(sources_.empty() ? "Nothing to read yet." : "Will be read:");
+  setup_text(sources_.empty() ? "Nothing to read yet." : "Will be read:");
   const bool offer_in_place = preview_.available && !sources_.empty();
   // The player is only asked "which way" when the new files are the first game;
   // later additions keep the way in use.
   const bool keep_way = env_.reason == Reason::kNewFiles && env_.current_is_in_place;
-  const float footer = ImGui::GetFrameHeightWithSpacing() * 2.2f +
-                       ImGui::GetTextLineHeightWithSpacing() * (status_.empty() ? 0.0f : 2.0f) +
-                       ImGui::GetTextLineHeightWithSpacing() * ((offer_in_place && !keep_way) ? 3.0f : 0.0f);
-  if (ImGui::BeginChild("##sources", ImVec2(0, -footer), ImGuiChildFlags_Borders)) {
+  const std::string only_read = "Your files are only read, never changed or moved.";
+  std::string which_way;
+  if (offer_in_place && !keep_way) {
+    which_way = "Install copies the game (about 1.3 GB) into " + Utf8(env_.assets_dir.filename()) +
+                " and plays from there. Play from where it is copies nothing and plays from " + Utf8(preview_.path) +
+                ", which must stay where it is.";
+  }
+  // The list has what these two leave of the page.
+  const float below = pmenu::setup_text_height(only_read) + pmenu::setup_text_height(which_way);
+  if (ImGui::BeginChild("##sources", ImVec2(0, pmenu::setup_list_height(below)), ImGuiChildFlags_Borders)) {
     int remove = -1;
     for (size_t i = 0; i < sources_.size(); ++i) {
       ImGui::PushID(int(i));
-      ImGui::TextUnformatted(sources_[i].text.c_str());
-      if (!sources_[i].automatic) {
-        ImGui::SameLine();
-        if (ImGui::SmallButton("Remove")) {
-          remove = int(i);
-        }
+      if (pmenu::setup_list_row(sources_[i].text, sources_[i].automatic ? nullptr : "Remove")) {
+        remove = int(i);
       }
       ImGui::PopID();
     }
@@ -359,21 +331,10 @@ void LauncherDialog::DrawSetup() {
     }
   }
   ImGui::EndChild();
-  if (!status_.empty()) {
-    ImGui::PushStyleColor(ImGuiCol_Text, kWarn);
-    WrappedText(status_);
-    ImGui::PopStyleColor();
-  }
-  ImGui::TextDisabled("Your files are only read, never changed or moved.");
-  if (offer_in_place && !keep_way) {
-    ImGui::PushTextWrapPos(0.0f);
-    ImGui::TextDisabled(
-        "Install copies the game (about 1.3 GB) into %s and plays from there. Play from where it is copies nothing "
-        "and plays from %s, which must stay where it is.",
-        Utf8(env_.assets_dir.filename()).c_str(), Utf8(preview_.path).c_str());
-    ImGui::PopTextWrapPos();
-  }
-  ImGui::Separator();
+  setup_text(only_read, Tone::Dim);
+  setup_text(which_way, Tone::Dim);
+  setup_foot();
+  setup_text(status_, Tone::Marker);   // here, so that it is always in sight
   ImGui::BeginDisabled(sources_.empty() || busy);
   if (!sources_.empty()) {
     FocusHere();
@@ -388,16 +349,16 @@ void LauncherDialog::DrawSetup() {
     StartInstall(std::move(paths), stamp, no_copy);
   };
   if (keep_way) {
-    if (ImGui::Button("Add the new files")) {
+    if (setup_button("Add the new files")) {
       start(true);
     }
   } else {
-    if (ImGui::Button("Install")) {
+    if (setup_button("Install")) {
       start(false);
     }
     if (offer_in_place) {
       ImGui::SameLine();
-      if (ImGui::Button("Play from where it is")) {
+      if (setup_button("Play from where it is")) {
         start(true);
       }
     }
@@ -405,20 +366,20 @@ void LauncherDialog::DrawSetup() {
   ImGui::EndDisabled();
   ImGui::SameLine();
   if (env_.reason == Reason::kGameMissing && GameInPlace(env_.assets_dir)) {
-    if (ImGui::Button("Play the installed copy")) {
+    if (setup_button("Play the installed copy")) {
       REXLOG_WARN("Launcher: the remembered game path is missing; playing the installed copy");
       AfterRelease([this] { FinishPlay(); });
     }
     ImGui::SameLine();
   }
   if (play_existing_ && !files_changed_) {
-    if (ImGui::Button("Play")) {
+    if (setup_button("Play")) {
       AfterRelease([this] { FinishPlay(); });
     }
     ImGui::SameLine();
   }
   if (env_.reason == Reason::kNewFiles) {
-    if (ImGui::Button("Skip")) {
+    if (setup_button("Skip")) {
       WriteGamedataStamp(env_.base_dir, env_.gamedata);
       REXLOG_WARN("Launcher: new files in gamedata skipped; recorded as seen");
       AfterRelease([this] { FinishPlay(); });
@@ -426,7 +387,7 @@ void LauncherDialog::DrawSetup() {
     ImGui::SameLine();
   }
   if (env_.no_updates.empty()) {
-    if (ImGui::Button("Check for updates")) {
+    if (setup_button("Check for updates")) {
       AfterRelease([this] {
         GoTo(Page::kUpdate);
         StartUpdateCheck();
@@ -434,41 +395,41 @@ void LauncherDialog::DrawSetup() {
     }
     ImGui::SameLine();
   }
-  if (ImGui::Button("Quit")) {
+  if (setup_button("Quit")) {
     if (env_.on_quit) {
       env_.on_quit();
     }
   }
   if (!env_.no_updates.empty()) {
     ImGui::SameLine();
-    ImGui::TextDisabled("%s", env_.no_updates.c_str());
+    setup_text(env_.no_updates, Tone::Dim);   // under the buttons where it does not fit beside them
   }
 }
 
 void LauncherDialog::DrawWorking() {
-  ImGui::TextUnformatted("Installing your game files...");
+  setup_text("Installing your game files...");
   ImGui::Spacing();
-  const float footer = ImGui::GetFrameHeightWithSpacing() * 3.6f;
-  if (ImGui::BeginChild("##log", ImVec2(0, -footer), ImGuiChildFlags_Borders)) {
+  if (ImGui::BeginChild("##log", ImVec2(0, pmenu::setup_list_height(0.0f)), ImGuiChildFlags_Borders)) {
     const size_t first = log_.size() > 300 ? log_.size() - 300 : 0;
     for (size_t i = first; i < log_.size(); ++i) {
-      ImGui::TextWrapped("%s", log_[i].c_str());
+      setup_text(log_[i]);
     }
     if (ImGui::GetScrollY() >= ImGui::GetScrollMaxY() - ImGui::GetTextLineHeight() * 2.0f) {
       ImGui::SetScrollHereY(1.0f);
     }
   }
   ImGui::EndChild();
-  ImGui::TextDisabled("%s", current_.c_str());
+  setup_foot();
+  pmenu::setup_line(current_, Tone::Dim);   // always one line, so that the button stays where it is
   if (fraction_ >= 0.0f) {
     char label[32];
     std::snprintf(label, sizeof(label), "%.0f%%", fraction_ * 100.0f);
-    ImGui::ProgressBar(fraction_, ImVec2(-1, 0), label);
+    pmenu::setup_progress(fraction_, label);
   } else {
-    ImGui::ProgressBar(-1.0f * float(ImGui::GetTime()), ImVec2(-1, 0), "working...");
+    pmenu::setup_progress(-1.0f, "working...");
   }
   FocusHere();
-  if (ImGui::Button("Cancel") || BackPressed()) {
+  if (setup_button("Cancel") || BackPressed()) {
     if (progress_) {
       progress_->cancel.store(true);
     }
@@ -477,49 +438,42 @@ void LauncherDialog::DrawWorking() {
 
 void LauncherDialog::DrawDone() {
   using Status = InstallResult::Status;
-  const ImVec4 colour = result_.status == Status::kOk ? kGood
-                        : (result_.status == Status::kNoGame || result_.status == Status::kNothing ||
-                           result_.status == Status::kCancelled)
-                            ? kWarn
-                            : kBad;
-  ImGui::PushStyleColor(ImGuiCol_Text, colour);
-  WrappedText(result_.headline);
-  ImGui::PopStyleColor();
+  const Tone tone = result_.status == Status::kOk ? Tone::Good
+                    : (result_.status == Status::kNoGame || result_.status == Status::kNothing ||
+                       result_.status == Status::kCancelled)
+                        ? Tone::Marker
+                        : Tone::Bad;
+  setup_text(result_.headline, tone);
   ImGui::Spacing();
-  const float footer = ImGui::GetFrameHeightWithSpacing() * 1.4f;
-  if (ImGui::BeginChild("##summary", ImVec2(0, -footer), ImGuiChildFlags_Borders)) {
+  if (ImGui::BeginChild("##summary", ImVec2(0, pmenu::setup_list_height(0.0f)), ImGuiChildFlags_Borders)) {
     for (const auto& [level, text] : result_.lines) {
       if (text == result_.headline) {
         continue;
       }
-      const bool tint = level != Level::kInfo;
-      if (tint) {
-        ImGui::PushStyleColor(ImGuiCol_Text, level == Level::kOk ? kGood : (level == Level::kWarn ? kWarn : kBad));
-      }
-      ImGui::TextWrapped("%s", text.c_str());
-      if (tint) {
-        ImGui::PopStyleColor();
-      }
+      setup_text(text, level == Level::kInfo   ? Tone::Normal
+                       : level == Level::kOk   ? Tone::Good
+                       : level == Level::kWarn ? Tone::Marker
+                                               : Tone::Bad);
     }
   }
   ImGui::EndChild();
-  ImGui::Separator();
+  setup_foot();
   const bool can_play = GameInPlace(PlayRoot()) && env_.on_play;
   if (can_play) {
     FocusHere();
-    if (ImGui::Button("Play")) {
+    if (setup_button("Play")) {
       AfterRelease([this] { FinishPlay(); });
     }
     ImGui::SameLine();
   } else {
     FocusHere();
   }
-  if (ImGui::Button("Add more files") || (!can_play && BackPressed())) {
+  if (setup_button("Add more files") || (!can_play && BackPressed())) {
     status_.clear();
     GoTo(Page::kSetup);
   }
   ImGui::SameLine();
-  if (ImGui::Button("Quit")) {
+  if (setup_button("Quit")) {
     if (env_.on_quit) {
       env_.on_quit();
     }
