@@ -5864,6 +5864,7 @@ class PlumeImmediateDrawer : public rex::ui::ImmediateDrawer {
     }
 
     void BeginDrawBatch(const rex::ui::ImmediateDrawBatch& batch) override {
+        batch_ready_ = false;
         plume::RenderCommandList* cmd = g_imgui_cmd;
         if (cmd == nullptr) return;
         batch_indexed_ = false;
@@ -5885,11 +5886,12 @@ class PlumeImmediateDrawer : public rex::ui::ImmediateDrawer {
             cmd->setIndexBuffer(&iview);
             batch_indexed_ = true;
         }
+        batch_ready_ = true;
     }
 
     void Draw(const rex::ui::ImmediateDraw& draw) override {
         plume::RenderCommandList* cmd = g_imgui_cmd;
-        if (cmd == nullptr) return;
+        if (cmd == nullptr || !batch_ready_) return;
         if (draw.primitive_type != rex::ui::ImmediatePrimitiveType::kTriangles) {
             static bool warned = false;   // ImGui core emits triangles only
             if (!warned) {
@@ -5942,6 +5944,7 @@ class PlumeImmediateDrawer : public rex::ui::ImmediateDrawer {
 
     std::unique_ptr<OverlayTexture> white_;
     bool batch_indexed_ = false;
+    bool batch_ready_ = false;   // false when there was no upload space for the batch: its draws are left out
 };
 
 // Warm the font atlas and copy in the textures the last pass asked for. Runs before the swap chain's
