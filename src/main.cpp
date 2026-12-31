@@ -15,7 +15,6 @@
 #include "rl_hud.h"
 #include "rl_menu.h"
 #include "rl_null_audio.h"
-#include "rl_overlay_font.h"
 #include "rl_pause.h"
 #include "rl_plume.h"
 #include "rl_prepare.h"
@@ -29,6 +28,8 @@
 #include "rl_timing_probe.h"
 #include "rl_updates.h"
 #include "rl_wheel.h"
+
+#include <ports_menu/fonts.h>
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -125,44 +126,16 @@ std::string IniGamePathText(const std::filesystem::path& base_dir, const std::fi
   return rex::path_to_utf8(shown);
 }
 
-// The overlay's font, as in daytona_recomp: the SDK's own is a 10 px pixel font
-// stretched through a linear filter, soft at every size and the same size on a
-// 720p window and a 4K one. Roboto Medium (rl_overlay_font.h, embedded) is
-// baked at a ladder of sizes and picked for the window's height each frame, so
-// it is drawn 1:1 at the size it was made at and grows with the window. 16, 23, 30
-// and 45 are the settings menu's normal text at 800, 1080, 1440 and 2160 lines; the
-// last two are its larger text in a 4K window.
-constexpr float kOverlayFontSizes[] = {15.0f, 16.0f, 18.0f, 22.0f, 23.0f, 27.0f, 30.0f,
-                                       33.0f, 40.0f, 45.0f, 50.0f, 62.0f, 76.0f};
-constexpr bool MenuOnly(float size) { return size == 16.0f || size == 23.0f || size == 30.0f || size == 45.0f; }
-ImFont* g_overlay_fonts[std::size(kOverlayFontSizes)] = {};
+// The overlay's font: the menu library's own, in all its sizes. The menu and its
+// notices pick theirs; the set-up window has the same one, by the same setting.
+// (Empty under the emulated renderer, whose drawer is the SDK's.)
+std::vector<ImFont*> g_overlay_fonts;
 
-void AddOverlayFonts(ImFontAtlas* atlas) {
-  static const ImWchar kRanges[] = {0x0020, 0x00FF, 0x2013, 0x2014, 0x2018, 0x2019, 0x201C,
-                                    0x201D, 0x2022, 0x2022, 0x2026, 0x2026, 0};
-  for (size_t i = 0; i < std::size(kOverlayFontSizes); ++i) {
-    ImFontConfig config;
-    config.OversampleH = 2;
-    config.OversampleV = 1;
-    std::snprintf(config.Name, sizeof(config.Name), "Roboto Medium %.0fpx (overlay)", kOverlayFontSizes[i]);
-    g_overlay_fonts[i] = atlas->AddFontFromMemoryCompressedTTF(
-        rl_overlay_font_compressed_data, int(rl_overlay_font_compressed_size), kOverlayFontSizes[i], &config,
-        kRanges);
-  }
-}
+void AddOverlayFonts(ImFontAtlas* atlas) { g_overlay_fonts = pmenu::add_fonts(*atlas); }
 
-// 25.7 px wanted at 1080 lines: the 22 px font; 34 at 1440: 33; 17 at 720: 15.
-// The largest size that does not exceed the wish, the smallest when even that
-// is too big; nullptr before the atlas is built (the SDK's own font then). For
-// the set-up window; the settings menu and its notices pick their own.
-ImFont* PickOverlayFont(float display_height) {
-  const float want = display_height / 42.0f;
-  ImFont* best = nullptr;
-  for (size_t i = 0; i < std::size(kOverlayFontSizes); ++i) {
-    if (g_overlay_fonts[i] == nullptr || MenuOnly(kOverlayFontSizes[i])) continue;
-    if (best == nullptr || kOverlayFontSizes[i] <= want) best = g_overlay_fonts[i];
-  }
-  return best;
+ImFont* SetupWindowFont(const ImVec2& display) {
+  return pmenu::pick_font(g_overlay_fonts.data(), int(g_overlay_fonts.size()), display,
+                          pmenu::text_size_of(rl_settings::InForce().text_size));
 }
 }  // namespace
 
@@ -366,7 +339,7 @@ class RallyApp : public rex::ReXApp {
     env.open_update = update_asked;
     if (rl_updates::ByLauncher()) env.no_updates = rl_updates::kByLauncher;
     env.old_saves = rl_data_folder::OldSaves();
-    env.pick_font = &PickOverlayFont;
+    env.pick_font = &SetupWindowFont;
     env.reason = !auto_source.empty() || asked ? launcher::LauncherDialog::Reason::kAsked
                  : game_missing                ? launcher::LauncherDialog::Reason::kGameMissing
                                                : launcher::LauncherDialog::Reason::kNoGame;
@@ -659,7 +632,7 @@ class RallyApp : public rex::ReXApp {
     host.overlay.window = window();
     host.overlay.drawer = overlay_imgui_.get();
     host.overlay.input = [this] { return Input(); };
-    host.overlay.fonts.assign(std::begin(g_overlay_fonts), std::end(g_overlay_fonts));
+    host.overlay.fonts = g_overlay_fonts;
     host.overlay.later = [this](std::function<void()> fn) { app_context().CallInUIThreadDeferred(std::move(fn)); };
     host.overlay.between_draws = &rl_plume::TryBetweenDraws;
     host.overlay.window_pixels = &rl_plume::WindowPixels;

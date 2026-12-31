@@ -38,7 +38,7 @@ REQUIRED_FILES=(
   thirdparty/ports_menu/LICENSE
   thirdparty/xenosrecomp/LICENSE.md
   thirdparty/smol-v/license.txt
-  docs/licenses/Roboto-LICENSE.txt
+  thirdparty/ports_menu/licenses/NotoSans-OFL.txt
   docs/licenses/Proggy-LICENSE.txt
 )
 # Extra components, "name|licence|upstream|licence path (relative to the SDK, else to the repo)".
@@ -51,7 +51,7 @@ COMPONENTS_AFTER_SDK=(
   "smol-v (SPIR-V compression, Vulkan path)|MIT / public domain|https://github.com/aras-p/smol-v|thirdparty/smol-v/license.txt"
 )
 COMPONENTS_AT_END=(
-  "Roboto Medium (font, settings screen and set-up window; Latin subset embedded in the executable)|Apache-2.0|https://github.com/googlefonts/roboto|docs/licenses/Roboto-LICENSE.txt"
+  "Noto Sans (font, settings menu and set-up window; a part of it, in the executable)|OFL-1.1|https://github.com/notofonts/latin-greek-cyrillic|thirdparty/ports_menu/licenses/NotoSans-OFL.txt"
   # LICENSE of the author's repository, github.com/bluescan/proggyfonts at 139ec08a, git blob 1dfb54d9.
   "ProggyClean (font inside Dear ImGui) and ProggyTiny (font of the SDK's own screens)|MIT|https://github.com/bluescan/proggyfonts|docs/licenses/Proggy-LICENSE.txt"
 )

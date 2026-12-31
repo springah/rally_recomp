@@ -120,8 +120,8 @@ translator of XenosRecomp (`thirdparty/xenosrecomp`, MIT, Copyright 2025
 hedge-dev and contributors), the DirectX Shader Compiler's interface headers
 (`thirdparty/dxc/inc`, University of Illinois Open Source License, Copyright
 Microsoft Corporation), smol-v
-(`thirdparty/smol-v`, MIT or public domain), the Roboto Medium font embedded
-for the settings screen (`src/rl_overlay_font.h`, Apache License 2.0,
-Copyright 2011 Google Inc., https://github.com/googlefonts/roboto), and the
-changes to XenosRecomp in
-`tools/xenosrecomp-rally.patch` (XenosRecomp is MIT).
+(`thirdparty/smol-v`, MIT or public domain), the settings menu
+(`thirdparty/ports_menu`, BSD 3-Clause) with the Noto Sans font in it (SIL Open
+Font License 1.1, Copyright 2022 The Noto Project Authors,
+https://github.com/notofonts/latin-greek-cyrillic), and the changes to
+XenosRecomp in `tools/xenosrecomp-rally.patch` (XenosRecomp is MIT).

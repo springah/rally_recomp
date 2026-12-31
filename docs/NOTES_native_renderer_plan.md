@@ -188,9 +188,9 @@ Built so far, each taken from daytona_recomp:
 - **The overlay pass** (`rl_plume.cpp`, "the overlay"): the SDK's ImGui
   drawer draws through the renderer onto the window's image after the game's
   picture. The app owns the drawer (`src/main.cpp`), since the GPU plugin
-  declines presentation. The settings menu (below) is on it, in Daytona's font
-  (Roboto, sized for the window). Overlay textures are never uploaded while the
-  pass records (Daytona's rule, from a Steam Deck fault).
+  declines presentation. The settings menu (below) is on it, in the font of the
+  menu library (Noto Sans, sized for the window). Overlay textures are never
+  uploaded while the pass records (Daytona's rule, from a Steam Deck fault).
 - **rally.ini** (`src/rl_settings.cpp`): Daytona's sections and keys for what
   this port has: `[Display]` resolution, fullscreen, monitor, vsync,
   startup_hint; `[Storage]` cache_path, user_data_path, game_path;
