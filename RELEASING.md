@@ -131,8 +131,9 @@ compared with those of the last one.
    - F4, and Start+Back on a pad, open and close the settings menu; a change made
      there is in `rally.ini` once it has closed. The race goes on behind it.
      F11 switches fullscreen. A pad and the keyboard both drive.
-   - Bring the "not tried yet" lists in `README.md` and `docs/RUN.release.txt` up
-     to date with what these checks were.
+   - Bring the "Known" lists in `README.md` and `docs/RUN.release.txt` up to
+     date. They say what runs and what is known to be missing, never who tried
+     what or how.
    - Quit and start again: it goes straight into the game, no shader notice.
    - Move the `.dll` files to another folder and delete `cache\`: a message box
      says that the shader compiler is missing and the game ends. Put them back. (Do not

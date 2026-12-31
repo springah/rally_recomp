@@ -50,6 +50,8 @@ picture features below rest on it.
 | A look at the game's files at every start: a missing or damaged one is named in a message | Built |
 | Steam Deck / Linux | Not yet: Windows first |
 
+**Done** is settled. **Built** is in the release and still new: reports on it are the most useful.
+
 It is the only renderer in a release ([how it was built](docs/NOTES_native_renderer_plan.md)).
 The SDK's emulated GPU, the reference it is checked against, is a build option for
 developers ([BUILDING.md](BUILDING.md)).
