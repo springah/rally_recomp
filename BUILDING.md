@@ -76,7 +76,7 @@ The [ReXGlue SDK](https://github.com/rexglue/rexglue-sdk) is a submodule at
 `unified/main`). This game needs two changes of it: the `physical_alloc_slack`
 setting (`02c6106`), and repeating timers that hold their period on Windows,
 without which a race runs at about half speed (`a42ceee`). An SDK without the
-second builds and runs, too slowly. The commit this repository pins, `ad79de7`, has
+second builds and runs, too slowly. The commit this repository pins, `3d0348f`, has
 both, and the wheel force calls this game uses, without which the port does not
 build. Set `REXSDK_DIR` at configure time to build against another checkout.
 
