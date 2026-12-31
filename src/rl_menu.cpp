@@ -10,6 +10,7 @@
 #include "rl_updates.h"
 
 #include <ports_menu_rexglue/achievements_page.h>
+#include <ports_menu_rexglue/common_settings.h>
 #include <ports_menu_rexglue/input_reader.h>
 #include <ports_menu_rexglue/keys_page.h>
 #include <ports_menu_rexglue/updates_page.h>
@@ -103,23 +104,17 @@ void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
                                          "internal_resolution", "antialiasing", "aspect_ratio",
                                          "hud_position"});
     // The graphics card could not do what the row "Antialiasing" asks for.
-    if (const uint32_t samples = rl_plume::AntialiasingSteppedDownTo(); samples != 0) {
-      rows.insert(rows.begin() + 7, Row::text("Antialiasing now", [samples] {
-        return samples == 1 ? std::string("Off: not possible here")
-                            : std::to_string(samples) + "x: no more is possible here";
-      }));
-    }
+    shared::AddAntialiasingNow(rows, rl_plume::AntialiasingSteppedDownTo());
     // The tick is not always what the screen can do: off under gamescope, on where there
-    // is no mailbox mode.
-    const char* now = nullptr;
-    switch (rl_plume::WhatVsyncGives()) {
-      case rl_plume::VsyncGives::kWhatItSays: break;
-      case rl_plume::VsyncGives::kOffNoTearing: now = "No wait, but this screen never tears"; break;
-      case rl_plume::VsyncGives::kOffWaiting: now = "Still on: this screen always waits"; break;
-      case rl_plume::VsyncGives::kOnMayTear: now = "May tear on this screen"; break;
-      case rl_plume::VsyncGives::kOnWaiting: now = "Waits for the screen"; break;
-    }
-    if (now != nullptr) rows.insert(rows.begin() + 4, Row::text("V-Sync now", [now] { return std::string(now); }));
+    // is no mailbox mode. (The renderer's list and the library's are the same five.)
+    using Mine = rl_plume::VsyncGives;
+    using Theirs = shared::VsyncGives;
+    static_assert(int(Mine::kWhatItSays) == int(Theirs::WhatItSays));
+    static_assert(int(Mine::kOffNoTearing) == int(Theirs::OffNoTearing));
+    static_assert(int(Mine::kOffWaiting) == int(Theirs::OffWaiting));
+    static_assert(int(Mine::kOnMayTear) == int(Theirs::OnMayTear));
+    static_assert(int(Mine::kOnWaiting) == int(Theirs::OnWaiting));
+    shared::AddVsyncNow(rows, static_cast<Theirs>(rl_plume::WhatVsyncGives()));
     return rows;
   });
   menu.add_category("Sound", [] { return SettingRows({"mute"}); });

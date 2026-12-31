@@ -54,7 +54,7 @@ struct Picked {
   std::string antialiasing = "off";   // [Graphics] antialiasing: off, 2, 4 or 8
   std::string anisotropic = "app";    // [Graphics] anisotropic_filtering, read when the game starts
   bool gamma_ramp = true;             // [Graphics] gamma_ramp
-  std::string text_size = "normal";   // [Display] settings_text_size: normal, large, larger
+  std::string text_size = "normal";   // [Display] settings_text_size: tiny, small, normal, large
   std::string wheel_checked = "false";   // [Wheel] force_feedback_checked (rl_wheel.h, SetChecked)
 };
 Picked& InForce();

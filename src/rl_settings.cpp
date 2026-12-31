@@ -27,6 +27,7 @@
 #include "rl_frame_rate.h"
 #include "rl_wheel.h"
 
+#include <ports_menu/ports_menu.h>   // text_size_of, text_size_word
 #include <ports_menu_rexglue/ini_edit.h>
 
 #include <rex/cvar.h>
@@ -249,8 +250,8 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# 30 in a race), 60 = 60 in a race too, display = as many as the display\n"
        << "# shows, or a number from 61 to 480. The race keeps its speed.\n"
        << "refresh_rate = game\n"
-       << "# The size of the text in the F4 settings: normal, large or larger. Can also be\n"
-       << "# changed in the F4 settings, at once.\n"
+       << "# The size of the text in the F4 settings, the notices and the set-up window:\n"
+       << "# tiny, small, normal or large. Can also be changed in the F4 settings, at once.\n"
        << "settings_text_size = normal\n"
        << "# true shows the keys worth knowing (settings, fullscreen) for ten seconds\n"
        << "# when the game starts.\n"
@@ -542,8 +543,8 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
     g_ini_vsync = *v;
   }
   if (const std::string* text = ini_value("display.settings_text_size")) {
-    const std::string word = Lower(Trim(*text));   // anything else is normal, as in daytona_recomp
-    InForce().text_size = word == "large" || word == "larger" ? word : "normal";
+    // An older file's "larger" is large, anything the menu does not know is normal. The line stays as typed.
+    InForce().text_size = pmenu::text_size_word(pmenu::text_size_of(Lower(Trim(*text))));
   }
   if (const std::string* text = ini_value("display.refresh_rate")) {
     if (!rl_frame_rate::Set(*text))
@@ -648,7 +649,7 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
   ini_word("diagnostics.log_level", "log_level");
   if (auto v = ini_int("diagnostics.log_max_files")) SetCvarInt("log_max_files", ClampInt(*v, 1, 50));
   if (auto v = ini_int("diagnostics.log_max_file_size_mb"))
-    SetCvarInt("log_max_file_size_mb", ClampInt(*v, 1, 256));
+    SetCvarInt("log_max_file_size_mb", ClampInt(*v, 1, 100));   // the SDK refuses more
 }
 
 // ------------------------------------------------------------------ writing
