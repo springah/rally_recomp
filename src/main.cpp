@@ -237,7 +237,6 @@ class RallyApp : public rex::ReXApp {
       // A shader notice still up owns itself; nothing draws it any more, so it
       // goes here, before the drawer it is registered with.
       delete g_shader_notice;
-      rl_start_hint::Shutdown();
       rl_achievements::Detach();
       settings_menu_.reset();   // after the game's Achievements entry stopped asking it
     }
@@ -594,8 +593,8 @@ class RallyApp : public rex::ReXApp {
       RememberFullscreen();
       TellScreen();
       rl_hud::RunTest();
-      rl_start_hint::ShowOnce(overlay_imgui_.get(), &PickOverlayFont, rl_settings::WarningCount(),
-                              rl_data_folder::WithoutProfile(rl_data_folder::OldSavesPlace()));
+      rl_start_hint::Show(*settings_menu_, rl_settings::WarningCount(),
+                          rl_data_folder::WithoutProfile(rl_data_folder::OldSavesPlace()));
       if (auto unlocked = rl_achievements::TakeUnlocked(); !unlocked.empty()) {
         settings_menu_->ShowUnlocked(std::move(unlocked));
       }
