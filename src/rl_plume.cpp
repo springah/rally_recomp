@@ -6295,8 +6295,10 @@ bool PresentOverlayOnly() {
     g_queue->waitForCommandFence(g_fences[g_slot].get());
     g_fence_pending[g_slot] = false;
     g_swapchain->present(index, rendered, 1);
-    // What the uploads kept alive can go: the frame has run.
+    // What the uploads kept alive can go: the frame has run. And the next one takes
+    // its vertices' space from the start again, as after a game frame (SwapLocked).
     g_retired_buffers[g_slot].clear();
+    ArenaRewind();
     return true;
 }
 
