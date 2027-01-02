@@ -382,6 +382,8 @@ class RallyApp : public rex::ReXApp {
   // The game could start, and the answer to this start's check is not there yet. The UI
   // thread is not held up meanwhile: the window moves and can be closed.
   void WaitForStartCheck(const rex::PathConfig& defaults, std::function<void(rex::PathConfig)> resume) {
+    // (Until now it has the SDK's own title, and the game's comes with the game.)
+    if (rex::ui::Window* w = window()) w->SetTitle("SEGA Rally Online Arcade v" RALLY_STR(RALLY_VERSION));
     start_ticker_.Start(
         app_context(),
         [this, defaults, resume = std::move(resume)] {
