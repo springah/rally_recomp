@@ -1210,7 +1210,12 @@ class Check:
         # Still one version: the one from before this update, which had that one file more.
         self.want_previous(more={"part_new.dll": self.versions["new"]["part_new.dll"]})
         self.case = "N4 back by hand after the kept exe was started in its folder"
-        self.collect(self.start(exe=self.path(PREVIOUS + "/" + EXE)))
+        self.checked_start(exe=self.path(PREVIOUS + "/" + EXE))
+        text, logs = "", self.path(PREVIOUS + "/logs")
+        for name in os.listdir(logs) if os.path.isdir(logs) else []:
+            text += (self.read(PREVIOUS + "/logs/" + name) or b"").decode("utf-8", "replace")
+        self.want_log("it makes no check of its own there", r"update check at start: this program runs from the kept folder", text)
+        self.want("GitHub was not asked", self.asked() == 0)
         self.want("that start made a rally.ini of its own there", self.read(PREVIOUS + "/rally.ini") not in (None, self.read("rally.ini")))
         ini = self.read("rally.ini")
         shutil.copytree(self.path(PREVIOUS), self.inst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("_update_previous.txt", "rally.ini"))
