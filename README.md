@@ -105,8 +105,9 @@ or `check_at_start = false` under `[Updates]` in `rally.ini`. Started by
 RecompLauncher, the game leaves updates to the launcher and does not ask.
 
 The files an update replaces are put in a folder `previous version` beside `rally.exe`,
-if that can be done. To go back, close the game and copy them over the new ones;
-`RUN.txt` in the download ([docs/RUN.release.txt](docs/RUN.release.txt)) has the steps.
+if that can be done. Do not start the `rally.exe` in there. To go back, close the game
+and copy them (but not a `rally.ini`) over the new ones; `RUN.txt` in the download
+([docs/RUN.release.txt](docs/RUN.release.txt)) has the steps.
 
 ## Credits
 

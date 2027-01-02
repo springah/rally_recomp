@@ -262,20 +262,24 @@ NEW VERSIONS
   GOING BACK TO THE VERSION BEFORE
   When a new version starts for the first time, it puts the files that the
   update replaced into the folder "previous version" next to rally.exe, if that
-  can be done. To go back:
+  can be done. Do not start the rally.exe in that folder: it would make a
+  rally.ini of its own there. To go back:
     1. Start the new version once, if you have not, and close the game.
     2. Open the folder "previous version". If rally.exe is not in it, no
        version was kept: copy nothing, and get the older one from the Releases
        page.
-    3. Copy everything in it over the files next to rally.exe, and let Windows
-       replace them. Copy, do not move. _update_previous.txt can be left out.
+    3. Copy everything in it, but not a rally.ini, over the files next to
+       rally.exe, and let Windows replace them. Copy, do not move.
+       _update_previous.txt can be left out.
     4. Start the game.
-  Your game files, saves and rally.ini are not in that folder, and copying does
-  not touch them; what the newer version has changed in them stays changed.
+  An update puts no game files, saves or rally.ini in that folder, and your own
+  stay as they are; what the newer version has changed in them stays changed.
   Files that only the newer version brought stay next to rally.exe. The folder
   holds one version, and the next update replaces it; you may delete it while
   the game is closed. Sometimes there is none, or still an older one: when a
-  file was in use, for one. The log of the new version's first start says so.
+  file was in use, for one. After an update that the game made itself, the log
+  of the new version's first start says so. A new version unzipped by hand
+  keeps nothing there: the folder stays as it was.
   A version that asks at each start will offer the newer one again: "Skip this
   version" stops that.
 
