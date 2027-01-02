@@ -334,8 +334,16 @@ Switches for looking into the native renderer (environment variables):
   Updates page. `RECOMP_UPDATE_TEST_URL=http://127.0.0.1:<port>` stands in for
   GitHub in every check (`ports_menu_files/self_update.h`): set it for any test, and only
   with it does `RL_UPDATE_AUTO="install,restart"` press the buttons of the Updates
-  page (`rally.exe --update`; also `cancel` and `quit`). The address has to be of
+  page (`rally.exe --update`; also `cancel` and `quit`) and answer the question of a
+  start (`yes`, `not now`, `skip`). The address has to be of
   exactly that form. Do this in a copy of the program folder only: it replaces files.
+- The check that every start makes by itself (`rl_updates::AskAtStart`) is left out in a
+  run nobody watches: with `RECOMP_NO_BOXES`, `RL_QUIT_AFTER`, `RL_NOAUDIO`,
+  `RL_AUTOPILOT_SCRIPT`, `RL_MENU_SCRIPT`, `RL_KEY_TEST`, `REX_PAD_SCRIPT` or
+  `MNK_KEY_SCRIPT` set, or a stand-in for GitHub. `RECOMP_UPDATE_TEST_START=1` makes it
+  all the same, with a stand-in only. What came of it is one line in the log, `update
+  check at start: ...`. A developer's own start asks GitHub too, unless `rally.ini` says
+  `check_at_start = false`.
 - `RL_QUIT_AFTER=<seconds>` quits by itself, in the set-up window as in the game.
 - `RECOMP_NO_BOXES=1`, for EVERY run nobody watches: no message box of this port, the
   updater or the SDK. The text goes to the log or to stderr as `message box (not
@@ -357,8 +365,9 @@ Switches for looking into the native renderer (environment variables):
   writes the SDK's libraries into the same `out` folder as the first. The check
   kills the program after each file operation of the exchange (not while its list is
   written, nor in the clean-up after a good update), damages files, starts a second
-  copy, closes the window, and wants one whole version after every next start. Its
-  switches, `RL_UPDATE_AUTO` and `RECOMP_UPDATE_TEST_SWAP`, do nothing without a
+  copy, closes the window, and wants one whole version after every next start. It also
+  tries the check at the start with its question, and the way back to the kept version
+  by hand. Its switches, `RL_UPDATE_AUTO` and `RECOMP_UPDATE_TEST_SWAP`, do nothing without a
   valid `RECOMP_UPDATE_TEST_URL`. Not covered: a Windows shutdown, which does not
   wait for the exchange, a real power cut, GitHub itself. On the message-box route
   the install runs on the window's own thread: Windows may call the program

@@ -208,8 +208,9 @@ SETTINGS AND LOGS
   16:9 as on the console, auto for the window's shape, or 16:10, 21:9, 32:9,
   4:3), where the race HUD sits on a wide picture (hud_position), texture
   filtering and the console's colours (gamma_ramp) under [Graphics]; the
-  steering wheel under [Wheel]; the stick under [Controller]; folders under [Storage]; and the log level under
-  [Diagnostics]. Most settings have a line of explanation above them.
+  steering wheel under [Wheel]; the stick under [Controller]; folders under
+  [Storage]; the check for a newer version under [Updates]; and the log level
+  under [Diagnostics]. Most settings have a line of explanation above them.
 
   V-Sync does not come to the same on every display (with Vulkan): off cannot
   always tear, and on may tear or wait. The game takes the nearest there is, and
@@ -222,12 +223,25 @@ SETTINGS AND LOGS
   startup_hint = false under [Display] turns that off.
 
 NEW VERSIONS
-  Press "Check now" on the Updates page of the settings (F4), or start
-  rally.exe --update  (or press "Check for updates" in the set-up window).
-  It asks GitHub for the newest release and, when there is a newer one,
-  offers to download it and put it in place while the game is closed. Your
-  game files, saves and rally.ini are not touched. Nothing is asked of the
-  network before that.
+  Each time it starts, the game asks GitHub once for the newest release. It
+  sends the game's name and version, and it gives up after 3 seconds, so a bad
+  connection can make the start that much longer. Nothing is shown unless
+  there is a newer version. Then the game asks before it starts:
+    "Yes, update"        downloads it, puts it in place and starts it
+    "Not now"            starts the game; the next start asks again
+    "Skip this version"  starts the game; only a version after that one is
+                         asked about again
+  Nothing is installed without a yes. Your game files, saves and rally.ini are
+  not touched by an update.
+  To switch this off: F4, Updates, "Check at every start", or
+  check_at_start = false under [Updates] in rally.ini; it counts from the next
+  start. Nothing is asked of the network then, unless you ask for it yourself.
+  The version you skipped is in the line skip_version there; empty it to be
+  asked about that one again.
+  To look for a newer version yourself: press "Check now" on the Updates page
+  of the settings (F4), or start  rally.exe --update  (or press "Check for
+  updates" in the set-up window). A version you skipped can be installed that
+  way too.
   An update that is cut off (a crash, a power cut) is put right by the next
   start: it checks every program file and brings back the old version when
   the new one is not whole. If it cannot, it says so and what to do, and does
@@ -241,11 +255,31 @@ NEW VERSIONS
   those stay.
   A second start while an update is being downloaded or installed waits 15
   seconds for it, then says so and ends.
-  Once a new version has started, the old one is gone: if it does not work, get
-  the version before it from the Releases page and unzip that in the same way.
   Do not keep a file of your own named rally.exe.old there: it is removed.
   By hand: unzip the new version over the old folder; keep your assets\
   folder, rally.ini and cache\.
+
+  GOING BACK TO THE VERSION BEFORE
+  When a new version starts for the first time, it puts the files that the
+  update replaced into the folder "previous version" next to rally.exe, if that
+  can be done. To go back:
+    1. Start the new version once, if you have not, and close the game.
+    2. Open the folder "previous version". If rally.exe is not in it, no
+       version was kept: copy nothing, and get the older one from the Releases
+       page.
+    3. Copy everything in it over the files next to rally.exe, and let Windows
+       replace them. Copy, do not move. _update_previous.txt can be left out.
+    4. Start the game.
+  Your game files, saves and rally.ini are not in that folder, and copying does
+  not touch them; what the newer version has changed in them stays changed.
+  Files that only the newer version brought stay next to rally.exe. The folder
+  holds one version, and the next update replaces it; you may delete it while
+  the game is closed. Sometimes there is none, or still an older one: when a
+  file was in use, for one. The log of the new version's first start says so.
+  A version that asks at each start will offer the newer one again: "Skip this
+  version" stops that.
+
+  WITH RECOMPLAUNCHER
   Started by RecompLauncher, the game leaves updates to the launcher and says
   so on that page. The game, rally.ini, the saves, cache\ and logs\ are then
   all in the folder recompdata inside the game's folder. Saves you made
@@ -261,6 +295,8 @@ WHERE THINGS ARE
   - Settings: rally.ini next to rally.exe.
   - Saved games: a folder named rally in your Documents folder
     (user_data_path under [Storage] in rally.ini moves it).
+  - The version before the last update: the folder "previous version" next to
+    rally.exe, if it could be kept (see NEW VERSIONS).
   - Prepared shaders: cache\ next to rally.exe (cache_path under [Storage]).
     Deleting the folder is safe: the next start prepares them again.
   - Logs: logs\rally_NNN.log next to rally.exe. Every start writes a new one;

@@ -45,7 +45,7 @@ picture features below rest on it.
 | Stick tuning: the dead zone (`stick_dead_zone`) and how fast the steering follows the stick (`stick_speed`) | Built |
 | Steering wheels with force feedback: found by themselves, with pages in the settings to set axes and buttons by moving them. Once you turn a wheel in a race it steers instead of a gamepad; one nobody touches changes nothing | Built. In 0.1.0 a Thrustmaster T300RS got no force in a race; how the force is sent has changed since. On your wheel it may be too strong or push the wrong way, so start gently; reports are welcome ([what to try](docs/WHEEL_TESTING.md)) |
 | The game's achievements with their pictures: a list (F7) and a notice when one is unlocked | Built |
-| Check for a newer version, from the settings or `rally.exe --update` | Built; settings and saves are kept |
+| Check for a newer version at each start (can be switched off), from the settings, or with `rally.exe --update` | Built; it asks before it installs, and settings and saves are kept |
 | First start with no developer steps: a set-up window unpacks your own copy | Done |
 | A look at the game's files at every start: a missing or damaged one is named in a message | Built |
 | Steam Deck / Linux | Not yet: Windows first |
@@ -94,6 +94,19 @@ Launchers can do the same without the window:
 If a file of your copy is missing or damaged, the game does not start: a message
 names the file and says how to unpack the copy again. If you changed the file
 yourself, start the game with `RL_ANY_GAME_FILES=1` in the environment.
+
+## New versions
+
+Each time it starts, the game asks GitHub once whether a newer release is out. It
+sends its name and version and gives up after 3 seconds. When there is one, it asks
+before the game starts: "Yes, update", "Not now" or "Skip this version". Nothing is
+installed without a yes. To switch the check off: F4, Updates, "Check at every start",
+or `check_at_start = false` under `[Updates]` in `rally.ini`. Started by
+RecompLauncher, the game leaves updates to the launcher and does not ask.
+
+The files an update replaces are put in a folder `previous version` beside `rally.exe`,
+if that can be done. To go back, close the game and copy them over the new ones;
+`RUN.txt` in the download ([docs/RUN.release.txt](docs/RUN.release.txt)) has the steps.
 
 ## Credits
 
