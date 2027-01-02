@@ -233,6 +233,7 @@ set(PMENU_IMGUI_TARGET imgui CACHE STRING "The SDK's Dear ImGui" FORCE)
 set(PMENU_BUILD_TESTHOST OFF CACHE BOOL "" FORCE)
 set(PMENU_REXGLUE_TARGETS rex::runtime CACHE STRING "The SDK" FORCE)
 set(PMENU_REXGLUE_WHEEL ON CACHE BOOL "" FORCE)   # the steering wheel pages
+set(PMENU_REXGLUE_SETUP ON CACHE BOOL "" FORCE)   # the set-up window
 add_subdirectory("${RALLY_PORTS_MENU_DIR}" "${CMAKE_BINARY_DIR}/ports_menu" EXCLUDE_FROM_ALL)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     # As for the other sources (see the path maps above), for a copy outside this tree.
