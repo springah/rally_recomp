@@ -9,7 +9,7 @@ here uploads, tags or publishes; those are separate steps, by hand.
 Windows only for now. There is no Linux / AppImage kit.
 
 `rally.exe --update` and the set-up window's "Check for updates" install from
-these releases (`src/update`, `src/rl_updates.cpp`), so the names matter: a tag
+these releases (`ports_menu`'s updater, set up in `src/rl_updates.cpp`), so the names matter: a tag
 `vX.Y.Z`, with the zip and its `.sha256` attached exactly as the staging script
 names them. A pre-release is not offered to players.
 

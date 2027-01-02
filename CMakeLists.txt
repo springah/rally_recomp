@@ -125,12 +125,8 @@ set(RALLY_SOURCES
     # Behind the set-up window: first-run install of the player's own game
     # files, inside rally.exe. Shown when the game data root holds no
     # default.xex; the window's pages are ports_menu's (setup_pages.h).
-    src/launcher/file_picker.cpp
     src/launcher/game_source.cpp
-    src/launcher/tar_extract.cpp
-    # The update check: the updater shared with the sibling ports (keep the
-    # copies identical) and this port's side of it.
-    src/update/self_update.cpp
+    # This port's side of the updater, which is ports_menu's (ports_menu_files).
     src/rl_updates.cpp
     # The game's achievements under the native renderer: the list as data, the
     # "unlocked" notice, the answer to the game's own menu entry.
@@ -219,7 +215,8 @@ set_source_files_properties("${REXGLUE_SHARE_DIR}/rex_app.cpp" PROPERTIES
 # only, names no game), and its second part for games on this SDK
 # (ports_menu_rexglue), built because the SDK's target is named here. It takes the
 # include folders of the ImGui the SDK builds and links none of its own: the one
-# in rexruntime is the only one.
+# in rexruntime is the only one. Its third part (ports_menu_files) is the updater, the
+# file chooser, the archive reader and SHA-1; it brings its own system libraries.
 set(RALLY_PORTS_MENU_DIR "${CMAKE_SOURCE_DIR}/thirdparty/ports_menu" CACHE PATH "Path to the ports_menu source tree")
 if(NOT EXISTS "${RALLY_PORTS_MENU_DIR}/CMakeLists.txt")
     message(FATAL_ERROR
@@ -232,6 +229,7 @@ set(PMENU_BUILD_TESTHOST OFF CACHE BOOL "" FORCE)
 set(PMENU_REXGLUE_TARGETS rex::runtime CACHE STRING "The SDK" FORCE)
 set(PMENU_REXGLUE_WHEEL ON CACHE BOOL "" FORCE)   # the steering wheel pages
 set(PMENU_REXGLUE_SETUP ON CACHE BOOL "" FORCE)   # the set-up window
+set(PMENU_BUILD_FILES ON CACHE BOOL "" FORCE)   # ports_menu_files
 add_subdirectory("${RALLY_PORTS_MENU_DIR}" "${CMAKE_BINARY_DIR}/ports_menu" EXCLUDE_FROM_ALL)
 if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     # As for the other sources (see the path maps above), for a copy outside this tree.
@@ -239,13 +237,13 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "Clang|GNU")
     if(CMAKE_CXX_COMPILER_FRONTEND_VARIANT STREQUAL "MSVC")
         set(_menu_map "/clang:${_menu_map}")
     endif()
-    foreach(_part ports_menu ports_menu_rexglue)
+    foreach(_part ports_menu ports_menu_rexglue ports_menu_files)
         target_compile_options(${_part} PRIVATE "${_menu_map}")
     endforeach()
 endif()
 
-# The native renderer's own libraries, and the menu.
-target_link_libraries(rally PRIVATE plume smolv ports_menu_rexglue ports_menu)
+# The native renderer's own libraries, the menu and the updater.
+target_link_libraries(rally PRIVATE plume smolv ports_menu_rexglue ports_menu ports_menu_files)
 
 # XenosRecomp's shader translator (MIT, thirdparty/xenosrecomp/README.md), built
 # in so the game's shaders can be translated on the player's machine
@@ -343,11 +341,9 @@ if(EXISTS "${CMAKE_CURRENT_SOURCE_DIR}/assets/default.xex")
 endif()
 
 target_include_directories(rally PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src")
-# src/update/self_update.cpp on Windows: WinHTTP for the download, BCrypt for its
-# SHA-256 and the shell to open a page.
 if(WIN32)
     # version: which release dxcompiler.dll is of (src/rl_shader_build.cpp).
-    target_link_libraries(rally PRIVATE winhttp bcrypt shell32 version)
+    target_link_libraries(rally PRIVATE version)
     # Loaded at their first use, not with the program: a graphics driver has crashed the PC in a program with a very long
     # path, and src/rl_exe_path.cpp has to be able to end such a start before anything of the graphics is loaded.
     target_link_libraries(rally PRIVATE d3d12 dxgi delayimp)

@@ -17,13 +17,13 @@
 #include <system_error>
 
 #include <ports_menu/setup_pages.h>
+#include <ports_menu_files/sha1.h>
+#include <ports_menu_files/tar_extract.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 
 #include "rl_game_files.h"
 #include "rl_prepare.h"
-#include "launcher/sha1.h"
-#include "launcher/tar_extract.h"
 
 namespace fs = std::filesystem;
 
@@ -88,7 +88,7 @@ std::string HashFile(const fs::path& path, const std::atomic<bool>* cancel) {
     return {};
   }
   std::streamoff hashed = 0;
-  Sha1 sha;
+  pmenu::files::Sha1 sha;
   std::vector<char> buf(kChunk);
   for (;;) {
     if (cancel && cancel->load()) {
@@ -345,7 +345,7 @@ class Runner {
       return;
     }
     const std::string by_hand = ": unzip it by hand and add what is inside";
-    if (!TarAvailable()) {
+    if (!pmenu::files::TarAvailable()) {
       Note(Level::kWarn, label + " could not be opened (Windows' tar.exe was not found)" + by_hand + ".");
       return;
     }
@@ -353,7 +353,7 @@ class Runner {
     progress_.SetFraction(-1.0f);
     uint64_t unpacked = 0;
     std::string error;
-    if (!TarListBytes(path, unpacked, error, progress_.cancel)) {
+    if (!pmenu::files::TarListBytes(path, unpacked, error, progress_.cancel)) {
       CheckCancel();
       Note(Level::kWarn, label + " could not be opened (" + OneLine(error) + ")" + by_hand + ".");
       return;
@@ -372,7 +372,7 @@ class Runner {
     fs::create_directories(dest, ec);
     temp_dirs_.push_back(dest);
     progress_.Say("opening archive " + label + " (" + FormatBytes(unpacked) + " unpacked) with tar.exe");
-    if (!TarExtract(path, dest, error, progress_.cancel)) {
+    if (!pmenu::files::TarExtract(path, dest, error, progress_.cancel)) {
       CheckCancel();
       Note(Level::kWarn, label + " could not be opened (" + OneLine(error) + ")" + by_hand + ".");
       return;

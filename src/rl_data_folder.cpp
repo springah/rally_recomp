@@ -2,7 +2,7 @@
 
 #include "rl_data_folder.h"
 
-#include "update/self_update.h"   // BoxesOff
+#include <ports_menu_files/self_update.h>   // BoxesOff
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -175,7 +175,7 @@ class Formatter final : public spdlog::formatter {
   std::replace(flat.begin(), flat.end(), '\n', ' ');
   std::fprintf(stderr, "error: %s\n", flat.c_str());
   std::fflush(stderr);
-  if (!recomp::update::BoxesOff()) {
+  if (!pmenu::update::BoxesOff()) {
 #ifdef _WIN32
     MessageBoxW(nullptr, rex::to_path(text).wstring().c_str(), rex::to_path(kGame).wstring().c_str(),
                 MB_OK | MB_ICONERROR | MB_SETFOREGROUND);

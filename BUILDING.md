@@ -88,7 +88,10 @@ uses the Dear ImGui the SDK builds. Its second part, `ports_menu_rexglue` (folde
 `rexglue/`), has what any game on this SDK needs around the menu; `src/rl_menu*`
 has this game's settings, pages and words. The set-up window's pages are the
 library's too: `CMakeLists.txt` switches them on (`PMENU_REXGLUE_SETUP`), and they
-need an SDK with `rex/ui/ui_ticker.h` (`16b623e`).
+need an SDK with `rex/ui/ui_ticker.h` (`16b623e`). The updater, the file chooser, the
+archive reader and SHA-1 are its third part, `ports_menu_files` (folder `files/`,
+switched on with `PMENU_BUILD_FILES`); `src/rl_updates.cpp` tells the updater which
+repository and files are this game's.
 
 A clone made without `--recurse-submodules` gets all of them with
 `git submodule update --init --recursive`.
@@ -329,7 +332,7 @@ Switches for looking into the native renderer (environment variables):
   first picture, as a button in the running game would, and logs the answer; with
   `RL_TEST_UPDATE_RESTART=1` a newer one is followed by the restart into the
   Updates page. `RECOMP_UPDATE_TEST_URL=http://127.0.0.1:<port>` stands in for
-  GitHub in every check (`src/update/self_update.h`): set it for any test, and only
+  GitHub in every check (`ports_menu_files/self_update.h`): set it for any test, and only
   with it does `RL_UPDATE_AUTO="install,restart"` press the buttons of the Updates
   page (`rally.exe --update`; also `cancel` and `quit`). The address has to be of
   exactly that form. Do this in a copy of the program folder only: it replaces files.
@@ -341,9 +344,9 @@ Switches for looking into the native renderer (environment variables):
   A stand-in for GitHub (`RECOMP_UPDATE_TEST_URL`) does the same. With it,
   `RL_UPDATE_BOXES=1` makes `--update` take the message-box route.
 - `RL_TEST_INI_CUT=1` makes the first save of `rally.ini` fail half way.
-- The update install (`src/update/`, shared with the sibling ports: keep the copies
-  identical) has a check of its own, on Windows, in a scratch folder and against a
-  stand-in for GitHub:
+- The update install (the library's `files/`, which has tests of its own) has a check
+  with the real game as well, on Windows, in a scratch folder and against a stand-in
+  for GitHub:
 
   ```sh
   python scripts/update_check.py --cur <rally.exe> --new <a build that calls itself 9.9.9> --game <folder with default.xex>

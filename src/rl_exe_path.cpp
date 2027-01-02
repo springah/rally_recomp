@@ -15,7 +15,7 @@
 
 #include "rl_exe_path.h"
 
-#include "update/self_update.h"   // BoxesOff: it only reads the environment
+#include <ports_menu_files/self_update.h>  // BoxesOff: it only reads the environment
 
 #include <string>
 
@@ -85,7 +85,7 @@ int Check() {
   }
   std::fprintf(stderr, "error: %s\n", flat.c_str());
   std::fflush(stderr);
-  if (!recomp::update::BoxesOff()) {
+  if (!pmenu::update::BoxesOff()) {
     MessageBoxW(nullptr, std::wstring(text.begin(), text.end()).c_str(), kGameWide,   // (the text is ASCII)
                 MB_OK | MB_ICONERROR | MB_SETFOREGROUND);
   }

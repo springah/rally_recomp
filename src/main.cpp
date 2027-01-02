@@ -6,7 +6,6 @@
 // against, is only in a developer's build (RALLY_EMULATED_GPU, CMakeLists.txt).
 
 #include "rally_init.h"
-#include "launcher/file_picker.h"
 #include "launcher/game_source.h"
 #include "rl_achievements.h"
 #include "rl_aspect.h"
@@ -32,6 +31,8 @@
 
 #include <ports_menu/fonts.h>
 #include <ports_menu/setup_pages.h>
+#include <ports_menu_files/file_picker.h>
+#include <ports_menu_files/self_update.h>
 #include <ports_menu_rexglue/setup_dialog.h>
 
 #include <rex/cvar.h>
@@ -96,7 +97,7 @@ REXCVAR_DEFINE_STRING(rally_setup_source, "", "Rally",
                       "then play");
 REXCVAR_DEFINE_BOOL(rally_setup_no_copy, false, "Rally",
                     "With --rally_setup_source: play the game from where it is instead of copying it");
-// The updater (src/update, rl_updates.h).
+// The updater (the menu library's; rl_updates.h).
 REXCVAR_DEFINE_BOOL(update, false, "Rally",
                     "Open the set-up window on its Updates page and check GitHub for a newer release at once");
 
@@ -202,7 +203,7 @@ std::string WhyItDoesNotStart(const std::filesystem::path& root, const std::file
 // already.
 namespace rex {
 void ShowOrLogMessageBox(SimpleMessageBoxType type, std::string_view message) {
-  if (recomp::update::BoxesOff()) {
+  if (pmenu::update::BoxesOff()) {
     REXLOG_WARN("message box (not shown): {}", message);
     return;
   }
@@ -368,7 +369,7 @@ class RallyApp : public rex::ReXApp {
     }
     // (RL_UPDATE_BOXES=1, with RECOMP_NO_BOXES: a test of the message-box route, as
     // if there were no set-up window.)
-    if (update_asked && recomp::update::BoxesOff() && std::getenv("RL_UPDATE_BOXES") != nullptr) {
+    if (update_asked && pmenu::update::BoxesOff() && std::getenv("RL_UPDATE_BOXES") != nullptr) {
       rl_updates::RunMessageBoxes();
     }
     if (drawer == nullptr) {
@@ -410,15 +411,15 @@ class RallyApp : public rex::ReXApp {
     // The file dialogs and the archive reader (Windows' own tar.exe) exist on Windows only; on the other systems
     // the window offers what works there: a typed path and the gamedata folder.
 #ifdef _WIN32
-    const auto picker = std::make_shared<launcher::FilePicker>();
+    const auto picker = std::make_shared<pmenu::files::FilePicker>();
     host.choose = [this, picker](bool folder, const std::string& title) {
       picker->Open(window() != nullptr ? window()->GetNativeWindowHandle() : nullptr, folder, title);
     };
     host.chosen = [picker](std::filesystem::path& chosen, std::string& error) {
       switch (picker->Poll(chosen, error)) {
-        case launcher::PickState::kPending: return pmenu::SetupChoice::Waiting;
-        case launcher::PickState::kPicked: return pmenu::SetupChoice::Chosen;
-        case launcher::PickState::kFailed: return pmenu::SetupChoice::Failed;
+        case pmenu::files::PickState::kPending: return pmenu::SetupChoice::Waiting;
+        case pmenu::files::PickState::kPicked: return pmenu::SetupChoice::Chosen;
+        case pmenu::files::PickState::kFailed: return pmenu::SetupChoice::Failed;
         default: return pmenu::SetupChoice::Closed;
       }
     };
@@ -971,13 +972,13 @@ class RallyApp : public rex::ReXApp {
     pmenu::SetupPages* const pages = SetupWindowPages();
     const bool waited = end_asked_ != clock::time_point{};
     if (pages != nullptr) pages->will_close(true);
-    if (recomp::update::HoldExit()) {
+    if (pmenu::update::HoldExit()) {
       const Exchange state = pages != nullptr ? pages->exchange() : Exchange::None;
       if (state == Exchange::Failed) {
         // Closing now, nobody would ever know: it stays, and says why. Asked once
         // more, it closes.
         REXLOG_WARN("update: the install failed; the window stays open to say so");
-        recomp::update::ReleaseExit();
+        pmenu::update::ReleaseExit();
         end_asked_ = {};
         return false;
       }
@@ -985,7 +986,7 @@ class RallyApp : public rex::ReXApp {
         if (waited) REXLOG_WARN("update: the files are in place; closing now");
         return true;
       }
-      recomp::update::ReleaseExit();   // the files are done, the answer is on its way
+      pmenu::update::ReleaseExit();   // the files are done, the answer is on its way
     }
     if (!waited) {
       end_asked_ = clock::now();

@@ -1,6 +1,6 @@
-// The update check: this port's side of src/update/self_update.h, which is
-// shared with the sibling ports and names no game. Nothing is asked of the
-// network until the player asks.
+// The update check: this port's side of the menu library's updater
+// (ports_menu_files/self_update.h), which the sibling ports have too and which
+// names no game. Nothing is asked of the network until the player asks.
 //
 // Two ways in. `rally --update` opens the set-up window (src/launcher) on its
 // Updates page, which asks, downloads and installs. While the game runs, a page
@@ -9,7 +9,7 @@
 // happen under a running game.
 #pragma once
 
-#include "update/self_update.h"
+#include <ports_menu_files/self_update.h>
 
 #include <filesystem>
 #include <functional>
@@ -24,7 +24,7 @@ namespace rl_updates {
 
 // Which repository and bundle: this port's releases, as
 // scripts/stage_release.ps1 names them.
-recomp::update::Config Config();
+pmenu::update::Config Config();
 
 // RECOMPLAUNCHER=1 (RecompLauncher sets it for every game it starts): the launcher
 // installs and updates the game, so this program does not. The menu's Updates page
@@ -53,7 +53,7 @@ void LogNotes();
 // giving it until the next Ask. The answer outlives the page.
 void Ask();
 bool Asking();
-const std::optional<recomp::update::Release>& Poll();
+const std::optional<pmenu::update::Release>& Poll();
 
 // Starts this program once more with this run's command line plus --update, so that
 // its set-up window opens on the Updates page. True: the caller quits now. Windows

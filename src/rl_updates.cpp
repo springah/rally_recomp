@@ -36,8 +36,8 @@
 namespace rl_updates {
 namespace {
 
-std::future<recomp::update::Release> g_check;   // valid while a request is on its way, on the updater's own thread
-std::optional<recomp::update::Release> g_answer;
+std::future<pmenu::update::Release> g_check;   // valid while a request is on its way, on the updater's own thread
+std::optional<pmenu::update::Release> g_answer;
 std::vector<std::string> g_notes;   // what FinishUpdate had to say before there was a log file
 
 [[noreturn]] void End(int code) {
@@ -66,8 +66,8 @@ void ForgetTestScripts() {
 
 }  // namespace
 
-recomp::update::Config Config() {
-  recomp::update::Config config;
+pmenu::update::Config Config() {
+  pmenu::update::Config config;
   config.owner = "springah";
   config.repo = "rally_recomp";
   config.product = "rally_recomp";
@@ -86,7 +86,7 @@ bool ByLauncher() {
 
 void FinishUpdate(bool command) {
 #ifdef _WIN32
-  namespace update = recomp::update;
+  namespace update = pmenu::update;
   const std::filesystem::path folder = rex::filesystem::GetExecutableFolder();
   const update::Recovery found = update::FinishInterrupted(Config(), folder);
   if (!found.log.empty()) g_notes.push_back(found.log);
@@ -129,7 +129,7 @@ void LogNotes() {
 }
 
 void RunMessageBoxes() {
-  recomp::update::RunPrompt(Config(), rex::filesystem::GetExecutableFolder(), SetupArguments());
+  pmenu::update::RunPrompt(Config(), rex::filesystem::GetExecutableFolder(), SetupArguments());
   End(0);
 }
 
@@ -137,12 +137,12 @@ void Ask() {
   if (g_check.valid() || ByLauncher()) return;
   g_answer.reset();
   REXLOG_WARN("update: asking GitHub for the newest release");
-  g_check = recomp::update::Check(Config());
+  g_check = pmenu::update::Check(Config());
 }
 
 bool Asking() { return g_check.valid(); }
 
-const std::optional<recomp::update::Release>& Poll() {
+const std::optional<pmenu::update::Release>& Poll() {
   if (g_check.valid() && g_check.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
     g_answer = g_check.get();
     REXLOG_WARN("update: {}", g_answer->message);
@@ -155,7 +155,7 @@ bool QuitAndUpdate() {
   ForgetTestScripts();
   SetEnvironmentVariableW(L"RL_QUIT_AFTER", nullptr);
   // --data_root and the like stay as they were; what was said about the set-up window was for this start.
-  const bool started = recomp::update::Relaunch(Config(), rex::filesystem::GetExecutableFolder(), SetupArguments(), nullptr,
+  const bool started = pmenu::update::Relaunch(Config(), rex::filesystem::GetExecutableFolder(), SetupArguments(), nullptr,
                                                 {"--update"});
   REXLOG_WARN("update: {}", started ? "started the program again with --update"
                                     : "could not start the program again with --update");
@@ -166,7 +166,7 @@ bool QuitAndUpdate() {
 }
 
 pmenu::SetupUpdates ForSetupWindow() {
-  namespace update = recomp::update;
+  namespace update = pmenu::update;
   struct State {
     std::future<update::Release> check;
     update::Release release;
@@ -245,7 +245,7 @@ pmenu::SetupUpdates ForSetupWindow() {
 
 bool TestPresses(const char* button) {
   static const std::string wanted = [] {
-    const char* const v = recomp::update::HasStandIn() ? std::getenv("RL_UPDATE_AUTO") : nullptr;
+    const char* const v = pmenu::update::HasStandIn() ? std::getenv("RL_UPDATE_AUTO") : nullptr;
     return "," + std::string(v != nullptr ? v : "") + ",";
   }();
   return wanted.find("," + std::string(button) + ",") != std::string::npos;
@@ -264,13 +264,13 @@ void RunTest(const std::function<void()>& quit) {
     Ask();
   } else if (step == 1 && Poll()) {
     step = 2;
-    const recomp::update::Release& r = *Poll();
+    const pmenu::update::Release& r = *Poll();
     REXLOG_WARN("update: RL_TEST_UPDATE_CHECK: {}, tag '{}', page '{}', bundle '{}', checksum '{}'",
-                r.status == recomp::update::Release::Status::kNewer      ? "newer"
-                : r.status == recomp::update::Release::Status::kUpToDate ? "up to date"
+                r.status == pmenu::update::Release::Status::kNewer      ? "newer"
+                : r.status == pmenu::update::Release::Status::kUpToDate ? "up to date"
                                                                          : "no answer",
                 r.tag, r.page_url, r.zip_url, r.sha_url);
-    if (r.status == recomp::update::Release::Status::kNewer && std::getenv("RL_TEST_UPDATE_RESTART") != nullptr &&
+    if (r.status == pmenu::update::Release::Status::kNewer && std::getenv("RL_TEST_UPDATE_RESTART") != nullptr &&
         QuitAndUpdate()) {
       quit();
     }

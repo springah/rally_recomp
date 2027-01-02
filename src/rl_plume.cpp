@@ -43,7 +43,8 @@
 #include "rl_imgui_blobs.h"
 #include "rl_shadow.h"   // rl_d3d9_trace's lookups
 #include "rl_wheel.h"    // StopForces
-#include "update/self_update.h"   // BoxesOff
+
+#include <ports_menu_files/self_update.h>   // BoxesOff
 
 #include <rex/filesystem.h>
 #include <rex/logging.h>
@@ -471,7 +472,7 @@ std::filesystem::path OldShaderFilePath() { return rex::filesystem::GetExecutabl
     REXLOG_ERROR("rl_plume: {}", flat);
     rl_wheel::StopForces();
     rex::FlushLogging();
-    if (recomp::update::BoxesOff()) {   // a run nobody watches (update/self_update.h)
+    if (pmenu::update::BoxesOff()) {   // a run nobody watches (ports_menu_files/self_update.h)
         std::fprintf(stderr, "message box (not shown): %s\n", flat.c_str());
         rex::FlushAndEndProcess(1);
     }
