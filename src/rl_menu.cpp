@@ -103,6 +103,9 @@ std::vector<Row> SettingRows(std::initializer_list<const char*> ids) {
 }
 
 void AddPages(pmenu::Menu& menu, GameMenu* owner, const Host& host) {
+  // "Achievement unlocked", and what else names no place. The library's own, the bottom right,
+  // is where a race has the speedometer; this is the one corner a race leaves empty.
+  menu.notice_at = pmenu::NoticeAt::BottomLeft;
   menu.add_category("Display", [] {
     std::vector<Row> rows = SettingRows({"fullscreen", "window_size", "monitor", "vsync", "frame_rate",
                                          "internal_resolution", "antialiasing", "aspect_ratio",
