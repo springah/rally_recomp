@@ -80,15 +80,16 @@ void OnPostSetup();
 bool Save(const std::filesystem::path& path, std::string* why = nullptr);
 
 // One key only (F11 remembered, the set-up window's game_path and skip_version); every other line
-// stays as it is. False when there is no file or it could not be written.
+// stays as it is. False when there is no file or it could not be written; `why` says which.
 bool SaveKey(const std::filesystem::path& path, const std::string& section, const std::string& key,
-             const std::string& value);
+             const std::string& value, std::string* why = nullptr);
 
 // The switch "Check at every start" of the library's updates page (UpdatesHost): what it
 // says now, and the player's choice, put in force and written to [Updates] check_at_start
-// in `path` at once. The next start reads it. One thread, the menu's.
+// in `path` at once. The next start reads it. False when it could not be written, with the
+// reason for the player in `why`. One thread, the menu's.
 bool CheckAtStart();
-void SetCheckAtStart(const std::filesystem::path& path, bool on);
+bool SetCheckAtStart(const std::filesystem::path& path, bool on, std::string* why);
 
 // Puts this text in the file in one step; false with the reason in `why`, the old
 // file untouched. Where that step is refused (a scanner holds the file) it is

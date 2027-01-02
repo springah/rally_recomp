@@ -992,22 +992,28 @@ void OnPostSetup() {
 }
 
 bool SaveKey(const std::filesystem::path& ini_path, const std::string& section, const std::string& key,
-             const std::string& value) {
+             const std::string& value, std::string* why) {
   std::lock_guard<std::mutex> lock(pmenu::rexglue::IniFileMutex());
   std::string text;
   bool exists = false;
-  if (!pmenu::rexglue::ReadWholeFile(ini_path, text, exists)) return false;
+  if (!pmenu::rexglue::ReadWholeFile(ini_path, text, exists)) {
+    if (why != nullptr) *why = exists ? "the file cannot be read" : "the file is not there";
+    return false;
+  }
   pmenu::rexglue::IniSet(text, section, key, value, kFlatMarker);
-  return ReplaceTextFile(ini_path, text, nullptr);
+  return ReplaceTextFile(ini_path, text, why);
 }
 
 bool CheckAtStart() { return InForce().check_at_start; }
 
-void SetCheckAtStart(const std::filesystem::path& ini_path, bool on) {
+bool SetCheckAtStart(const std::filesystem::path& ini_path, bool on, std::string* why) {
   InForce().check_at_start = on;
   const char* const value = on ? "true" : "false";
-  const bool saved = SaveKey(ini_path, "Updates", "check_at_start", value);
-  REXLOG_WARN("rally.ini: check_at_start = {}{}", value, saved ? "" : " could not be saved");
+  std::string reason;
+  const bool saved = SaveKey(ini_path, "Updates", "check_at_start", value, &reason);
+  REXLOG_WARN("rally.ini: check_at_start = {}{}", value, saved ? "" : " could not be saved: " + reason);
+  if (!saved && why != nullptr) *why = "rally.ini: " + reason;
+  return saved;
 }
 
 // "Save to config" of the SDK's settings screen, which only the emulated renderer shows
