@@ -337,7 +337,7 @@ class Check:
             env["RECOMP_UPDATE_TEST_SWAP"] = swap
         command = [exe or self.path(EXE)]
         if not headless:
-            command += ["--game_data_root=" + (game or self.args.game),"--user_data_root=../saves of the check"]
+            command += ["--game_data_root=" + (game or self.args.game), "--user_data_root=../saves of the check", "--audio_mute=true"]
         command += (["--update"] if update else []) + list(extra)
         info = subprocess.STARTUPINFO(dwFlags=1, wShowWindow=7) if minimized else None  # SW_SHOWMINNOACTIVE
         with open(os.path.join(self.out, "stderr.txt"), "ab") as err:
@@ -524,7 +524,7 @@ class Check:
         split.restype, split.argtypes = ctypes.POINTER(wintypes.LPWSTR), [wintypes.LPCWSTR, ctypes.POINTER(ctypes.c_int)]
         argv = split(line, ctypes.byref(argc)) if line else []
         got = [argv[i] for i in range(argc.value)][1:]
-        wanted = ["--game_data_root=" + self.args.game, "--user_data_root=../saves of the check"] + odd
+        wanted = ["--game_data_root=" + self.args.game, "--user_data_root=../saves of the check", "--audio_mute=true"] + odd
         self.want("with this run's arguments, without the ones for the set-up window", got == wanted, str(got))
         self.want_log("it checked the files first", r"the update to v9\.9\.9 is whole: 6 program file\(s\) checked, finished")
         self.want_log("it says what became of the old files", r"v\d+\.\d+\.\d+ is kept in \"previous version\"")
@@ -1209,6 +1209,15 @@ class Check:
         self.want_start("new", r"the update to v9\.9\.9 is whole")
         # Still one version: the one from before this update, which had that one file more.
         self.want_previous(more={"part_new.dll": self.versions["new"]["part_new.dll"]})
+        self.case = "N4 back by hand after the kept exe was started in its folder"
+        self.collect(self.start(exe=self.path(PREVIOUS + "/" + EXE)))
+        self.want("that start made a rally.ini of its own there", self.read(PREVIOUS + "/rally.ini") not in (None, self.read("rally.ini")))
+        ini = self.read("rally.ini")
+        shutil.copytree(self.path(PREVIOUS), self.inst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("_update_previous.txt", "rally.ini"))
+        code = self.collect(self.start())
+        self.want("the old version starts", code == 0 and "settings menu is in use" in self.log, "exit code %s" % code)
+        self.want("the program is the old one", self.differences("old") == ["part_new.dll"], ", ".join(self.differences("old")))
+        self.want("rally.ini is the player's, byte for byte", self.read("rally.ini") == ini)
         self.fresh("N3 somebody else's folder of that name")
         self.write(PREVIOUS + "/mine.txt", b"mine")
         self.install(seconds=12)
