@@ -3,7 +3,6 @@
 #include "rl_updates.h"
 
 #include "rl_wheel.h"
-#include "launcher/launcher_dialog.h"
 
 #include <rex/filesystem.h>
 #include <rex/logging.h>
@@ -108,7 +107,7 @@ void LogNotes() {
 }
 
 void RunMessageBoxes() {
-  recomp::update::RunPrompt(Config(), rex::filesystem::GetExecutableFolder(), rally::launcher::SetupArguments());
+  recomp::update::RunPrompt(Config(), rex::filesystem::GetExecutableFolder(), SetupArguments());
   End(0);
 }
 
@@ -129,7 +128,35 @@ const std::optional<recomp::update::Release>& Poll() {
   return g_answer;
 }
 
-bool QuitAndUpdate() { return rally::launcher::RestartOnUpdatePage(Config()); }
+const std::vector<std::string>& SetupArguments() {
+  static const std::vector<std::string> names = {"--update", "--rally_setup", "--rally_setup_source=",
+                                                 "--rally_setup_no_copy"};
+  return names;
+}
+
+void ForgetTestScripts() {
+#ifdef _WIN32
+  for (const wchar_t* name : {L"RL_AUTOPILOT_SCRIPT", L"MNK_KEY_SCRIPT", L"REX_PAD_SCRIPT", L"RL_MENU_SCRIPT",
+                              L"RL_KEY_TEST", L"RL_TEST_UPDATE_CHECK", L"RL_TEST_UPDATE_RESTART", L"RL_UPDATE_AUTO"}) {
+    SetEnvironmentVariableW(name, nullptr);
+  }
+#endif
+}
+
+bool QuitAndUpdate() {
+#ifdef _WIN32
+  ForgetTestScripts();
+  SetEnvironmentVariableW(L"RL_QUIT_AFTER", nullptr);
+  // --data_root and the like stay as they were; what was said about the set-up window was for this start.
+  const bool started = recomp::update::Relaunch(Config(), rex::filesystem::GetExecutableFolder(), SetupArguments(), nullptr,
+                                                {"--update"});
+  REXLOG_WARN("update: {}", started ? "started the program again with --update"
+                                    : "could not start the program again with --update");
+  return started;
+#else
+  return false;
+#endif
+}
 
 void RunTest(const std::function<void()>& quit) {
   static const double at = [] {

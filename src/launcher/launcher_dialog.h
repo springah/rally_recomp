@@ -35,15 +35,6 @@ struct ImVec2;
 
 namespace rally::launcher {
 
-// Starts this program once more with this run's command line plus --update, so that its set-up window opens on the
-// Updates page (a "Quit and update" in the running game hands the install over to it: the install replaces the exe,
-// which cannot happen in the running game). The caller quits right after a true. Windows only: false elsewhere, and
-// when the program could not be started.
-bool RestartOnUpdatePage(const recomp::update::Config& updater);
-// The arguments that told the set-up window what to do (update::Relaunch, `without`): the updated program goes on
-// without them.
-const std::vector<std::string>& SetupArguments();
-
 class LauncherDialog final : public rex::ui::ImGuiDialog {
  public:
   enum class Reason {

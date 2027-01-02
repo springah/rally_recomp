@@ -16,54 +16,9 @@
 #include <mutex>
 #include <utility>
 
-#ifdef _WIN32
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#ifndef NOMINMAX
-#define NOMINMAX
-#endif
-#include <windows.h>
-#endif
+#include "rl_updates.h"
 
 namespace rally::launcher {
-
-#ifdef _WIN32
-namespace {
-
-// Test switches belong to the run they were set for: scripted presses must not reach the Updates page, or the updated
-// program.
-void ForgetTestScripts() {
-  for (const wchar_t* name : {L"RL_AUTOPILOT_SCRIPT", L"MNK_KEY_SCRIPT", L"REX_PAD_SCRIPT", L"RL_MENU_SCRIPT",
-                              L"RL_KEY_TEST", L"RL_TEST_UPDATE_CHECK", L"RL_TEST_UPDATE_RESTART", L"RL_UPDATE_AUTO"}) {
-    SetEnvironmentVariableW(name, nullptr);
-  }
-}
-
-}  // namespace
-#endif
-
-const std::vector<std::string>& SetupArguments() {
-  static const std::vector<std::string> names = {"--update", "--rally_setup", "--rally_setup_source=",
-                                                 "--rally_setup_no_copy"};
-  return names;
-}
-
-bool RestartOnUpdatePage(const recomp::update::Config& updater) {
-#ifdef _WIN32
-  ForgetTestScripts();
-  SetEnvironmentVariableW(L"RL_QUIT_AFTER", nullptr);
-  // --data_root and the like stay as they were; what was said about the set-up window was for this start.
-  const bool started = recomp::update::Relaunch(updater, rex::filesystem::GetExecutableFolder(), SetupArguments(), nullptr,
-                                                {"--update"});
-  REXLOG_WARN("update: {}", started ? "started the program again with --update"
-                                    : "could not start the program again with --update");
-  return started;
-#else
-  (void)updater;
-  return false;
-#endif
-}
 
 namespace {
 
@@ -188,12 +143,10 @@ void LauncherDialog::DrawUpdate() {
       const bool restart_now = std::exchange(auto_restart, false);
       if (setup_button("Restart now") || restart_now) {
         AfterRelease([this] {
-#ifdef _WIN32
-          ForgetTestScripts();
-#endif
+          rl_updates::ForgetTestScripts();
           // As this one was started (--data_root and the like), but not into the set-up window again.
           std::string why;
-          if (recomp::update::Relaunch(env_.update, env_.exe_dir, SetupArguments(), &why)) {
+          if (recomp::update::Relaunch(env_.update, env_.exe_dir, rl_updates::SetupArguments(), &why)) {
             REXLOG_WARN("Launcher: the updated program was started; closing this one");
             if (env_.on_quit) {
               env_.on_quit();

@@ -15,6 +15,7 @@
 #include <functional>
 #include <optional>
 #include <string>
+#include <vector>
 
 namespace rl_updates {
 
@@ -51,9 +52,17 @@ void Ask();
 bool Asking();
 const std::optional<recomp::update::Release>& Poll();
 
-// Starts this program again on its Updates page. True: the caller quits now.
-// Windows only; the other systems show the release page's address instead.
+// Starts this program once more with this run's command line plus --update, so that
+// its set-up window opens on the Updates page. True: the caller quits now. Windows
+// only; the other systems show the release page's address instead.
 bool QuitAndUpdate();
+
+// For a program that is started anew after an update (update::Relaunch, `without`):
+// the arguments that told the set-up window what to do, which were for this run.
+const std::vector<std::string>& SetupArguments();
+// Test switches belong to the run they were set for too: scripted presses must not
+// reach the Updates page, or the updated program. Called before a restart.
+void ForgetTestScripts();
 
 // RL_TEST_UPDATE_CHECK=<seconds>: asks, that long after the first picture, as
 // the page's button would, and logs the answer. With RL_TEST_UPDATE_RESTART=1 a
