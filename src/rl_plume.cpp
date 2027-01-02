@@ -4237,10 +4237,41 @@ struct KeptBuffer {
     uint64_t probe = 0;
     uint64_t checked_frame = UINT64_MAX;
     uint64_t changed_frame = 0;
-    bool changes = false;   // seen to change without a lock: treated as rewritten for a while
+    bool changes = false;   // seen to change without a lock: not kept until MayKeep has seen it at rest
+    uint32_t same_probes = 0;   // equal probes in a row, one a picture, since that wait was over
 };
 std::unordered_map<uint64_t, KeptBuffer> g_kept_streams, g_kept_indices;
 uint64_t g_kept_bytes = 0;
+
+// Whether a buffer's data may be kept (or stay so). `probe` is of its bytes now; asked
+// at most once a picture for each buffer. One that was seen to change is left alone for
+// a wait and then only probed: it is converted whole again when kSameProbes probes in
+// a row were equal, and a change before that starts the wait anew. Converting it as soon
+// as the wait was over made a stutter every 361 pictures, 12 seconds of a race: a
+// buffer the game rewrites all the time (in a race mainly one of 21 MB) was converted
+// whole, seen to change in the next picture, and let go for another 360.
+constexpr uint64_t kChangedWait = 4 * kRewrittenFrames;
+constexpr uint32_t kSameProbes = 4;
+bool MayKeep(KeptBuffer& kept, uint64_t probe) {
+    if (kept.buffer != nullptr && probe != kept.probe) {
+        g_kept_bytes -= kept.bytes;
+        g_retired_buffers[g_slot].push_back(std::move(kept.buffer));
+        kept.changes = true;
+        kept.changed_frame = g_swaps;
+        kept.same_probes = 0;
+        return false;
+    }
+    if (kept.changes) {
+        if (kept.same_probes != 0 && probe != kept.probe) {
+            kept.changed_frame = g_swaps;
+            kept.same_probes = 0;
+            return false;
+        }
+        ++kept.same_probes;
+    }
+    kept.probe = probe;
+    return !kept.changes || kept.same_probes >= kSameProbes;
+}
 // Since the last report: draws that used kept buffers, draws that converted
 // their own vertices, and how many vertices those were and how long it took.
 uint64_t g_stat_kept_draws = 0, g_stat_converted_draws = 0, g_stat_converted_vertices = 0;
@@ -4297,18 +4328,14 @@ plume::RenderBuffer* GetCachedStreamSlow(const uint8_t* data, uint32_t address, 
     KeptBuffer& kept = g_kept_streams[Fnv(words, 3 * sizeof(uint64_t))];
     if (size <= phase) return nullptr;
     const uint32_t vertices = (size - phase) / stride;
-    if (kept.changes && g_swaps - kept.changed_frame < 4 * kRewrittenFrames) return nullptr;
+    // Used, kept or not: SweepKeptBuffers would forget that it changes.
+    kept.used_frame = g_swaps;
+    if (kept.changes && g_swaps - kept.changed_frame < kChangedWait) return nullptr;
     if (kept.checked_frame != g_swaps) {
         kept.checked_frame = g_swaps;
-        const uint64_t probe = Probe(data, size);
-        if (kept.buffer != nullptr && probe != kept.probe) {
-            g_kept_bytes -= kept.bytes;
-            g_retired_buffers[g_slot].push_back(std::move(kept.buffer));
-            kept.changes = true;
-            kept.changed_frame = g_swaps;
-            return nullptr;
-        }
-        kept.probe = probe;
+        if (!MayKeep(kept, Probe(data, size))) return nullptr;
+    } else if (kept.changes && kept.same_probes < kSameProbes) {
+        return nullptr;   // probed by another draw of this picture: not at rest yet
     }
     if (kept.buffer == nullptr) {
         const uint64_t bytes = uint64_t(vertices) * layout.host_strides[slot];
@@ -4326,7 +4353,6 @@ plume::RenderBuffer* GetCachedStreamSlow(const uint8_t* data, uint32_t address, 
         kept.bytes = bytes;
         g_kept_bytes += bytes;
     }
-    kept.used_frame = g_swaps;
     return kept.buffer.get();
 }
 
@@ -4336,21 +4362,18 @@ plume::RenderBuffer* GetCachedIndices(const uint8_t* base, uint32_t address, uin
     if (off || size == 0 || size > (64u << 20)) return nullptr;
     const uint64_t words[2] = {(uint64_t(address) << 32) | size, index32 ? 1u : 0u};
     KeptBuffer& kept = g_kept_indices[Fnv(words, sizeof(words))];
-    if (kept.changes && g_swaps - kept.changed_frame < 4 * kRewrittenFrames) return nullptr;
     kept.used_frame = g_swaps;
-    if (kept.buffer != nullptr && kept.checked_frame == g_swaps) return kept.buffer.get();
+    if (kept.changes && g_swaps - kept.changed_frame < kChangedWait) return nullptr;
+    if (kept.checked_frame == g_swaps) {
+        if (kept.buffer != nullptr) return kept.buffer.get();
+        if (kept.changes && kept.same_probes < kSameProbes) return nullptr;
+    }
     const uint8_t* data = rl_guest_mem::Resolve(base, address, size);
     if (data == nullptr) return nullptr;
-    kept.checked_frame = g_swaps;
-    const uint64_t probe = Probe(data, size);
-    if (kept.buffer != nullptr && probe != kept.probe) {
-        g_kept_bytes -= size;
-        g_retired_buffers[g_slot].push_back(std::move(kept.buffer));
-        kept.changes = true;
-        kept.changed_frame = g_swaps;
-        return nullptr;
+    if (kept.checked_frame != g_swaps) {
+        kept.checked_frame = g_swaps;
+        if (!MayKeep(kept, Probe(data, size))) return nullptr;
     }
-    kept.probe = probe;
     if (kept.buffer == nullptr) {
         kept.buffer = g_device->createBuffer(plume::RenderBufferDesc::UploadBuffer(size, plume::RenderBufferFlag::INDEX));
         auto* out = kept.buffer != nullptr ? static_cast<uint8_t*>(kept.buffer->map()) : nullptr;
@@ -4396,7 +4419,7 @@ void SweepTextures() {
     }
 }
 
-// Kept buffers nothing has drawn from for a while are let go: the game frees
+// Kept buffers no draw has named for a while are let go: the game frees
 // and reallocates its buffers (a new stage, a new car), and each address, size
 // and layout is an entry of its own.
 void SweepKeptBuffers() {
