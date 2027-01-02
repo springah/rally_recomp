@@ -10,7 +10,7 @@
 // It can be wrong about a changed file that came out at the original's size, or shorter with the same beginning.
 // So the message names the way through, RL_ANY_GAME_FILES=1.
 // Nothing is refused for a file that the game may never ask for (kMaybe).
-// Before a start default.xex itself has to be that one too (EndIfDamaged). Look does not ask for it: the set-up window
+// Before a start default.xex itself has to be that one too (QuickLook). Look does not ask for it: the set-up window
 // and --prepare compare it themselves, with words of their own.
 //
 // The files are 1.3 GB, too much to read at every start. What was read and found whole is remembered with its size and
@@ -446,20 +446,25 @@ std::optional<Damage> Look(const fs::path& root, const std::function<void(double
     return LookAt(root, nullptr, std::nullopt, progress, unread);
 }
 
-void EndIfDamaged(const fs::path& root, const fs::path& seen_file) {
+std::optional<Damage> QuickLook(const fs::path& root, const fs::path& seen_file) {
     // The window stands still meanwhile. The first start reads for about a second; where it takes much longer (a hard
     // disk) the next starts go on with it.
     const auto until = Clock::now() + std::chrono::seconds(3);
     // The program file first: the data files are known for that one only.
     std::optional<Damage> damage = LookAtProgram(root);
-    const bool program = damage.has_value();
     if (!damage) {
         Seen seen = ReadSeen(seen_file, root);
         const Seen before = seen;
         damage = LookAt(root, &seen, until, {}, nullptr);
         if (seen != before) WriteSeen(seen_file, root, seen);
     }
+    return damage;
+}
+
+void EndIfDamaged(const fs::path& root, const fs::path& seen_file) {
+    const std::optional<Damage> damage = QuickLook(root, seen_file);
     if (!damage) return;
+    const bool program = damage->file == "default.xex";
     std::string text = std::string("SEGA Rally Online Arcade did not start: ") +
                        (program ? "the game's program file " : "a file of the game ") + damage->wrong + ".\n\n" +
                        damage->file + "\nin " + rex::path_to_utf8(root) + "\n";

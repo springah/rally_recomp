@@ -35,10 +35,13 @@ std::optional<Damage> Look(const std::filesystem::path& root, const std::functio
 // RL_ANY_GAME_FILES=1 in the environment: the player wants his game files as they are.
 bool AnyAllowed();
 
-// Before a start: with damage, the message, and the program ends with kDamaged. default.xex itself has to be
-// the one above, and is read at every start. Of the data files, names and sizes are looked at every time; one
-// is read only when it is not the one that was found whole before, which `seen` (a file of the port's own, in
-// the cache folder) keeps by size and date.
+// The quick look, before a start. default.xex itself has to be the one above, and is read at every start: with
+// another one, `file` is "default.xex". Of the data files, names and sizes are looked at every time; one is read
+// only when it is not the one that was found whole before, which `seen` (a file of the port's own, in the cache
+// folder) keeps by size and date. It reads for three seconds at most, but what seems damaged to its end.
+std::optional<Damage> QuickLook(const std::filesystem::path& root, const std::filesystem::path& seen);
+
+// That look, and with damage the message, and the program ends with kDamaged.
 void EndIfDamaged(const std::filesystem::path& root, const std::filesystem::path& seen);
 
 }  // namespace rl_game_files
