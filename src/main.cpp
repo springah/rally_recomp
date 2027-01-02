@@ -51,6 +51,7 @@
 #include <rex/ui/keybinds.h>
 #include <rex/ui/overlay/achievement_icon_cache.h>
 #include <rex/ui/ui_event.h>
+#include <rex/ui/ui_ticker.h>
 #include <rex/ui/virtual_key.h>
 #include <rex/ui/window.h>
 #include <rex/ui/window_listener.h>
@@ -216,7 +217,8 @@ class RallyApp : public rex::ReXApp {
   using rex::ReXApp::ReXApp;
 
   ~RallyApp() override {
-    setup_frames_.Stop();   // first of all: they use what the app is made of
+    start_ticker_.Stop();   // first of all: both use what the app is made of
+    setup_frames_.Stop();
     if (rex::ui::Window* w = window()) w->RemoveListener(&focus_watch_);
     // The renderer lets go of the overlay before its objects are destroyed
     // (each of these calls waits for a swap in progress).
@@ -308,40 +310,34 @@ class RallyApp : public rex::ReXApp {
     // whose folder may not be writable.
     rl_plume::SetShaderFileFolder(paths.cache_root);
     config_path_copy_ = paths.config_path;
+    // rally.ini has been read. Asked this early, the answer is mostly there when the
+    // start gets to OnFinalizePaths.
+    rl_updates::AskAtStart(REXCVAR_GET(update) || !REXCVAR_GET(rally_setup_source).empty());
   }
 
   // UI thread; the window exists, the game has not started. Whether the set-up
-  // window comes up is decided here. Its pages are the menu library's
-  // (ports_menu/setup_pages.h), the install behind them is src/launcher's. It
-  // opens when:
+  // window comes up is decided here. It opens when:
   //   a) the game data root holds no default.xex (a fresh copy of the port),
   //   b) --rally_setup,
   //   c) --rally_setup_source=<path> (scripted: installs from that path with no
   //      clicks, then plays),
   //   d) the folder rally.ini's game_path names is gone,
-  //   e) --update: it opens on its Updates page and checks for a newer release at once.
-  // Anything else goes straight into the game, as before: a build-folder run
-  // with --game_data_root=extracted never sees it.
+  //   e) --update: it opens on its Updates page and checks for a newer release at once,
+  //   f) Windows: the check that this start made by itself has found a newer release that
+  //      can be installed and was not skipped. It opens on the question; "Not now" goes
+  //      on into the game. The start waits for the answer, 3 seconds at the most.
+  // Anything else goes straight into the game, as before.
   std::optional<rex::PathConfig> OnFinalizePaths(const rex::PathConfig& defaults,
                                                  std::function<void(rex::PathConfig)> resume) override {
     namespace launcher = rally::launcher;
-    const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
-    const std::filesystem::path data_root = rl_data_folder::InUse().root;
-    const std::filesystem::path base_dir = data_root.empty() ? exe_dir : data_root;
-    const std::string auto_source = REXCVAR_GET(rally_setup_source);
     REXLOG_WARN("{}", rl_data_folder::LogLine(defaults.user_data_root));
     if (!rl_data_folder::OldSaves().empty()) REXLOG_WARN("data folder: {}", rl_data_folder::OldSaves());
     rl_updates::LogNotes();
     StartQuitTest();
-    const bool update_asked = REXCVAR_GET(update) && !rl_updates::ByLauncher();
     if (rl_updates::ByLauncher()) REXLOG_WARN("update: off. {}", rl_updates::kByLauncher);
-    const bool asked = REXCVAR_GET(rally_setup) || update_asked;
-    const bool game_missing = !g_missing_game_path.empty();
-    const bool have_game = !game_missing && launcher::GameInPlace(defaults.game_data_root);
-    // Install puts the game in the port's own folder: the game data root, unless
-    // that is a folder the player chose to play from (never written to).
-    const std::filesystem::path install_dir =
-        g_root_source != RootSource::kIni ? defaults.game_data_root : OwnGameFolder(exe_dir, data_root);
+    const bool asked = REXCVAR_GET(rally_setup) || UpdateAsked();
+    const bool have_game = g_missing_game_path.empty() && launcher::GameInPlace(defaults.game_data_root);
+    const std::filesystem::path install_dir = InstallFolder(defaults);
     // What a set-up that was closed in the middle of opening an archive left
     // beside it. (Not beside a folder named with --game_data_root: that one is
     // the player's.)
@@ -350,11 +346,71 @@ class RallyApp : public rex::ReXApp {
       REXLOG_WARN("Launcher: removed {} folder(s) an interrupted set-up left beside {}", gone,
                   rex::path_to_utf8(install_dir));
     }
-    const std::filesystem::path seen_files = defaults.cache_root / "rally_game_files.txt";
-    if (have_game && !asked && auto_source.empty()) {
-      rl_game_files::EndIfDamaged(defaults.game_data_root, seen_files);
-      return defaults;
+    const bool straight_in = have_game && !asked && REXCVAR_GET(rally_setup_source).empty();
+    if (straight_in) {
+      rl_game_files::EndIfDamaged(defaults.game_data_root, SeenFiles(defaults));
+#ifdef _WIN32
+      using Found = pmenu::update::StartCheck::Found;
+      const Found found = rl_updates::AtStart().Look();
+      if (found == Found::kWaiting) {
+        WaitForStartCheck(defaults, std::move(resume));
+        return std::nullopt;
+      }
+      if (found != Found::kNewer) return defaults;
+#else
+      return defaults;   // nothing is installed here, so nothing waits: TellOfNewVersion
+#endif
     }
+    if (OpenSetupWindow(defaults, std::move(resume), straight_in)) return std::nullopt;
+    return defaults;
+  }
+
+ private:
+  // --update, unless a launcher does the updates.
+  static bool UpdateAsked() { return REXCVAR_GET(update) && !rl_updates::ByLauncher(); }
+
+  // The list of the game's files that were read and found whole (rl_game_files.h).
+  static std::filesystem::path SeenFiles(const rex::PathConfig& paths) { return paths.cache_root / "rally_game_files.txt"; }
+
+  // Install puts the game in the port's own folder: the game data root, unless
+  // that is a folder the player chose to play from (never written to).
+  static std::filesystem::path InstallFolder(const rex::PathConfig& paths) {
+    if (g_root_source != RootSource::kIni) return paths.game_data_root;
+    return OwnGameFolder(rex::filesystem::GetExecutableFolder(), rl_data_folder::InUse().root);
+  }
+
+  // The game could start, and the answer to this start's check is not there yet. The UI
+  // thread is not held up meanwhile: the window moves and can be closed.
+  void WaitForStartCheck(const rex::PathConfig& defaults, std::function<void(rex::PathConfig)> resume) {
+    start_ticker_.Start(
+        app_context(),
+        [this, defaults, resume = std::move(resume)] {
+          using Found = pmenu::update::StartCheck::Found;
+          const Found found = rl_updates::AtStart().Look();
+          if (found == Found::kWaiting) return;
+          start_ticker_.Stop();
+          if (found == Found::kNewer && OpenSetupWindow(defaults, resume, true)) return;
+          // Not from inside the tick: this starts the whole game.
+          app_context().CallInUIThreadDeferred([resume, defaults] { resume(defaults); });
+        },
+        std::chrono::milliseconds(20));
+  }
+
+  // The set-up window. Its pages are the menu library's (ports_menu/setup_pages.h), the
+  // install behind them is src/launcher's. `for_update`: only to ask about a newer
+  // version, in front of a game that could start. False: there is nothing to draw it
+  // with, and `resume` has not been used.
+  bool OpenSetupWindow(const rex::PathConfig& defaults, std::function<void(rex::PathConfig)> resume, bool for_update) {
+    namespace launcher = rally::launcher;
+    const std::filesystem::path exe_dir = rex::filesystem::GetExecutableFolder();
+    const std::filesystem::path data_root = rl_data_folder::InUse().root;
+    const std::filesystem::path base_dir = data_root.empty() ? exe_dir : data_root;
+    const std::string auto_source = REXCVAR_GET(rally_setup_source);
+    const bool update_asked = UpdateAsked();
+    const bool asked = REXCVAR_GET(rally_setup) || update_asked;
+    const bool game_missing = !g_missing_game_path.empty();
+    const std::filesystem::path install_dir = InstallFolder(defaults);
+    const std::filesystem::path seen_files = SeenFiles(defaults);
 
     // Who draws it. With the emulated renderer the SDK has a drawer and a
     // presenter that repaints by itself. Under the native renderer the app owns
@@ -374,8 +430,10 @@ class RallyApp : public rex::ReXApp {
     }
     if (drawer == nullptr) {
       if (update_asked) rl_updates::RunMessageBoxes();
-      REXLOG_WARN("Launcher: no overlay drawer, so no set-up window; the missing game data is reported the old way");
-      return defaults;
+      REXLOG_WARN("Launcher: no overlay drawer, so no set-up window; {}",
+                  for_update ? "the game starts without the question about the newer version"
+                             : "the missing game data is reported the old way");
+      return false;
     }
 
     pmenu::SetupHost host;
@@ -387,9 +445,10 @@ class RallyApp : public rex::ReXApp {
     host.program = rl_updates::Config().exe_name;
     host.settings = "rally.ini";
     host.pick_font = &SetupWindowFont;
-    host.reason = !auto_source.empty() || asked ? pmenu::SetupReason::Asked
-                  : game_missing                ? pmenu::SetupReason::GameMissing
-                                                : pmenu::SetupReason::NoGame;
+    host.reason = for_update                      ? pmenu::SetupReason::Update
+                  : !auto_source.empty() || asked ? pmenu::SetupReason::Asked
+                  : game_missing                  ? pmenu::SetupReason::GameMissing
+                                                  : pmenu::SetupReason::NoGame;
     host.missing_path = g_missing_game_path;
     host.warning = rl_data_folder::OldSaves();
     host.game_root = defaults.game_data_root;
@@ -450,7 +509,11 @@ class RallyApp : public rex::ReXApp {
     // that. "Play" asks why_not.)
     host.why_not = [seen_files](const std::filesystem::path& game) { return WhyItDoesNotStart(game, seen_files); };
 
-    host.updates = rl_updates::ForSetupWindow();
+    host.updates = rl_updates::ForSetupWindow([ini = config_path_copy_](const std::string& tag) {
+      rl_settings::InForce().skip_version = tag;
+      const bool saved = rl_settings::SaveKey(ini, "Updates", "skip_version", tag);
+      REXLOG_WARN("rally.ini: skip_version = {}{}", tag, saved ? "" : " could not be saved");
+    });
     host.open_updates = update_asked;
     host.auto_source = rex::to_path(auto_source);
     host.auto_no_copy = REXCVAR_GET(rally_setup_no_copy);
@@ -462,11 +525,12 @@ class RallyApp : public rex::ReXApp {
     host.log_input = std::getenv("RL_SETUP_INPUT_LOG") != nullptr;
     host.test_press = &rl_updates::TestPresses;
     REXLOG_WARN("Launcher: set-up window opens ({}; game data root {}; gamedata has {} file(s); drawn by {})",
-                !auto_source.empty() ? "scripted source"
-                : game_missing       ? "the folder in rally.ini game_path is gone"
-                : update_asked       ? "--update"
-                : asked              ? "asked for"
-                                     : "no default.xex",
+                for_update             ? "a newer version is out"
+                : !auto_source.empty() ? "scripted source"
+                : game_missing         ? "the folder in rally.ini game_path is gone"
+                : update_asked         ? "--update"
+                : asked                ? "asked for"
+                                       : "no default.xex",
                 rex::path_to_utf8(defaults.game_data_root), gamedata.files.size(),
                 own_frames ? "the native renderer" : "the SDK's presenter");
     host.quit = [this] { RequestQuit("set-up window"); };
@@ -523,9 +587,10 @@ class RallyApp : public rex::ReXApp {
     } else {
       new pmenu::rexglue::SetupDialog(drawer, std::move(host));   // (the drawer's own)
     }
-    return std::nullopt;
+    return true;
   }
 
+ protected:
   // The set-up window's pages while it is up. Asked for each time, never kept.
   static pmenu::SetupPages* SetupWindowPages() {
     auto* const dialog = pmenu::rexglue::SetupDialog::Current();
@@ -677,6 +742,7 @@ class RallyApp : public rex::ReXApp {
         settings_menu_->ShowUnlocked(std::move(unlocked));
       }
       rl_updates::RunTest([this] { RequestQuit("quit and update"); });
+      TellOfNewVersion();
       ShowShaderCount();
       if ((achievements_key_requests_.exchange(0) & 1) != 0) settings_menu_->ToggleAchievements();
       settings_menu_->Frame();   // reads its key and the pads, opens and closes
@@ -916,6 +982,23 @@ class RallyApp : public rex::ReXApp {
     app_context().CallInUIThread([] { TellRendererTheScreen(); });
   }
 
+  // From the pre-draw hook, until this start's check has its answer. Where nothing is
+  // installed by itself (not Windows) a newer version is a notice in the running game; on
+  // Windows it was asked about before. Looking also writes the check's one line in the log.
+  void TellOfNewVersion() {
+    if (told_of_version_) return;
+    using Found = pmenu::update::StartCheck::Found;
+    const Found found = rl_updates::AtStart().Look();
+    if (found == Found::kWaiting) return;
+    told_of_version_ = true;
+#ifndef _WIN32
+    if (found != Found::kNewer) return;
+    settings_menu_->NoticeIn(pmenu::NoticeAt::TopCentre, "",
+                             pmenu::setup_update_notice(rl_updates::AtStart().release().tag, RALLY_STR(RALLY_VERSION)), {},
+                             10.0f);
+#endif
+  }
+
   // The game's thread, at every picture: "Preparing shaders: 412 of 1056" at the bottom
   // left while the renderer's builder threads are busy. On a first start the game's
   // screens wait for their shaders (5 s on a fast PC, perhaps 30 on a slow one)
@@ -1025,6 +1108,8 @@ class RallyApp : public rex::ReXApp {
   // The native renderer draws the overlay when the game presents. Before the game runs nothing does, so while the set-up
   // window is up these show a frame about sixty times a second, each on the UI thread (rl_plume::PresentOverlayOnly).
   pmenu::rexglue::SetupFrames setup_frames_;
+  rex::ui::UiTicker start_ticker_;   // WaitForStartCheck
+  bool told_of_version_ = false;     // TellOfNewVersion
   std::unique_ptr<rex::ui::AchievementIconCache> achievement_icons_;   // the pictures the menu shows
   std::unique_ptr<rl_menu::GameMenu> settings_menu_;   // the native renderer's; made before the game runs
   std::atomic<int> achievements_key_requests_{0};

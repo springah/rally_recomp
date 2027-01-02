@@ -9,6 +9,7 @@
 //                 accelerator_axis, brake_axis, buttons, device, log
 //   [Storage]     cache_path, user_data_path, game_path
 //   [Controller]  stick_dead_zone (another number is this game's own), stick_speed
+//   [Updates]     check_at_start, skip_version
 //   [Diagnostics] log_level, log_max_files, log_max_file_size_mb, stick_log
 // A key the port does not act on is not in the template.
 //
@@ -369,6 +370,15 @@ void WriteDefaultIni(const std::filesystem::path& path) {
        << "# How fast the steering follows the stick: slower, game, faster, fastest.\n"
        << "stick_speed = game\n"
        << "\n"
+       << "[Updates]\n"
+       << "# true: each start asks GitHub once whether a newer version is out, and gives up\n"
+       << "# after 3 seconds. false: only when you ask for it. Also a switch on the F4\n"
+       << "# Updates page.\n"
+       << "check_at_start = true\n"
+       << "# The version you chose \"Skip this version\" for: the start does not ask about it\n"
+       << "# again. Leave empty to be asked about every newer one.\n"
+       << "skip_version =\n"
+       << "\n"
        << "[Diagnostics]\n"
        << "log_level = warn\n"
        << "log_max_files = 5\n"
@@ -643,6 +653,10 @@ void LoadIni(const std::filesystem::path& base_dir, rex::PathConfig& paths) {
   // [Controller]: the pad's stick as steering (rl_stick.cpp).
   if (auto v = ini_int("controller.stick_dead_zone")) SetCvarInt("stick_dead_zone", ClampInt(*v, 0, 30));
   ini_word("controller.stick_speed", "stick_speed");
+
+  // [Updates]: the check that a start makes by itself (rl_updates.cpp).
+  if (auto v = ini_bool("updates.check_at_start")) InForce().check_at_start = *v;
+  if (const std::string* text = ini_value("updates.skip_version")) InForce().skip_version = Trim(*text);
 
   // [Diagnostics]
   if (auto v = ini_bool("diagnostics.stick_log")) SetCvarBool("stick_log", *v);

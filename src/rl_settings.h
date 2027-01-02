@@ -56,6 +56,8 @@ struct Picked {
   bool gamma_ramp = true;             // [Graphics] gamma_ramp
   std::string text_size = "normal";   // [Display] settings_text_size: tiny, small, normal, large
   std::string wheel_checked = "false";   // [Wheel] force_feedback_checked (rl_wheel.h, SetChecked)
+  bool check_at_start = true;         // [Updates] check_at_start, read when the game starts (rl_updates.h)
+  std::string skip_version;           // [Updates] skip_version: the release nobody asks about ("v0.1.8"), or empty
 };
 Picked& InForce();
 // Hands it to the renderer as well, which takes it up at the next frame.
@@ -77,7 +79,7 @@ void OnPostSetup();
 // Never empties the file.
 bool Save(const std::filesystem::path& path, std::string* why = nullptr);
 
-// One key only (F11 remembered, the set-up window's game_path); every other line
+// One key only (F11 remembered, the set-up window's game_path and skip_version); every other line
 // stays as it is. False when there is no file or it could not be written.
 bool SaveKey(const std::filesystem::path& path, const std::string& section, const std::string& key,
              const std::string& value);

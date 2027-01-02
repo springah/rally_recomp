@@ -2,6 +2,7 @@
 
 #include "rl_updates.h"
 
+#include "rl_settings.h"
 #include "rl_wheel.h"
 
 #include <ports_menu/setup_pages.h>
@@ -39,6 +40,9 @@ namespace {
 std::future<pmenu::update::Release> g_check;   // valid while a request is on its way, on the updater's own thread
 std::optional<pmenu::update::Release> g_answer;
 std::vector<std::string> g_notes;   // what FinishUpdate had to say before there was a log file
+pmenu::update::StartCheck g_at_start;   // as it is, it asks nobody. Set once, before anything looks at it
+bool g_asked_at_start = false;
+std::string g_not_asked;                // why this start makes no check, for the log
 
 [[noreturn]] void End(int code) {
   rl_wheel::StopForces();   // (none can be on today: this ends before a game runs)
@@ -62,6 +66,29 @@ void ForgetTestScripts() {
     SetEnvironmentVariableW(name, nullptr);
   }
 #endif
+}
+
+// A run nobody watches: nobody could answer a question, and a test must not ask the real GitHub.
+bool Unattended() {
+  if (pmenu::update::BoxesOff()) return true;   // (a stand-in for GitHub counts as well)
+  for (const char* name : {"RL_QUIT_AFTER", "RL_NOAUDIO", "RL_AUTOPILOT_SCRIPT", "RL_MENU_SCRIPT", "RL_KEY_TEST",
+                           "REX_PAD_SCRIPT", "MNK_KEY_SCRIPT"}) {
+    if (const char* v = std::getenv(name); v != nullptr && *v != '\0') return true;
+  }
+  return false;
+}
+
+// The updater's answer as the set-up window's pages take it.
+pmenu::SetupRelease ForThePages(const pmenu::update::Release& r) {
+  using From = pmenu::update::Release::Status;
+  using To = pmenu::SetupRelease::State;
+  pmenu::SetupRelease to;
+  to.state = r.status == From::kNewer ? To::Newer : r.status == From::kUpToDate ? To::UpToDate : To::Failed;
+  to.message = r.message;
+  to.tag = r.tag;
+  to.page_url = r.page_url;
+  to.installable = !r.zip_url.empty() && !r.sha_url.empty();
+  return to;
 }
 
 }  // namespace
@@ -127,7 +154,30 @@ void FinishUpdate(bool command) {
 void LogNotes() {
   for (const std::string& note : g_notes) REXLOG_WARN("update: {}", note);
   g_notes.clear();
+  if (!g_not_asked.empty()) REXLOG_WARN("update check at start: not made ({})", g_not_asked);
+  g_not_asked.clear();
 }
+
+void AskAtStart(bool has_other_work) {
+  const char* const test = std::getenv("RECOMP_UPDATE_TEST_START");
+  const bool wanted_by_test = pmenu::update::HasStandIn() && test != nullptr && std::string(test) == "1";
+  if (ByLauncher()) return;   // the log says that on a line of its own
+  if (has_other_work) {
+    g_not_asked = "this start is for --update or a scripted set-up";
+  } else if (!rl_settings::InForce().check_at_start) {
+    g_not_asked = "off in rally.ini: [Updates] check_at_start";
+  } else if (Unattended() && !wanted_by_test) {
+    g_not_asked = "a run nobody watches";
+  } else {
+    pmenu::update::StartOptions options;   // 3 seconds for all of it
+    options.skip = rl_settings::InForce().skip_version;
+    options.log = [](const std::string& line) { REXLOG_WARN("{}", line); };
+    g_at_start = pmenu::update::StartCheck(Config(), std::move(options));
+    g_asked_at_start = true;
+  }
+}
+
+pmenu::update::StartCheck AtStart() { return g_at_start; }
 
 void RunMessageBoxes() {
   pmenu::update::RunPrompt(Config(), rex::filesystem::GetExecutableFolder(), SetupArguments());
@@ -166,11 +216,11 @@ bool QuitAndUpdate() {
 #endif
 }
 
-pmenu::SetupUpdates ForSetupWindow() {
+pmenu::SetupUpdates ForSetupWindow(std::function<void(const std::string& tag)> skip) {
   namespace update = pmenu::update;
   struct State {
     std::future<update::Release> check;
-    update::Release release;
+    update::Release release;   // the newest answer, whoever asked: it has the addresses of the download
     std::future<update::InstallResult> install;
     std::shared_ptr<update::Progress> progress;
   };
@@ -181,22 +231,29 @@ pmenu::SetupUpdates ForSetupWindow() {
 #ifndef _WIN32
   updates.installs = false;
 #endif
-  // Before the game runs, the only network request this program makes, and only from here.
+  // What this start found by itself. Without a check there is nothing to wait for.
+  if (g_asked_at_start) {
+    updates.at_start = [state](pmenu::SetupRelease& answer) {
+      using Found = update::StartCheck::Found;
+      const Found found = g_at_start.Look();
+      if (found == Found::kWaiting) return false;
+      state->release = g_at_start.release();
+      answer = ForThePages(state->release);
+      answer.skipped = found == Found::kSkipped;
+      return true;
+    };
+  }
+  updates.skip = std::move(skip);
+  updates.keeps_previous = Config().keep_previous;
+  // Before the game runs, the only network request beside AskAtStart's, and only from here.
   updates.check = [state] { state->check = update::Check(Config()); };
   updates.checked = [state](pmenu::SetupRelease& answer) {
     if (state->check.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
     state->release = state->check.get();
-    const update::Release& r = state->release;
-    using From = update::Release::Status;
-    using To = pmenu::SetupRelease::State;
-    answer.state = r.status == From::kNewer ? To::Newer : r.status == From::kUpToDate ? To::UpToDate : To::Failed;
-    answer.message = r.message;
-    answer.tag = r.tag;
-    answer.page_url = r.page_url;
-    answer.installable = !r.zip_url.empty() && !r.sha_url.empty();
+    answer = ForThePages(state->release);
     return true;
   };
-  updates.install = [state, folder](const pmenu::SetupRelease&) {   // (the one that `checked` gave)
+  updates.install = [state, folder](const pmenu::SetupRelease&) {   // (it has no address: the stored one is installed)
     state->progress = std::make_shared<update::Progress>();
     state->install = update::DownloadAndInstall(Config(), state->release, folder, state->progress);
   };
