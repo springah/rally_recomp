@@ -51,7 +51,6 @@
 #include <rex/ui/keybinds.h>
 #include <rex/ui/overlay/achievement_icon_cache.h>
 #include <rex/ui/ui_event.h>
-#include <rex/ui/ui_ticker.h>
 #include <rex/ui/virtual_key.h>
 #include <rex/ui/window.h>
 #include <rex/ui/window_listener.h>
@@ -217,7 +216,7 @@ class RallyApp : public rex::ReXApp {
   using rex::ReXApp::ReXApp;
 
   ~RallyApp() override {
-    start_ticker_.Stop();   // first of all: both use what the app is made of
+    checking_.Stop();   // first of all: both use what the app is made of
     setup_frames_.Stop();
     if (rex::ui::Window* w = window()) w->RemoveListener(&focus_watch_);
     // The renderer lets go of the overlay before its objects are destroyed
@@ -380,22 +379,35 @@ class RallyApp : public rex::ReXApp {
   }
 
   // The game could start, and the answer to this start's check is not there yet. The UI
-  // thread is not held up meanwhile: the window moves and can be closed.
+  // thread is not held up meanwhile: the window moves and can be closed. After half a second
+  // it says "Checking for updates..." (the menu library's notice, in the native renderer's
+  // frames without the game, as the set-up window has them).
   void WaitForStartCheck(const rex::PathConfig& defaults, std::function<void(rex::PathConfig)> resume) {
     // (Until now it has the SDK's own title, and the game's comes with the game.)
     if (rex::ui::Window* w = window()) w->SetTitle("SEGA Rally Online Arcade v" RALLY_STR(RALLY_VERSION));
-    start_ticker_.Start(
-        app_context(),
+    using Found = pmenu::update::StartCheck::Found;
+    const bool own_frames = imgui_drawer() == nullptr && rl_plume::Enabled() && window() != nullptr;
+    if (own_frames) {
+      rl_plume::SetHostWindow(window()->GetNativeWindowHandle());
+      EnsureOverlayStack();
+    }
+    pmenu::rexglue::CheckingOptions options;
+    options.text_size = pmenu::text_size_of(rl_settings::InForce().text_size);
+    options.pick_font = [](ImVec2 display) { return SetupWindowFont(display); };
+    checking_.Start(
+        app_context(), overlay_imgui_.get(), [] { return rl_updates::AtStart().Look() == Found::kWaiting; },
+        // (With the emulated renderer nothing is shown, and it only waits.)
+        [this, own_frames] {
+          if (!own_frames) return false;
+          TellScreen();
+          return rl_plume::PresentOverlayOnly();
+        },
         [this, defaults, resume = std::move(resume)] {
-          using Found = pmenu::update::StartCheck::Found;
-          const Found found = rl_updates::AtStart().Look();
-          if (found == Found::kWaiting) return;
-          start_ticker_.Stop();
-          if (found == Found::kNewer && OpenSetupWindow(defaults, resume, true)) return;
+          if (rl_updates::AtStart().Look() == Found::kNewer && OpenSetupWindow(defaults, resume, true)) return;
           // Not from inside the tick: this starts the whole game.
           app_context().CallInUIThreadDeferred([resume, defaults] { resume(defaults); });
         },
-        std::chrono::milliseconds(20));
+        std::move(options));
   }
 
   // The set-up window. Its pages are the menu library's (ports_menu/setup_pages.h), the
@@ -1110,7 +1122,7 @@ class RallyApp : public rex::ReXApp {
   // The native renderer draws the overlay when the game presents. Before the game runs nothing does, so while the set-up
   // window is up these show a frame about sixty times a second, each on the UI thread (rl_plume::PresentOverlayOnly).
   pmenu::rexglue::SetupFrames setup_frames_;
-  rex::ui::UiTicker start_ticker_;   // WaitForStartCheck
+  pmenu::rexglue::CheckingFrames checking_;   // WaitForStartCheck
   bool told_of_version_ = false;     // TellOfNewVersion
   std::unique_ptr<rex::ui::AchievementIconCache> achievement_icons_;   // the pictures the menu shows
   std::unique_ptr<rl_menu::GameMenu> settings_menu_;   // the native renderer's; made before the game runs
