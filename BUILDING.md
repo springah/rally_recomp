@@ -488,9 +488,9 @@ under `Resources` are compared with a table of sizes and checksums before each
 start, and `default.xex` with its SHA-1 in `src/rl_game_files.h`. A data file that is
 missing, empty, cut short or damaged is named in a message, and so is any other
 `default.xex`; the start ends with exit code 23. "Play" in the set-up window looks
-in the same way, but the window stays and says it on a page of its own. `--prepare` unpacks such a copy
-again, and refuses a package that is damaged inside, as the set-up window does with a package
-and with an unpacked folder.
+in the same way, but the window stays and says it on a page of its own.
+`--prepare` unpacks such a copy again, and refuses a package that is damaged
+inside, as the set-up window does with a package and with an unpacked folder.
 `RL_ANY_GAME_FILES=1` starts it all the same, and is needed at every start. The data files are 1.3 GB, so a start reads
 only those it has not found whole before: `cache/rally_game_files.txt` has their
 sizes and dates (delete it to have them all read again). A start stops reading after
