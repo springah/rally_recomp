@@ -29,6 +29,12 @@ The groups (--only):
   J  the message boxes: never on the screen here, their text is read from the log
   K  a new version without the shader compiler: no install, whole or cut off, loses them
   L  the new files taken away or changed right after they came in; write-protected files; a folder with foreign letters; a torn list
+  M  the check that a start makes by itself: the question and its three answers, no answer in time, nobody there, nothing newer,
+     switched off by the ini and by the row in the settings, the window closed while it waits
+  N  the version before: kept whole and only one, and the way back to it by hand, as RUN.release.txt describes it
+
+Every other group runs without the check at the start: a stand-in for GitHub switches it off, and only group M (and the last case of
+N) asks for it (RECOMP_UPDATE_TEST_START).
 
 "In n cases" at the end counts the situations; one case is several checks, and a good part of them only confirms its set-up.
 "The game starts" means that its menu was made and that it ended with code 0; nobody looks at a picture.
@@ -53,6 +59,7 @@ import zipfile
 from ctypes import wintypes
 
 EXE = "rally.exe"
+PREVIOUS = "previous version"  # where the files an update replaced are kept
 OWNER, REPO, PREFIX, TAG = "springah", "rally_recomp", "SEGA-Rally-Online-Arcade-PC-", "v9.9.9"
 MARK = "update_check_folder.txt"  # only a folder with this file in it is ever emptied
 kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -112,6 +119,7 @@ class Server:
         self.releases = b"[]"
         self.files = {}
         self.slow = False
+        self.delay = 0  # seconds before the list of releases is answered
         self.requests = []
         outer = self
 
@@ -126,14 +134,16 @@ class Server:
                 else:
                     body = outer.files.get(path)
                 outer.requests.append((path, 404 if body is None else 200))
+                if outer.delay and path.endswith("/releases"):
+                    time.sleep(outer.delay)
                 if body is None:
                     self.send_error(404)
                     return
-                self.send_response(200)
-                self.send_header("Content-Length", str(len(body)))
-                self.end_headers()
                 step = 200000 if outer.slow and len(body) > 1000000 else len(body)
                 try:
+                    self.send_response(200)
+                    self.send_header("Content-Length", str(len(body)))
+                    self.end_headers()
                     for i in range(0, len(body), max(step, 1)):
                         self.wfile.write(body[i : i + step])
                         if step < len(body):
@@ -241,6 +251,7 @@ class Check:
         if ini is not None:
             self.write("rally.ini", ini.encode())
         self.server.slow = False
+        self.server.delay = 0
         self.server.requests.clear()
         self.server.release(TAG, self.zip, self.sha)
 
@@ -273,8 +284,11 @@ class Check:
                     self.write(name, z.read(entry))
 
     def left(self):
+        """What an update has not cleared away. (The folder of the kept version is not that: want_previous.)"""
         found = []
         for base, folders, names in os.walk(self.inst):
+            if base == self.inst and PREVIOUS in folders:
+                folders.remove(PREVIOUS)
             for n in folders + names:
                 if n.endswith((".old", ".new")) or n.startswith("_update_"):
                     found.append(os.path.relpath(os.path.join(base, n), self.inst))
@@ -294,6 +308,23 @@ class Check:
 
     def want_tidy(self):
         self.want("nothing is left behind", not self.left(), ", ".join(self.left()))
+
+    def want_previous(self, version="old", taken_by=TAG, more=None):
+        """The kept version is that one, whole, with its list and nothing else: no settings, no logs, no second version."""
+        wanted = dict(self.versions[version], **(more or {}))
+        root, there = self.path(PREVIOUS), {}
+        for base, _, names in os.walk(root):
+            for n in names:
+                there[os.path.relpath(os.path.join(base, n), root).replace(os.sep, "/")] = digest(os.path.join(base, n))
+        listed = self.read(PREVIOUS + "/_update_previous.txt") or b""
+        there.pop("_update_previous.txt", None)
+        wrong = sorted(n for n in set(wanted) | set(there) if wanted.get(n) != there.get(n))
+        self.want("the %s version is kept whole, and nothing else with it" % version, not wrong, ", ".join(wrong))
+        self.want("its list is complete and names %s" % taken_by, taken_by.encode() in listed.split(b"\n")[0]
+                  and listed.rstrip().endswith(b"end"), str(listed[:60]))
+
+    def want_no_previous(self):
+        self.want("no version is kept", not os.path.exists(self.path(PREVIOUS)))
 
     # ---- the program
     def start(self, update=False, press="", swap="", seconds=6, extra=(), exe=None, headless=False, minimized=False, game=None, more=None):
@@ -496,9 +527,11 @@ class Check:
         wanted = ["--game_data_root=" + self.args.game, "--user_data_root=../saves of the check"] + odd
         self.want("with this run's arguments, without the ones for the set-up window", got == wanted, str(got))
         self.want_log("it checked the files first", r"the update to v9\.9\.9 is whole: 6 program file\(s\) checked, finished")
+        self.want_log("it says what became of the old files", r"v\d+\.\d+\.\d+ is kept in \"previous version\"")
         self.want("the game came up in it", "settings menu is in use" in self.log)
         self.want_whole("new")
         self.want_tidy()
+        self.want_previous()
         self.want("rally.ini is the player's", self.read("rally.ini") == INI.encode())
         self.want_start("new")
         self.want("a start with nothing to do says nothing about updates", not re.search(r"\] update: ", self.log))
@@ -506,7 +539,9 @@ class Check:
         self.install(seconds=10)
         self.want_whole("new")
         self.want("the old files wait for the next start", "rally.exe.old" in self.left() and "_update_swap.txt" in self.left())
+        self.want_no_previous()
         self.want_start("new", r"the update to v9\.9\.9 is whole")
+        self.want_previous()
 
     def group_C(self):
         for n in range(1, STEPS + 1):
@@ -514,8 +549,10 @@ class Check:
             self.want("there is a rally.exe", os.path.isfile(self.path(EXE)))
             if n == STEPS:
                 self.want_start("new", r"the update to v9\.9\.9 is whole")
+                self.want_previous()
             else:
                 self.want_start("old", r"an update was cut short: .*this is the version from before it")
+                self.want_no_previous()
         self.cut_short("C20 the repair killed too", "die:11")
         code = self.collect(self.start(swap="back:4"))  # after the three texts and part_a.dll
         self.want("the repair died", code == 78, "exit code %s" % code)
@@ -583,8 +620,10 @@ class Check:
             self.finished(self.start(update=True, press="install,quit", seconds=20))
             self.finished(self.start())  # the new version's first start
             self.want_whole("new")
-            self.want("only the old exe is still there, on the list", sorted(self.left()) == ["_update_old.txt", "rally.exe.old"],
-                      ", ".join(self.left()))
+            # Windows lets an exe that is loaded be moved within its disk: it is in "previous version", or still on the list.
+            self.want("the old exe is kept, or still there and on the list",
+                      self.left() == [] and self.read(PREVIOUS + "/" + EXE) is not None
+                      or sorted(self.left()) == ["_update_old.txt", "rally.exe.old"], ", ".join(self.left()))
         finally:
             other.kill()
             other.wait()
@@ -1025,8 +1064,159 @@ class Check:
         kernel32.CloseHandle(handle)
         self.want_start("old", r"an update was cut short")
 
+    def asked(self):
+        """How often the list of releases was asked for."""
+        return len([p for p, _ in self.server.requests if p.endswith("/releases")])
+
+    def checked_start(self, press="", seconds=8, more=None, **rest):
+        """A start that makes its own check. The answer to its question is `press`: yes, not now, skip."""
+        env = {"RECOMP_UPDATE_TEST_START": "1"}
+        env.update(more or {})
+        self.server.requests.clear()
+        return self.collect(self.start(press=press, seconds=seconds, more=env, **rest))
+
+    def want_game(self, code, question):
+        self.want("the game starts and ends by itself", code == 0 and "settings menu is in use" in self.log, "exit code %s" % code)
+        self.want("it asked the player" if question else "it asked the player nothing", ("update question:" in self.log) == question)
+
+    def group_M(self):
+        """The check that a start makes by itself."""
+        line = r"update check at start: "
+        self.fresh("M1 Yes, update")
+        self.checked_start("yes", seconds=20)
+        self.want_log("the question", r"update question: v9\.9\.9")
+        self.want_log("it is installed", r"update install: Updated to v9\.9\.9")
+        self.want_log("the new program starts by itself", r"the updated program was started; closing this one")
+        self.want_log("and has nothing to ask", line + r"v9\.9\.9 is the newest release")
+        self.want("the game came up in it", "settings menu is in use" in self.log)
+        self.want("GitHub was asked once by each of the two", self.asked() == 2, str(self.asked()))
+        self.want_whole("new")
+        self.want_tidy()
+        self.want_previous()
+        self.want("rally.ini is untouched", self.read("rally.ini") == INI.encode())
+
+        self.fresh("M2 Not now")
+        for _ in range(2):  # and the next start asks again
+            self.want_game(self.checked_start("not now"), True)
+            self.want("GitHub was asked once", self.asked() == 1, str(self.asked()))
+            self.want("nothing was downloaded", not any(p.endswith(".zip") for p, _ in self.server.requests))
+        self.want_whole("old")
+        self.want("rally.ini is untouched", self.read("rally.ini") == INI.encode())
+
+        self.fresh("M3 Skip this version")
+        self.want_game(self.checked_start("skip"), True)
+        ini = self.read("rally.ini")
+        self.want("rally.ini has it, and the rest as it was", ini.startswith(INI.encode().rstrip()) and b"[Updates]" in ini
+                  and re.search(rb"(?m)^skip_version = v9\.9\.9\s*$", ini), str(ini[-80:]))
+        self.want_game(self.checked_start("not now"), False)
+        self.want_log("the log says why", line + r"v9\.9\.9 is out, and the player skipped it")
+        self.server.release("v9.9.10", self.zip, self.sha)
+        self.want_game(self.checked_start("not now"), True)
+        self.want("rally.ini is as the skip left it", self.read("rally.ini") == ini)
+        self.server.release(TAG, self.zip, self.sha)
+        self.install(seconds=12)
+        self.want_log("the skipped one can still be installed from the Updates page", r"update install: Updated to v9\.9\.9")
+
+        self.fresh("M4 no answer within 3 seconds")
+        self.server.delay = 12
+        self.want_game(self.checked_start(seconds=12), False)
+        self.want_log("the log says so", line + r"no answer within 3 s")
+        self.server.delay = 0
+
+        for case, url, why in (("M5 the name is not found", "http://127.0.0.1:0", r"cannot reach .*offline\?"),
+                               ("M6 nobody listens", "http://127.0.0.1:1", r"cannot connect|no answer")):
+            self.fresh(case)
+            self.want_game(self.checked_start(more={"RECOMP_UPDATE_TEST_URL": url}), False)
+            self.want_log("the log says so", line + "(?:" + why + ")")
+
+        self.fresh("M7 nothing newer, and a release without its files")
+        self.server.release("v0.0.1")
+        self.want_game(self.checked_start(), False)
+        self.want_log("nothing newer", line + r"v\S+ is newer than the newest release, v0\.0\.1")
+        self.server.release(TAG)
+        self.want_game(self.checked_start(), False)
+        self.want_log("no files yet", line + r"v9\.9\.9 is out but its files are not there yet")
+
+        self.fresh("M8 switched off in rally.ini", INI + "[Updates]\ncheck_at_start = false\n")
+        self.want_game(self.checked_start(), False)
+        self.want_log("the log says so", line + r"not made \(off in rally\.ini")
+        self.want("GitHub was not asked", self.asked() == 0)
+
+        self.fresh("M9 switched off by the row in the settings")
+        # F4, down to "Updates", into its page, down to the switch, and out, which saves. No check in this start.
+        script = "14:F4 14.5:Down 15:Down 15.5:Down 16:Down 16.5:Return 17:Down 17.5:Return 18.5:F4"
+        self.server.requests.clear()
+        self.collect(self.start(seconds=23, more={"RL_MENU_SCRIPT": script}))
+        self.want("rally.ini has it", re.search(rb"(?m)^check_at_start = false\s*$", self.read("rally.ini")), str(self.read("rally.ini")[-80:]))
+        self.want("GitHub was not asked", self.asked() == 0)
+        self.want_game(self.checked_start(), False)
+        self.want("nor by the next start", self.asked() == 0)
+
+        self.fresh("M10 the runs that do not ask")
+        self.server.requests.clear()
+        self.want_game(self.collect(self.start()), False)
+        self.want_log("one that nobody watches", line + r"not made \(a run nobody watches\)")
+        self.want_game(self.checked_start(more={"RECOMPLAUNCHER": "1"}), False)
+        self.want("nor one from a launcher", self.asked() == 0)
+        self.checked_start(update=True)
+        self.want("--update asks once, not twice", self.asked() == 1, str(self.asked()))
+
+        self.fresh("M11 closed while it waits for the answer")
+        self.server.delay = 12
+        began = time.time()
+        code = self.checked_start(seconds=0.5)
+        self.want("it ends at once and no game starts", code == 0 and "settings menu is in use" not in self.log
+                  and time.time() - began < 10, "exit code %s, %.1f s" % (code, time.time() - began))
+        self.server.delay = 0
+
+        self.fresh("M12 no game yet")
+        empty = os.path.join(self.out, "no game")
+        os.makedirs(empty, exist_ok=True)
+        code = self.checked_start("not now", game=empty)
+        self.want_log("the set-up window opens", r"set-up window opens \(no default\.xex")
+        self.want("it stays after Not now, and ends by itself", code == 0 and "Launcher: Play" not in self.log, "exit code %s" % code)
+        self.want("GitHub was asked once", self.asked() == 1, str(self.asked()))
+
+        self.fresh("M13 Yes, and the download is damaged")
+        self.server.release(TAG, self.zip, b"0" * 64)
+        code = self.checked_start("yes", seconds=15)
+        self.want_log("it says why", r"does not match its checksum; nothing was changed")
+        self.want("the window stays to say so", code == 0 and "settings menu is in use" not in self.log, "exit code %s" % code)
+        self.want_whole("old")
+        self.want_tidy()
+        self.want_no_previous()
+
+    def group_N(self):
+        """Going back to the kept version by hand."""
+        self.fresh("N1 back by hand")
+        self.install(seconds=12)
+        self.want_start("new", r"the update to v9\.9\.9 is whole")
+        self.want_previous()
+        self.write("rally.ini", INI.encode() + b"# changed since\n")
+        shutil.copytree(self.path(PREVIOUS), self.inst, dirs_exist_ok=True, ignore=shutil.ignore_patterns("_update_previous.txt"))
+        ini = self.read("rally.ini")
+        code = self.collect(self.start())
+        self.want("the old version starts", code == 0 and "settings menu is in use" in self.log, "exit code %s" % code)
+        self.want("its updater has nothing to say", not re.search(r"\] update: ", self.log))
+        # The file that only the newer version has stays beside the program.
+        self.want("the program is the old one", self.differences("old") == ["part_new.dll"], ", ".join(self.differences("old")))
+        self.want("rally.ini is the player's", self.read("rally.ini") == ini)
+        self.want_tidy()
+        self.want_previous()  # copied, not moved
+        self.case = "N2 and forward again"
+        self.want_game(self.checked_start("not now"), True)
+        self.install(seconds=12)
+        self.want_start("new", r"the update to v9\.9\.9 is whole")
+        # Still one version: the one from before this update, which had that one file more.
+        self.want_previous(more={"part_new.dll": self.versions["new"]["part_new.dll"]})
+        self.fresh("N3 somebody else's folder of that name")
+        self.write(PREVIOUS + "/mine.txt", b"mine")
+        self.install(seconds=12)
+        self.want_start("new", r"the version before could not be kept in \"previous version\"")
+        self.want("it is as it was", self.read(PREVIOUS + "/mine.txt") == b"mine" and os.listdir(self.path(PREVIOUS)) == ["mine.txt"])
+
     def run(self):
-        for letter in "ABCDEFGHIJKL":
+        for letter in "ABCDEFGHIJKLMN":
             if not self.args.only or letter in self.args.only.upper():
                 self.say("== " + letter)
                 getattr(self, "group_" + letter)()
