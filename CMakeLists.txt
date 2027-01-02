@@ -122,13 +122,11 @@ set(RALLY_SOURCES
     src/rl_exe_path.cpp
     # A PC without Direct3D 12: a sentence and an exit code, not a crash.
     src/rl_delay_load.cpp
-    # The set-up window (daytona_recomp's): first-run install of the player's
-    # own game files, inside rally.exe. Shown when the game data root holds no
-    # default.xex.
+    # Behind the set-up window: first-run install of the player's own game
+    # files, inside rally.exe. Shown when the game data root holds no
+    # default.xex; the window's pages are ports_menu's (setup_pages.h).
     src/launcher/file_picker.cpp
     src/launcher/game_source.cpp
-    src/launcher/launcher_dialog.cpp
-    src/launcher/launcher_update_page.cpp
     src/launcher/tar_extract.cpp
     # The update check: the updater shared with the sibling ports (keep the
     # copies identical) and this port's side of it.

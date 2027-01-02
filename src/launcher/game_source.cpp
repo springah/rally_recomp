@@ -16,6 +16,7 @@
 #include <set>
 #include <system_error>
 
+#include <ports_menu/setup_pages.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 
@@ -751,35 +752,19 @@ class Runner {
 
 // --- public ---------------------------------------------------------------------------------------------------------
 
-void Progress::Log(std::string line) {
-  std::lock_guard<std::mutex> lock(mutex);
-  lines.push_back(std::move(line));
-}
+Progress::Progress(pmenu::SetupProgress& page, bool quiet) : cancel(page.cancel), page_(page), quiet_(quiet) {}
 
 void Progress::Say(std::string line) {
-  if (!quiet) {
+  if (!quiet_) {
     // At warn, the level a new rally.ini logs at: a set-up that went wrong is read from the log.
     REXLOG_WARN("Launcher: {}", line);
   }
-  Log(std::move(line));
+  page_.line(std::move(line));
 }
 
-void Progress::SetFraction(float f) {
-  std::lock_guard<std::mutex> lock(mutex);
-  fraction = f;
-}
+void Progress::SetFraction(float f) { page_.fraction(f); }
 
-void Progress::SetCurrent(std::string text) {
-  std::lock_guard<std::mutex> lock(mutex);
-  current = std::move(text);
-}
-
-std::vector<std::string> Progress::Snapshot(float& fraction_out, std::string& current_out) {
-  std::lock_guard<std::mutex> lock(mutex);
-  fraction_out = fraction;
-  current_out = current;
-  return lines;
-}
+void Progress::SetCurrent(std::string text) { page_.item(std::move(text)); }
 
 int RemoveInstallLeftovers(const fs::path& given) {
   int removed = 0;
@@ -835,8 +820,8 @@ InPlaceGame FindInPlaceGame(const std::vector<fs::path>& sources, const std::vec
   InstallOptions options;
   options.sources = sources;
   options.images = images;
-  Progress progress;
-  progress.quiet = true;
+  pmenu::SetupProgress nobody;
+  Progress progress(nobody, true);
   Runner runner(options, progress, true);
   return runner.Preview();
 }

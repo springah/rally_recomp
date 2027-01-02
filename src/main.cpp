@@ -6,7 +6,8 @@
 // against, is only in a developer's build (RALLY_EMULATED_GPU, CMakeLists.txt).
 
 #include "rally_init.h"
-#include "launcher/launcher_dialog.h"
+#include "launcher/file_picker.h"
+#include "launcher/game_source.h"
 #include "rl_achievements.h"
 #include "rl_aspect.h"
 #include "rl_commit.h"
@@ -30,6 +31,8 @@
 #include "rl_wheel.h"
 
 #include <ports_menu/fonts.h>
+#include <ports_menu/setup_pages.h>
+#include <ports_menu_rexglue/setup_dialog.h>
 
 #include <rex/cvar.h>
 #include <rex/filesystem.h>
@@ -85,8 +88,8 @@ REXCVAR_DEFINE_BOOL(prepare, false, "Rally",
                     "Unpack --game into --data_root's game/ folder without a window, then exit");
 REXCVAR_DEFINE_STRING(game, "", "Rally", "Your SEGA Rally Online Arcade XBLA package, for --prepare");
 
-// The set-up window (src/launcher), the same one daytona_recomp has. It opens by
-// itself when the game data root holds no default.xex; these are the other ways in.
+// The set-up window (the menu library's pages over src/launcher). It opens by itself
+// when the game data root holds no default.xex; these are the other ways in.
 REXCVAR_DEFINE_BOOL(rally_setup, false, "Rally", "Open the set-up window at start even when the game is installed");
 REXCVAR_DEFINE_STRING(rally_setup_source, "", "Rally",
                       "Set up from this file or folder with no clicks (your package, a folder or an archive), "
@@ -138,6 +141,56 @@ ImFont* SetupWindowFont(const ImVec2& display) {
   return pmenu::pick_font(g_overlay_fonts.data(), int(g_overlay_fonts.size()), display,
                           pmenu::text_size_of(rl_settings::InForce().text_size));
 }
+
+// What an install came to, as the set-up window's pages take it.
+pmenu::SetupResult ForThePages(rally::launcher::InstallResult from) {
+  using From = rally::launcher::InstallResult;
+  using To = pmenu::SetupResult;
+  using Level = rally::launcher::Level;
+  To to;
+  switch (from.status) {
+    case From::Status::kOk: to.kind = To::Kind::Ok; break;
+    case From::Status::kNoGame: to.kind = To::Kind::NoGame; break;
+    case From::Status::kNothing: to.kind = To::Kind::Nothing; break;
+    case From::Status::kRefused: to.kind = To::Kind::Refused; break;
+    case From::Status::kFailed: to.kind = To::Kind::Failed; break;
+    case From::Status::kCancelled: to.kind = To::Kind::Cancelled; break;
+  }
+  to.headline = std::move(from.headline);
+  for (auto& [level, text] : from.lines) {
+    to.lines.emplace_back(level == Level::kInfo   ? pmenu::Tone::Normal
+                          : level == Level::kOk   ? pmenu::Tone::Good
+                          : level == Level::kWarn ? pmenu::Tone::Marker
+                                                  : pmenu::Tone::Bad,
+                          std::move(text));
+  }
+  if (to.kind == To::Kind::Ok) to.game_root = std::move(from.play_root);   // else "Play" stays where it was
+  to.remember = from.remember == From::Remember::kSet     ? To::Remember::Set
+                : from.remember == From::Remember::kClear ? To::Remember::Clear
+                                                          : To::Remember::Keep;
+  return to;
+}
+
+// The set-up window's "Play": why the game in `root` does not start, for its page, or nothing. The quick look of a
+// start that has no window (rl_game_files::EndIfDamaged), here with the way out that this window has.
+std::string WhyItDoesNotStart(const std::filesystem::path& root, const std::filesystem::path& seen_files) {
+  const auto damage = rl_game_files::QuickLook(root, seen_files);
+  if (!damage) return {};
+  const bool program = damage->file == "default.xex";
+  REXLOG_WARN("Launcher: the game does not start ({} {}); the window says so", damage->file, damage->wrong);
+  std::string text = std::string("SEGA Rally Online Arcade does not start: ") +
+                     (program ? "the game's program file " : "a file of the game ") + damage->wrong + ".\n\n" +
+                     damage->file + "\nin " + rex::path_to_utf8(root) + "\n";
+  if (damage->count > 1) text += "(and " + std::to_string(damage->count - 1) + " more: the log names them)\n";
+  text += "\nAdd your game files again and install them. Game files that are replaced are kept (in a folder named "
+          "game.before). Your settings and saves stay.";
+  // (As in EndIfDamaged: then installing them again is no help.)
+  if (program) {
+    text += " If this window then says that your game files are another version, this program is not made for them.";
+  }
+  return text + "\n\nIf you changed this file yourself, or want to start all the same: start the game with "
+                "RL_ANY_GAME_FILES=1 in the environment, at every start.";
+}
 }  // namespace
 
 #define RALLY_STR2(x) #x
@@ -162,9 +215,8 @@ class RallyApp : public rex::ReXApp {
   using rex::ReXApp::ReXApp;
 
   ~RallyApp() override {
+    setup_frames_.Stop();   // first of all: they use what the app is made of
     if (rex::ui::Window* w = window()) w->RemoveListener(&focus_watch_);
-    // The set-up window's frame ticker posts to the UI thread; it goes first.
-    StopSetupFrames();
     // The renderer lets go of the overlay before its objects are destroyed
     // (each of these calls waits for a swap in progress).
     if (overlay_imgui_ != nullptr) {
@@ -257,8 +309,10 @@ class RallyApp : public rex::ReXApp {
     config_path_copy_ = paths.config_path;
   }
 
-  // UI thread; the window exists, the game has not started. The set-up window
-  // (src/launcher, daytona_recomp's) decides here. It opens when:
+  // UI thread; the window exists, the game has not started. Whether the set-up
+  // window comes up is decided here. Its pages are the menu library's
+  // (ports_menu/setup_pages.h), the install behind them is src/launcher's. It
+  // opens when:
   //   a) the game data root holds no default.xex (a fresh copy of the port),
   //   b) --rally_setup,
   //   c) --rally_setup_source=<path> (scripted: installs from that path with no
@@ -304,7 +358,7 @@ class RallyApp : public rex::ReXApp {
     // Who draws it. With the emulated renderer the SDK has a drawer and a
     // presenter that repaints by itself. Under the native renderer the app owns
     // the overlay and nothing presents before the game runs, so this app shows
-    // the frames itself (SetupTick).
+    // the frames itself (setup_frames_).
     rex::ui::ImGuiDrawer* drawer = imgui_drawer();
     const bool own_frames = drawer == nullptr && rl_plume::Enabled();
     if (own_frames && window() != nullptr) {
@@ -323,37 +377,99 @@ class RallyApp : public rex::ReXApp {
       return defaults;
     }
 
-    launcher::LauncherDialog::Env env;
-    env.exe_dir = exe_dir;
-    env.base_dir = base_dir;
-    env.assets_dir = install_dir;
-    env.current_root = defaults.game_data_root;
-    env.current_is_in_place = g_root_source == RootSource::kIni;
-    env.missing_game_path = g_missing_game_path;
-    env.version = RALLY_STR(RALLY_VERSION);
-    env.native_window = window() ? window()->GetNativeWindowHandle() : nullptr;
-    env.gamedata = launcher::ScanGamedata(base_dir);
-    env.images.push_back({"SEGA Rally Online Arcade (Xbox Live Arcade)", rl_game_files::kGameSha1});
-    env.auto_source = rex::to_path(auto_source);
-    env.auto_no_copy = REXCVAR_GET(rally_setup_no_copy);
-    env.update = rl_updates::Config();
-    env.open_update = update_asked;
-    if (rl_updates::ByLauncher()) env.no_updates = rl_updates::kByLauncher;
-    env.old_saves = rl_data_folder::OldSaves();
-    env.pick_font = &SetupWindowFont;
-    env.reason = !auto_source.empty() || asked ? launcher::LauncherDialog::Reason::kAsked
-                 : game_missing                ? launcher::LauncherDialog::Reason::kGameMissing
-                                               : launcher::LauncherDialog::Reason::kNoGame;
+    pmenu::SetupHost host;
+    host.title = "SEGA Rally Online Arcade (recompiled) v" RALLY_STR(RALLY_VERSION);
+    host.name = "SEGA Rally Online Arcade";
+    host.platform = "Xbox 360, Xbox Live Arcade";
+    host.version = RALLY_STR(RALLY_VERSION);
+    host.size = "about 1.3 GB";
+    host.program = rl_updates::Config().exe_name;
+    host.settings = "rally.ini";
+    host.pick_font = &SetupWindowFont;
+    host.reason = !auto_source.empty() || asked ? pmenu::SetupReason::Asked
+                  : game_missing                ? pmenu::SetupReason::GameMissing
+                                                : pmenu::SetupReason::NoGame;
+    host.missing_path = g_missing_game_path;
+    host.warning = rl_data_folder::OldSaves();
+    host.game_root = defaults.game_data_root;
+    host.install_root = install_dir;
+    host.game_in_place = g_root_source == RootSource::kIni;
+
+    const launcher::GamedataScan gamedata = launcher::ScanGamedata(base_dir);
+    host.drop_folder = gamedata.dir;
+    if (!gamedata.files.empty()) {
+      host.sources.push_back({gamedata.dir,
+                              "gamedata\\  (" + std::to_string(gamedata.files.size()) + " file(s), " +
+                                  launcher::FormatBytes(gamedata.bytes) + ")",
+                              true});
+    }
+    host.drop_folder_seen = [base_dir, gamedata] {
+      if (launcher::WriteGamedataStamp(base_dir, gamedata)) REXLOG_WARN("Launcher: gamedata recorded as processed");
+    };
+
+    // The file dialogs and the archive reader (Windows' own tar.exe) exist on Windows only; on the other systems
+    // the window offers what works there: a typed path and the gamedata folder.
+#ifdef _WIN32
+    const auto picker = std::make_shared<launcher::FilePicker>();
+    host.choose = [this, picker](bool folder, const std::string& title) {
+      picker->Open(window() != nullptr ? window()->GetNativeWindowHandle() : nullptr, folder, title);
+    };
+    host.chosen = [picker](std::filesystem::path& chosen, std::string& error) {
+      switch (picker->Poll(chosen, error)) {
+        case launcher::PickState::kPending: return pmenu::SetupChoice::Waiting;
+        case launcher::PickState::kPicked: return pmenu::SetupChoice::Chosen;
+        case launcher::PickState::kFailed: return pmenu::SetupChoice::Failed;
+        default: return pmenu::SetupChoice::Closed;
+      }
+    };
+#else
+    host.opens_archives = false;
+#endif
+
+    launcher::InstallOptions install;
+    install.exe_dir = exe_dir;
+    install.assets_dir = install_dir;
+    install.current_root = defaults.game_data_root;
+    install.images.push_back({"SEGA Rally Online Arcade (Xbox Live Arcade)", rl_game_files::kGameSha1});
+    host.play_in_place = [images = install.images](const std::vector<std::filesystem::path>& sources) {
+      const launcher::InPlaceGame game = launcher::FindInPlaceGame(sources, images);
+      return game.available ? game.path : std::filesystem::path();
+    };
+    // (The worker thread. It reads the whole game, 1.3 GB, before it takes it: with a bar and "Cancel".)
+    host.install = [install = std::move(install)](const std::vector<std::filesystem::path>& sources, bool no_copy,
+                                                  pmenu::SetupProgress& page) {
+      launcher::InstallOptions options = install;
+      options.sources = sources;
+      options.no_copy = no_copy;
+      launcher::Progress progress(page);
+      return ForThePages(launcher::RunInstall(options, progress));
+    };
+    host.has_game = &launcher::GameInPlace;
+    // (host.whole stays empty: it would be asked each time the window gets the focus, and reading takes too long for
+    // that. "Play" asks why_not.)
+    host.why_not = [seen_files](const std::filesystem::path& game) { return WhyItDoesNotStart(game, seen_files); };
+
+    host.updates = rl_updates::ForSetupWindow();
+    host.open_updates = update_asked;
+    host.auto_source = rex::to_path(auto_source);
+    host.auto_no_copy = REXCVAR_GET(rally_setup_no_copy);
+    // RL_SETUP_STAY=1: the scripted route stays on the result page after it worked too, so that the page can be
+    // looked at (a test switch; Play then starts the game as it does after a set-up by hand).
+    host.stay_on_result = std::getenv("RL_SETUP_STAY") != nullptr;
+    host.log = [](const std::string& line) { REXLOG_WARN("Launcher: {}", line); };
+    // RL_SETUP_INPUT_LOG=1: what the window saw of the mouse, for "I clicked and nothing happened" reports.
+    host.log_input = std::getenv("RL_SETUP_INPUT_LOG") != nullptr;
+    host.test_press = &rl_updates::TestPresses;
     REXLOG_WARN("Launcher: set-up window opens ({}; game data root {}; gamedata has {} file(s); drawn by {})",
                 !auto_source.empty() ? "scripted source"
                 : game_missing       ? "the folder in rally.ini game_path is gone"
                 : update_asked       ? "--update"
                 : asked              ? "asked for"
                                      : "no default.xex",
-                rex::path_to_utf8(defaults.game_data_root), env.gamedata.files.size(),
+                rex::path_to_utf8(defaults.game_data_root), gamedata.files.size(),
                 own_frames ? "the native renderer" : "the SDK's presenter");
-    env.on_quit = [this] { RequestQuit("set-up window"); };
-    env.on_remember_game = [ini = config_path_copy_, base_dir](const std::filesystem::path& game) {
+    host.quit = [this] { RequestQuit("set-up window"); };
+    host.remember_game = [ini = config_path_copy_, base_dir](const std::filesystem::path& game) {
       std::string text = game.empty() ? std::string() : IniGamePathText(base_dir, game);
       if (text.find_first_of("#;") != std::string::npos) {
         REXLOG_WARN("Launcher: '{}' has a # or ; in it, which rally.ini cannot hold; it is played now but not "
@@ -370,18 +486,20 @@ class RallyApp : public rex::ReXApp {
     // Play hands the paths to the SDK. Deferred, so the runtime is constructed
     // outside the ImGui frame that pressed the button; the game starts in this
     // same process.
-    env.on_play = [this, resume = std::move(resume), defaults, seen_files,
-                   own_frames](const std::filesystem::path& game_root) {
+    host.play = [this, resume = std::move(resume), defaults, seen_files,
+                 own_frames](const std::filesystem::path& game_root) {
+      const bool from_window = !game_root.empty();
       REXLOG_WARN("Launcher: Play; starting the game from {}",
-                  rex::path_to_utf8(game_root.empty() ? defaults.game_data_root : game_root));
+                  rex::path_to_utf8(from_window ? game_root : defaults.game_data_root));
       rex::PathConfig paths = defaults;
-      if (!game_root.empty()) paths.game_data_root = game_root;
-      app_context().CallInUIThreadDeferred([this, resume, paths, seen_files, own_frames] {
+      if (from_window) paths.game_data_root = game_root;
+      app_context().CallInUIThreadDeferred([this, resume, paths, seen_files, own_frames, from_window] {
         // One more frame, now with no dialog on it: the window is cleared while
         // the game loads, instead of showing the set-up window's last frame.
         if (own_frames) rl_plume::PresentOverlayOnly();
-        StopSetupFrames();
-        rl_game_files::EndIfDamaged(paths.game_data_root, seen_files);
+        setup_frames_.Stop();
+        // The window's own "Play" has looked a moment ago (why_not).
+        if (!from_window) rl_game_files::EndIfDamaged(paths.game_data_root, seen_files);
         resume(paths);
       });
     };
@@ -389,22 +507,43 @@ class RallyApp : public rex::ReXApp {
       w->SetTitle("SEGA Rally Online Arcade v" RALLY_STR(RALLY_VERSION) " - set-up");
     }
     if (own_frames) {
-      // The dialog is made by the first tick that gets a frame on screen (the
-      // font atlas is uploaded by a frame with no dialog in it).
-      setup_env_ = std::make_unique<launcher::LauncherDialog::Env>(std::move(env));
-      StartSetupFrames();
+      setup_frames_.Start(
+          app_context(), drawer, std::move(host),
+          [this] {
+            TellScreen();   // the pre-draw hook is not there yet
+            return rl_plume::PresentOverlayOnly();
+          },
+          // No frame for five seconds: a window that has no size, or no graphics at all. It starts
+          // the old way, where the SDK says what is missing.
+          [update_asked](pmenu::SetupHost&& given_back) {
+            if (update_asked) rl_updates::RunMessageBoxes();
+            given_back.play({});
+          });
     } else {
-      new launcher::LauncherDialog(drawer, std::move(env));
+      new pmenu::rexglue::SetupDialog(drawer, std::move(host));   // (the drawer's own)
     }
     return std::nullopt;
   }
 
+  // The set-up window's pages while it is up. Asked for each time, never kept.
+  static pmenu::SetupPages* SetupWindowPages() {
+    auto* const dialog = pmenu::rexglue::SetupDialog::Current();
+    return dialog != nullptr ? &dialog->pages() : nullptr;
+  }
+
   // A file dropped on the window goes into the set-up window's list (one file per event).
   void OnFileDrop(rex::ui::FileDropEvent& e) override {
-    if (auto* dialog = rally::launcher::LauncherDialog::instance()) {
+    if (pmenu::SetupPages* const pages = SetupWindowPages()) {
       REXLOG_WARN("Launcher: file dropped: {}", rex::path_to_utf8(e.filename()));
-      dialog->AddSource(e.filename());
+      pages->add_source(e.filename());
     }
+  }
+
+  // The player may have put the game right meanwhile: "Play" comes back, and looks again when it is
+  // pressed.
+  void OnWindowFocusChanged(bool focused) override {
+    if (!focused) return;
+    if (pmenu::SetupPages* const pages = SetupWindowPages()) pages->look_again();
   }
 
   // "Save to config" of the SDK's own settings screen (emulated renderer only):
@@ -823,25 +962,27 @@ class RallyApp : public rex::ReXApp {
   // that was cut off is put right at the next start: rl_updates::FinishUpdate).
   // Windows does not ask when it shuts down or the user logs off: that cuts the
   // exchange like a crash.
+  //
+  // Two have to agree, and both are asked every time, a retry included: the updater's
+  // own hold, and the pages (will_close, then exchange: see SetupPages::exchange).
   bool MayEnd() {
     using clock = std::chrono::steady_clock;
-    using Dialog = rally::launcher::LauncherDialog;
-    Dialog* const dialog = Dialog::instance();
+    using Exchange = pmenu::SetupExchange;
+    pmenu::SetupPages* const pages = SetupWindowPages();
     const bool waited = end_asked_ != clock::time_point{};
+    if (pages != nullptr) pages->will_close(true);
     if (recomp::update::HoldExit()) {
-      if (!waited) return true;
-      const auto state = dialog != nullptr ? dialog->TakeUpdateResult() : Dialog::UpdateState::kNone;
-      if (state == Dialog::UpdateState::kFailed) {
+      const Exchange state = pages != nullptr ? pages->exchange() : Exchange::None;
+      if (state == Exchange::Failed) {
         // Closing now, nobody would ever know: it stays, and says why. Asked once
         // more, it closes.
         REXLOG_WARN("update: the install failed; the window stays open to say so");
         recomp::update::ReleaseExit();
         end_asked_ = {};
-        dialog->WillClose(false);
         return false;
       }
-      if (state != Dialog::UpdateState::kGoesOn) {
-        REXLOG_WARN("update: the files are in place; closing now");
+      if (state != Exchange::GoesOn) {
+        if (waited) REXLOG_WARN("update: the files are in place; closing now");
         return true;
       }
       recomp::update::ReleaseExit();   // the files are done, the answer is on its way
@@ -849,7 +990,6 @@ class RallyApp : public rex::ReXApp {
     if (!waited) {
       end_asked_ = clock::now();
       REXLOG_WARN("update: asked to close while the files are being exchanged; waiting for that");
-      if (dialog != nullptr) dialog->WillClose(true);
     }
     if (clock::now() - end_asked_ >= std::chrono::seconds(15)) {
       REXLOG_WARN("update: the exchange of the files did not end in 15 s; closing now");
@@ -871,98 +1011,17 @@ class RallyApp : public rex::ReXApp {
     return false;
   }
 
-  // The set-up window's frames under the native renderer (daytona_recomp's).
-  // The set-up window is an overlay dialog, and the native renderer only draws
-  // the overlay when the game presents; before the game runs nothing does. So
-  // while it is up, a small thread asks the UI thread for a frame about sixty
-  // times a second and the UI thread shows one (rl_plume::PresentOverlayOnly).
-  // Everything the dialog does therefore happens on the UI thread. (A function
-  // that re-posts itself would not do: the UI loop runs its queue until it is
-  // empty and would never get back to the window's own events.)
-  //
-  // For the same reason the next tick is asked for only after the last one has
-  // ENDED and the window has had a moment of its own. A tick asked for while one
-  // still runs stands in the queue when that one comes back, so where a frame
-  // takes as long as the asking's period (a driver that makes every present wait
-  // for the display, a slow or busy PC) the UI loop would never find its queue
-  // empty: no click or key would be taken, Windows would call the window "not
-  // responding", and the wake-up events nobody takes out would pile up.
-  void StartSetupFrames() {
-    if (setup_frames_thread_.joinable()) return;
-    setup_frames_stop_.store(false);
-    setup_frames_active_ = true;
-    setup_frames_thread_ = std::thread([this] {
-      using clock = std::chrono::steady_clock;
-      constexpr auto kPeriod = std::chrono::milliseconds(16);   // about sixty a second
-      constexpr auto kRest = std::chrono::milliseconds(4);      // the window's own turn
-      auto last_asked = clock::now() - kPeriod;
-      while (!setup_frames_stop_.load()) {
-        // The flag is read before the time, and written after it below: a tick
-        // that is seen as over is never taken with the time of the one before.
-        const bool idle = !setup_tick_queued_.load();
-        const clock::time_point ended{clock::duration(setup_tick_ended_.load())};
-        const auto now = clock::now();
-        if (idle && now - last_asked >= kPeriod && now - ended >= kRest) {
-          setup_tick_queued_.store(true);
-          last_asked = now;
-          app_context().CallInUIThreadDeferred([this] {
-            SetupTick();
-            setup_tick_ended_.store(clock::now().time_since_epoch().count());
-            setup_tick_queued_.store(false);
-          });
-        }
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-      }
-    });
-  }
-
-  // UI thread (or the destructor). After this no tick shows a frame, so the
-  // renderer is the game's alone from its first frame on.
-  void StopSetupFrames() {
-    setup_frames_active_ = false;
-    setup_frames_stop_.store(true);
-    if (setup_frames_thread_.joinable()) setup_frames_thread_.join();
-  }
-
-  // UI thread, one per frame while the set-up window is up.
-  void SetupTick() {
-    if (!setup_frames_active_) return;
-    TellScreen();   // the pre-draw hook is not there yet
-    const bool shown = rl_plume::PresentOverlayOnly();
-    if (setup_env_ == nullptr) return;   // the dialog is up; that was its frame
-    if (shown) {
-      new rally::launcher::LauncherDialog(overlay_imgui_.get(), std::move(*setup_env_));
-      setup_env_.reset();
-      return;
-    }
-    // No frame yet: a window that has no size so far. Give it five seconds,
-    // then start the old way, where the SDK says what is missing.
-    if (++setup_frames_failed_ < 300) return;
-    if (setup_env_->open_update) rl_updates::RunMessageBoxes();
-    REXLOG_WARN("Launcher: the native renderer could not show the set-up window; starting without it");
-    auto resume = std::move(setup_env_->on_play);
-    setup_env_.reset();
-    if (resume) resume({});
-  }
-
-  // The set-up window's frames (StartSetupFrames). setup_env_ holds the
-  // dialog's settings until the first frame is on screen.
-  std::unique_ptr<rally::launcher::LauncherDialog::Env> setup_env_;
-  std::thread setup_frames_thread_;
-  std::atomic<bool> setup_frames_stop_{false};
-  std::atomic<bool> setup_tick_queued_{false};   // a tick is asked for or running
-  std::atomic<std::chrono::steady_clock::rep> setup_tick_ended_{0};   // when the last one came back
-  bool setup_frames_active_ = false;   // UI thread only
-  int setup_frames_failed_ = 0;
-
   std::filesystem::path config_path_copy_;   // rally.ini: beside the exe, or in --data_root
   std::string fullscreen_saved_;   // the fullscreen setting as rally.ini last had it from this run
   std::chrono::steady_clock::time_point screen_asked_{};   // TellScreen
   std::chrono::steady_clock::time_point end_asked_{};   // MayEnd: when it first had to say no
   bool end_retry_ = false;                              // MayEnd: it asks again by itself
-  // Destroyed in reverse order: the menu, its pictures, then the drawer, then its back end.
+  // Destroyed in reverse order: the menu, its pictures, the set-up window's frames, then the drawer, then its back end.
   std::unique_ptr<rex::ui::ImmediateDrawer> overlay_immediate_;
   std::unique_ptr<rex::ui::ImGuiDrawer> overlay_imgui_;
+  // The native renderer draws the overlay when the game presents. Before the game runs nothing does, so while the set-up
+  // window is up these show a frame about sixty times a second, each on the UI thread (rl_plume::PresentOverlayOnly).
+  pmenu::rexglue::SetupFrames setup_frames_;
   std::unique_ptr<rex::ui::AchievementIconCache> achievement_icons_;   // the pictures the menu shows
   std::unique_ptr<rl_menu::GameMenu> settings_menu_;   // the native renderer's; made before the game runs
   std::atomic<int> achievements_key_requests_{0};

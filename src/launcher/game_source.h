@@ -20,27 +20,31 @@
 #include <atomic>
 #include <cstdint>
 #include <filesystem>
-#include <mutex>
 #include <string>
 #include <utility>
 #include <vector>
 
+namespace pmenu {
+class SetupProgress;  // ports_menu/setup_pages.h
+}
+
 namespace rally::launcher {
 
-// What the worker tells the screen. Lines are appended under the mutex; the UI copies them out each frame.
-struct Progress {
-  std::mutex mutex;
-  std::vector<std::string> lines;
-  float fraction = -1.0f;  // -1 = unknown (indeterminate bar)
-  std::string current;     // the item being worked on
-  std::atomic<bool> cancel{false};
-  bool quiet = false;  // Say() does not write to the log (the quick look at the Setup page)
+// What the worker tells: the set-up window's page, and the log.
+class Progress {
+ public:
+  // `quiet`: Say() does not write to the log (the quick look at the Setup page).
+  explicit Progress(pmenu::SetupProgress& page, bool quiet = false);
 
-  void Log(std::string line);  // the screen only
-  void Say(std::string line);  // the screen and the log, as "Launcher: <line>"
-  void SetFraction(float f);
-  void SetCurrent(std::string text);
-  std::vector<std::string> Snapshot(float& fraction_out, std::string& current_out);
+  std::atomic<bool>& cancel;  // the page's
+
+  void Say(std::string line);      // the page and the log, as "Launcher: <line>"
+  void SetFraction(float f);       // 0 to 1; -1 = unknown (indeterminate bar)
+  void SetCurrent(std::string text);  // the item being worked on
+
+ private:
+  pmenu::SetupProgress& page_;
+  const bool quiet_;
 };
 
 // A game executable this program holds the code for. The recompiled code is valid for exactly the default.xex it was

@@ -15,7 +15,10 @@
 #include <functional>
 #include <optional>
 #include <string>
-#include <vector>
+
+namespace pmenu {
+struct SetupUpdates;
+}
 
 namespace rl_updates {
 
@@ -57,12 +60,16 @@ const std::optional<recomp::update::Release>& Poll();
 // only; the other systems show the release page's address instead.
 bool QuitAndUpdate();
 
-// For a program that is started anew after an update (update::Relaunch, `without`):
-// the arguments that told the set-up window what to do, which were for this run.
-const std::vector<std::string>& SetupArguments();
-// Test switches belong to the run they were set for too: scripted presses must not
-// reach the Updates page, or the updated program. Called before a restart.
-void ForgetTestScripts();
+// The updater as the set-up window's Updates page asks for it (ports_menu/setup_pages.h):
+// check, download and install, restart, each on the updater's own threads.
+// RL_UPDATE_LATE=<seconds> (test runs, and only with a stand-in for GitHub): the
+// install's answer is given that much later, as to a window that stood still meanwhile.
+pmenu::SetupUpdates ForSetupWindow();
+// RL_UPDATE_AUTO="install,restart" (the same): that page's buttons as if they were
+// pressed (pmenu::SetupHost::test_press). install: "Download and install"; restart:
+// "Restart now"; cancel: "Cancel" while it downloads; quit: the program's own way out
+// while the files are being exchanged. "Open the release page" cannot be.
+bool TestPresses(const char* button);
 
 // RL_TEST_UPDATE_CHECK=<seconds>: asks, that long after the first picture, as
 // the page's button would, and logs the answer. With RL_TEST_UPDATE_RESTART=1 a

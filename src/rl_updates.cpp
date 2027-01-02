@@ -4,6 +4,7 @@
 
 #include "rl_wheel.h"
 
+#include <ports_menu/setup_pages.h>
 #include <rex/filesystem.h>
 #include <rex/logging.h>
 #include <rex/process_exit.h>
@@ -14,6 +15,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <future>
+#include <memory>
+#include <mutex>
 #include <utility>
 #include <vector>
 
@@ -40,6 +43,25 @@ std::vector<std::string> g_notes;   // what FinishUpdate had to say before there
 [[noreturn]] void End(int code) {
   rl_wheel::StopForces();   // (none can be on today: this ends before a game runs)
   rex::FlushAndEndProcess(code);
+}
+
+// For a program that is started anew for an update (update::Relaunch, `without`): the arguments that told the set-up
+// window what to do, which were for this run.
+const std::vector<std::string>& SetupArguments() {
+  static const std::vector<std::string> names = {"--update", "--rally_setup", "--rally_setup_source=",
+                                                 "--rally_setup_no_copy"};
+  return names;
+}
+
+// Test switches belong to the run they were set for too: scripted presses must not reach the Updates page, or the
+// updated program.
+void ForgetTestScripts() {
+#ifdef _WIN32
+  for (const wchar_t* name : {L"RL_AUTOPILOT_SCRIPT", L"MNK_KEY_SCRIPT", L"REX_PAD_SCRIPT", L"RL_MENU_SCRIPT",
+                              L"RL_KEY_TEST", L"RL_TEST_UPDATE_CHECK", L"RL_TEST_UPDATE_RESTART", L"RL_UPDATE_AUTO"}) {
+    SetEnvironmentVariableW(name, nullptr);
+  }
+#endif
 }
 
 }  // namespace
@@ -128,21 +150,6 @@ const std::optional<recomp::update::Release>& Poll() {
   return g_answer;
 }
 
-const std::vector<std::string>& SetupArguments() {
-  static const std::vector<std::string> names = {"--update", "--rally_setup", "--rally_setup_source=",
-                                                 "--rally_setup_no_copy"};
-  return names;
-}
-
-void ForgetTestScripts() {
-#ifdef _WIN32
-  for (const wchar_t* name : {L"RL_AUTOPILOT_SCRIPT", L"MNK_KEY_SCRIPT", L"REX_PAD_SCRIPT", L"RL_MENU_SCRIPT",
-                              L"RL_KEY_TEST", L"RL_TEST_UPDATE_CHECK", L"RL_TEST_UPDATE_RESTART", L"RL_UPDATE_AUTO"}) {
-    SetEnvironmentVariableW(name, nullptr);
-  }
-#endif
-}
-
 bool QuitAndUpdate() {
 #ifdef _WIN32
   ForgetTestScripts();
@@ -156,6 +163,92 @@ bool QuitAndUpdate() {
 #else
   return false;
 #endif
+}
+
+pmenu::SetupUpdates ForSetupWindow() {
+  namespace update = recomp::update;
+  struct State {
+    std::future<update::Release> check;
+    update::Release release;
+    std::future<update::InstallResult> install;
+    std::shared_ptr<update::Progress> progress;
+  };
+  const auto state = std::make_shared<State>();
+  const std::filesystem::path folder = rex::filesystem::GetExecutableFolder();
+  pmenu::SetupUpdates updates;
+  if (ByLauncher()) updates.off = kByLauncher;
+#ifndef _WIN32
+  updates.installs = false;
+#endif
+  // Before the game runs, the only network request this program makes, and only from here.
+  updates.check = [state] { state->check = update::Check(Config()); };
+  updates.checked = [state](pmenu::SetupRelease& answer) {
+    if (state->check.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    state->release = state->check.get();
+    const update::Release& r = state->release;
+    using From = update::Release::Status;
+    using To = pmenu::SetupRelease::State;
+    answer.state = r.status == From::kNewer ? To::Newer : r.status == From::kUpToDate ? To::UpToDate : To::Failed;
+    answer.message = r.message;
+    answer.tag = r.tag;
+    answer.page_url = r.page_url;
+    answer.installable = !r.zip_url.empty() && !r.sha_url.empty();
+    return true;
+  };
+  updates.install = [state, folder](const pmenu::SetupRelease&) {   // (the one that `checked` gave)
+    state->progress = std::make_shared<update::Progress>();
+    state->install = update::DownloadAndInstall(Config(), state->release, folder, state->progress);
+  };
+  updates.step = [state] {
+    pmenu::SetupUpdateStep step;
+    if (state->progress == nullptr) return step;
+    std::string stage;
+    {
+      std::lock_guard<std::mutex> lock(state->progress->mutex);
+      stage = state->progress->stage;
+    }
+    using Stage = pmenu::SetupUpdateStep::Stage;
+    step.stage = stage == "Downloading"  ? Stage::Download
+                 : stage == "Checking"   ? Stage::Check
+                 : stage == "Unpacking"  ? Stage::Unpack
+                 : stage == "Installing" ? Stage::Exchange   // (its last one: so it stays until the answer is there)
+                                         : Stage::Other;
+    step.done = state->progress->done.load();
+    step.total = state->progress->total.load();
+    return step;
+  };
+  // (The updater looks at it for the last time before it begins to exchange files: one that comes later does nothing.)
+  updates.cancel = [state] {
+    if (state->progress != nullptr) state->progress->cancel.store(true);
+  };
+  updates.installed = [state](pmenu::SetupUpdateResult& answer) {
+    if (state->install.wait_for(std::chrono::seconds(0)) != std::future_status::ready) return false;
+    if (const char* v = std::getenv("RL_UPDATE_LATE"); v != nullptr && update::HasStandIn()) {
+      static const auto ready = std::chrono::steady_clock::now();
+      if (std::chrono::steady_clock::now() - ready < std::chrono::seconds(std::atoi(v))) return false;
+    }
+    update::InstallResult result = state->install.get();
+    state->progress.reset();
+    answer.ok = result.ok;
+    answer.message = std::move(result.message);
+    return true;
+  };
+  updates.files_changed = [folder] { return update::Waiting(folder); };
+  updates.restart = [folder](std::string* why) {
+    ForgetTestScripts();
+    // As this one was started (--data_root and the like), but not into the set-up window again.
+    return update::Relaunch(Config(), folder, SetupArguments(), why);
+  };
+  updates.open_page = [](const std::string& url) { return update::OpenInBrowser(Config(), url); };
+  return updates;
+}
+
+bool TestPresses(const char* button) {
+  static const std::string wanted = [] {
+    const char* const v = recomp::update::HasStandIn() ? std::getenv("RL_UPDATE_AUTO") : nullptr;
+    return "," + std::string(v != nullptr ? v : "") + ",";
+  }();
+  return wanted.find("," + std::string(button) + ",") != std::string::npos;
 }
 
 void RunTest(const std::function<void()>& quit) {
