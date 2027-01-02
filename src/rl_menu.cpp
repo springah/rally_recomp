@@ -90,6 +90,9 @@ shared::UpdatesHost UpdatesOf(const Host& host, GameMenu* menu) {
     };
   }
   page.pretend = shared::ScriptedRun();
+  // The row "Check at every start" is the page's own; the getter is asked at every picture.
+  page.check_at_start = &rl_settings::CheckAtStart;
+  page.set_check_at_start = [ini = host.settings.file.path](bool on) { rl_settings::SetCheckAtStart(ini, on); };
   return page;
 }
 
