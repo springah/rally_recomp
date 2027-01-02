@@ -1002,6 +1002,8 @@ class RallyApp : public rex::ReXApp {
                          auto* app = static_cast<RallyApp*>(self);
                          app->app_context().CallInUIThread([app] {
                            app->end_retry_ = false;
+                           // (Nobody waits any more: a second click had the answer that the install failed.)
+                           if (app->end_asked_ == clock::time_point{}) return;
                            if (app->MayEnd()) app->CloseWindow();
                          });
                          return 0;   // one shot
