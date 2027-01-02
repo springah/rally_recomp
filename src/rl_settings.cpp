@@ -1001,6 +1001,15 @@ bool SaveKey(const std::filesystem::path& ini_path, const std::string& section, 
   return ReplaceTextFile(ini_path, text, nullptr);
 }
 
+bool CheckAtStart() { return InForce().check_at_start; }
+
+void SetCheckAtStart(const std::filesystem::path& ini_path, bool on) {
+  InForce().check_at_start = on;
+  const char* const value = on ? "true" : "false";
+  const bool saved = SaveKey(ini_path, "Updates", "check_at_start", value);
+  REXLOG_WARN("rally.ini: check_at_start = {}{}", value, saved ? "" : " could not be saved");
+}
+
 // "Save to config" of the SDK's settings screen, which only the emulated renderer shows
 // (the settings menu writes single keys, see rl_menu_settings.h): each bound
 // setting goes back into its own [Section] key (comments and the rest kept), any other

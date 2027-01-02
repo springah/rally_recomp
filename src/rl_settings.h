@@ -84,6 +84,12 @@ bool Save(const std::filesystem::path& path, std::string* why = nullptr);
 bool SaveKey(const std::filesystem::path& path, const std::string& section, const std::string& key,
              const std::string& value);
 
+// The switch "Check at every start" of the library's updates page (UpdatesHost): what it
+// says now, and the player's choice, put in force and written to [Updates] check_at_start
+// in `path` at once. The next start reads it. One thread, the menu's.
+bool CheckAtStart();
+void SetCheckAtStart(const std::filesystem::path& path, bool on);
+
 // Puts this text in the file in one step; false with the reason in `why`, the old
 // file untouched. Where that step is refused (a scanner holds the file) it is
 // written into the file instead; should that fail as well the complete text stays

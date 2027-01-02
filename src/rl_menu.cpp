@@ -55,7 +55,8 @@ shared::UpdateAnswer AnswerOf(const pmenu::update::Release& release) {
 }
 
 // The Updates page, on the updater the set-up window has too (rl_updates.h).
-// Nothing asks the network by itself: only the "Check now" button does.
+// The page asks the network only when "Check now" is pressed. What a start asks by itself is
+// rl_updates::AskAtStart.
 shared::UpdatesHost UpdatesOf(const Host& host, GameMenu* menu) {
   shared::UpdatesHost page;
   page.version = host.overlay.version;
