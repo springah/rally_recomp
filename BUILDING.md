@@ -86,7 +86,9 @@ sibling ports: a submodule at `thirdparty/ports_menu`. To build against another
 checkout, add `-DRALLY_PORTS_MENU_DIR=<path>` to the first line of step 3. It
 uses the Dear ImGui the SDK builds. Its second part, `ports_menu_rexglue` (folder
 `rexglue/`), has what any game on this SDK needs around the menu; `src/rl_menu*`
-has this game's settings, pages and words.
+has this game's settings, pages and words. The set-up window's pages are the
+library's too: `CMakeLists.txt` switches them on (`PMENU_REXGLUE_SETUP`), and they
+need an SDK with `rex/ui/ui_ticker.h` (`16b623e`).
 
 A clone made without `--recurse-submodules` gets all of them with
 `git submodule update --init --recursive`.
@@ -418,9 +420,10 @@ with no arguments.
 
 `rally.exe` started with no game to play (no `--game_data_root`, nothing in
 `assets` beside it, and no `[Storage] game_path` in `rally.ini`) opens the
-set-up window instead, daytona_recomp's (`src/launcher/`). It takes the
-player's own copy in any of these forms, recognised by what the files hold,
-not by their names:
+set-up window instead. Its pages come from `ports_menu`; what they do is
+filled in by `src/main.cpp` (`OnFinalizePaths`), `src/launcher/` (the install)
+and `src/rl_updates.cpp` (the Updates page). It takes the player's own copy in
+any of these forms, recognised by what the files hold, not by their names:
 
 - the package itself (the LIVE file with the long hexadecimal name), or a
   folder holding it, such as the `58410AC2\000D0000` folders copied off the
@@ -484,7 +487,8 @@ the path is checked.
 under `Resources` are compared with a table of sizes and checksums before each
 start, and `default.xex` with its SHA-1 in `src/rl_game_files.h`. A data file that is
 missing, empty, cut short or damaged is named in a message, and so is any other
-`default.xex`; the start ends with exit code 23. `--prepare` unpacks such a copy
+`default.xex`; the start ends with exit code 23. "Play" in the set-up window looks
+in the same way, but the window stays and says it on a page of its own. `--prepare` unpacks such a copy
 again, and refuses a package that is damaged inside, as the set-up window does with a package
 and with an unpacked folder.
 `RL_ANY_GAME_FILES=1` starts it all the same, and is needed at every start. The data files are 1.3 GB, so a start reads

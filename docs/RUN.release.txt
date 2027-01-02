@@ -277,7 +277,8 @@ IF SOMETHING IS MISSING
   - "a file of the game is missing" (or damaged, empty, cut short): the copy
     of the game's own files is not whole. The message names the file. Unpack
     your package again: rename default.xex in the folder it names, start
-    rally.exe, and the set-up window opens. Game files that are replaced
+    rally.exe, and the set-up window opens. (When the set-up window itself
+    says this, press "Add your game files" there.) Game files that are replaced
     are kept in the folder game.before beside assets; you can delete it
     (about 1.3 GB) once the game runs. A folder you played from where it is
     stays as it is. Settings and saves stay. If you changed the named file
