@@ -76,6 +76,7 @@ pmenu::update::Config Config() {
   config.asset_prefix = "SEGA-Rally-Online-Arcade-PC-";
   config.exe_name = "rally.exe";
   config.keep = {"rally.ini"};
+  config.keep_previous = true;
   return config;
 }
 

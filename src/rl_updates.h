@@ -23,7 +23,9 @@ struct SetupUpdates;
 namespace rl_updates {
 
 // Which repository and bundle: this port's releases, as
-// scripts/stage_release.ps1 names them.
+// scripts/stage_release.ps1 names them. An update never touches rally.ini, and the
+// version before stays in the folder "previous version" beside rally.exe, if that can be
+// done: the first start of the new version moves it there (FinishUpdate).
 pmenu::update::Config Config();
 
 // RECOMPLAUNCHER=1 (RecompLauncher sets it for every game it starts): the launcher
