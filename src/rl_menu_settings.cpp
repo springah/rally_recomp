@@ -141,6 +141,15 @@ std::vector<HostSetting> Settings(const SettingsHost& host) {
   add(DebugSettings());
   all.push_back(shared::WheelLogSetting(wheel));
   all.push_back(shared::StickLogSetting());
+  {
+    // No row shows this one. It is here so that "Reset all settings" forgets the version the
+    // player skipped too, and writes that with the rest.
+    Setting s = Pick(Base("skip_version", "Skipped version", "", "Updates", "skip_version"), {{"", "None"}},
+                     kFresh.skip_version);
+    s.keep_unlisted = true;   // v0.1.8
+    s.apply = [](const std::string& v) { rl_settings::InForce().skip_version = v; };
+    all.push_back({std::move(s), [] { return rl_settings::InForce().skip_version; }, nullptr});
+  }
   return all;
 }
 
